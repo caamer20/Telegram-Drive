@@ -4,6 +4,8 @@
 
 The upload-order regression was reproduced with the earlier build. Browser journeys cover bulk selection and drag-and-drop with equal timestamps. A native fixture accepts a Telegram request and drops the reply before restarting Drive. It checks the stored send ID, final channel post IDs, ordering and duplicate count. Another fixture completes a delayed video after its source is removed and verifies a single bandwidth charge.
 
+The first Windows CI run found a stack overflow in the native test process. The upload-order journey reproduced it with a 768 KiB main-thread stack on the macOS test host. The corrected build passed the same journey under that limit. In a debug build on that host, the upload task’s compiled poll frame decreased from 2,984,624 to 42,528 bytes. The transfer continues in the same account and publication scope. [Initial Windows check](https://github.com/caamer20/Telegram-Drive/actions/runs/46298722100)
+
 The folder-tip switch was exercised against the compiled desktop frontend with a simulated native bridge. It preserves the saved choice after reload, restores the collapsed help, and allows folder creation and synchronization while hidden. A cold start with the guide disabled made zero requests for the help component. All 24 language catalogs contain the label and description.
 
 The reporter’s Windows 10 disconnect case has not been verified against a real Telegram channel. Uploads already interrupted on 4.2.0 need the existing destination check before resuming. A crash between committing local bandwidth usage and saving the recovery checkpoint can still cause local usage to be counted again.

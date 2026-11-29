@@ -80,6 +80,8 @@ pub(super) async fn publish(driver: &mut Driver, request: &Value) -> Result<Valu
     let early = delivered(request, "early")?;
     let late = delivered(request, "late")?;
     let (arrived, signal) = tokio::sync::oneshot::channel();
+    // The wire and delivery futures are nested in task-local, join and timeout
+    // wrappers. Those wrappers only need to carry a pinned reference to each.
     let operation = async {
         if let Some(update) = early {
             feed.observe(update);
@@ -127,6 +129,7 @@ pub(super) async fn publish(driver: &mut Driver, request: &Value) -> Result<Valu
             }
         }
     };
+    tokio::pin!(operation, events);
     let operation = crate::upload_publication::with_upload_id(
         job.publication_random_id.ok_or("Missing publication ID")?,
         job.publication_replay,

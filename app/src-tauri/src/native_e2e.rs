@@ -5408,7 +5408,7 @@ impl Driver {
                 let job = state.jobs.get(id).ok_or("Transfer was not found")?;
                 Ok(json!({"job":job,"hasPromptToken":state.prompt_tokens.contains_key(id)}))
             }
-            "fixture_publish_upload" => upload_order::publish(self, &request).await,
+            "fixture_publish_upload" => Box::pin(upload_order::publish(self, &request)).await,
             "fixture_recover_scheduled" => upload_order::recover(self, &request).await,
             "fixture_finish_upload" => upload_order::finish(self, &request).await,
             "record_transfer_result" => {

@@ -241,9 +241,14 @@ pub(crate) async fn reconcile_known(client: &Client, peer: PeerId) -> Result<Opt
     let Some(post) = pending() else {
         return Ok(None);
     };
-    recover_post(post, peer, |request| difference(client, request), save)
-        .await
-        .map(Some)
+    Box::pin(recover_post(
+        post,
+        peer,
+        |request| difference(client, request),
+        save,
+    ))
+    .await
+    .map(Some)
 }
 
 /// Separate already-accounted server acceptance from delivery in the channel.

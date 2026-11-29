@@ -239,7 +239,12 @@ where
         }
         #[cfg(desktop)]
         if crate::scheduled_publication::strict() {
-            return crate::scheduled_publication::wait_for_delivery(destination, id).await;
+            // Keep the rare delivery lookup out of every ordinary send future.
+            return Box::pin(crate::scheduled_publication::wait_for_delivery(
+                destination,
+                id,
+            ))
+            .await;
         }
     }
     #[cfg(desktop)]

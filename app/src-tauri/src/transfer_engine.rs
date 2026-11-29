@@ -1174,7 +1174,10 @@ impl TransferEngine {
             tauri::async_runtime::spawn(async move {
                 let publication_id = job.publication_random_id;
                 let replay = job.publication_replay;
-                let execution = engine.execute(job);
+                // The upload task-local scopes each own their future. Pass one
+                // pinned job through them instead of copying the complete transfer
+                // state machine into every wrapper on the worker stack.
+                let execution = Box::pin(engine.execute(job));
                 if let Some(id) = publication_id {
                     let upload = crate::upload_publication::with_upload_id(id, replay, execution);
                     if let Some((checkpoint, receipts)) = scoped {
@@ -1344,6 +1347,7 @@ impl TransferEngine {
                 },
             }
         };
+        tokio::pin!(leaf);
         let result = crate::scheduled_publication::checkpoint::settle(leaf).await;
 
         let _mutation = self.mutation_lock.lock().await;
