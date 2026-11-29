@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: Settings = {
   supporterMode: false,
   supporterPromptLastShownAt: 0,
   driveTourSeen: false,
+  showExistingFolderTip: true,
   vaultRecoveryDrillCompleted: false,
   vaultRecoveryDrillVaultId: '',
   webdavPermissionExplained: false,

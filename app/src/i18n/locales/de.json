@@ -103,6 +103,8 @@
     "example": "Fotos"
   },
   "settings": {
+    "show_existing_folder_tip": "Hinweis zum Hinzufügen eines bestehenden Ordners anzeigen",
+    "show_existing_folder_tip_desc": "Zeigt, wie du einen bestehenden Telegram-Kanal als Ordner in Telegram Drive verwendest.",
     "legacy_proxy_clear": "Wähle neben dem Passwortfeld „{{clear}}“, um das alte Proxy-Passwort zu entfernen und diese Einstellungen zu übernehmen.",
     "tab_sync": "Ordnersynchronisierung",
     "sync": {

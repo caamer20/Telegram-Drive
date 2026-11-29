@@ -103,6 +103,8 @@
     "example": "Світлини"
   },
   "settings": {
+    "show_existing_folder_tip": "Показувати підказку про додавання наявної папки",
+    "show_existing_folder_tip_desc": "Показує, як використовувати наявний канал Telegram як папку в Telegram Drive.",
     "legacy_proxy_clear": "Натисніть «{{clear}}» поруч із полем пароля, щоб видалити старий пароль проксі й застосувати ці налаштування.",
     "tab_sync": "Folder Sync",
     "sync": {

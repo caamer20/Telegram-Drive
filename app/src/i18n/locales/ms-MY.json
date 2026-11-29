@@ -103,6 +103,8 @@
     "example": "Foto"
   },
   "settings": {
+    "show_existing_folder_tip": "Tunjukkan petua untuk menambah folder sedia ada",
+    "show_existing_folder_tip_desc": "Tunjukkan cara menggunakan saluran Telegram sedia ada sebagai folder dalam Telegram Drive.",
     "legacy_proxy_clear": "Pilih {{clear}} di sebelah medan kata laluan untuk memadamkan kata laluan proksi lama dan menggunakan tetapan ini.",
     "tab_sync": "Folder Sync",
     "sync": {

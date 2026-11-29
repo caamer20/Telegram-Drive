@@ -2,6 +2,8 @@
 //!
 //! The protocol drives production storage, crypto and loopback HTTP services.
 //! It does not simulate a Tauri window or claim authenticated Telegram coverage.
+mod upload_order;
+
 use crate::commands::{download_destination, TelegramState};
 use crate::crypto::{
     self,
@@ -161,6 +163,8 @@ fn disconnected() -> Arc<TelegramState> {
         sync_readiness: Default::default(),
         runner_shutdown: Arc::new(std::sync::Mutex::new(None)),
         runner_count: Arc::new(AtomicU32::new(0)),
+        #[cfg(desktop)]
+        scheduled_receipts: Default::default(),
         peer_cache: Arc::new(RwLock::new(HashMap::new())),
         active_file_loads: Arc::new(RwLock::new(HashMap::new())),
         cancelled_transfers: Arc::new(RwLock::new(HashSet::new())),
@@ -1597,6 +1601,9 @@ impl Driver {
             | "transfer_retry_snapshot"
             | "claim_transfer_jobs"
             | "fixture_transfer_limits"
+            | "fixture_publish_upload"
+            | "fixture_recover_scheduled"
+            | "fixture_finish_upload"
             | "record_transfer_result"
             | "fail_transfer"
             | "remove_transfer" => self.dispatch_transfers(request).await,
@@ -5401,6 +5408,9 @@ impl Driver {
                 let job = state.jobs.get(id).ok_or("Transfer was not found")?;
                 Ok(json!({"job":job,"hasPromptToken":state.prompt_tokens.contains_key(id)}))
             }
+            "fixture_publish_upload" => upload_order::publish(self, &request).await,
+            "fixture_recover_scheduled" => upload_order::recover(self, &request).await,
+            "fixture_finish_upload" => upload_order::finish(self, &request).await,
             "record_transfer_result" => {
                 // The controlled Telegram boundary supplies a finished result;
                 // production SQLite checkpoint/recovery behavior remains real.

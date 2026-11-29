@@ -103,6 +103,8 @@
     "example": "照片"
   },
   "settings": {
+    "show_existing_folder_tip": "显示添加已有文件夹的提示",
+    "show_existing_folder_tip_desc": "显示如何将已有的 Telegram 频道用作 Telegram Drive 文件夹。",
     "legacy_proxy_clear": "选择密码栏旁的“{{clear}}”，即可移除旧的代理密码并应用这些设置。",
     "tab_sync": "文件夹同步",
     "sync": {

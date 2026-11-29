@@ -17,11 +17,16 @@ async function ready(page: Page) {
 }
 
 test('desktop transfer sorting changes display order while preserving live transfers and file actions', async ({ page }) => {
-  await desktopFixture(page, { transfers: [
+  const picked = ['01', '02', '03', '04', '05'].map(n => `Batch ${n}.txt`);
+  const dropped = ['08', '06', '10', '09', '07'].map(n => `Batch ${n}.txt`);
+  await desktopFixture(page, { nativeDrag: true, pickedUploadPaths: picked.map(name => `/fixtures/${name}`),
+    settings: { uploadProtectionPreference: 'standard' }, transfers: [
     transfer('upload-new', 'upload', 'uploading', { createdAt: 3000, updatedAt: 3000, progress: 25 }),
-    transfer('upload-tie-b', 'upload', 'paused', { createdAt: 2000 }),
+    transfer('upload-tie-b', 'upload', 'paused', { createdAt: 2000, queuePosition: 1 }),
     transfer('upload-old', 'upload', 'failed', { createdAt: 1000, updatedAt: 9000 }),
-    transfer('upload-tie-a', 'upload', 'completed', { createdAt: 2000 }),
+    transfer('upload-tie-a', 'upload', 'completed', { createdAt: 2000, queuePosition: 2 }),
+    transfer('legacy-tie-z', 'upload', 'paused', { createdAt: 2000, queuePosition: undefined }),
+    transfer('legacy-tie-a', 'upload', 'paused', { createdAt: 2000, queuePosition: undefined }),
     transfer('upload-legacy', 'upload', 'paused', { createdAt: undefined }),
     transfer('upload-invalid', 'upload', 'paused', { createdAt: -1 }),
     transfer('download-new', 'download', 'downloading', { createdAt: 4000 }),
@@ -35,7 +40,7 @@ test('desktop transfer sorting changes display order while preserving live trans
   const uploadIds = () => uploads.locator('[data-testid^="transfer-row-"]').evaluateAll(rows => rows.map(row => row.getAttribute('data-testid')?.replace('transfer-row-', '')));
   const downloadIds = () => downloads.locator('[data-testid^="transfer-row-"]').evaluateAll(rows => rows.map(row => row.getAttribute('data-testid')?.replace('transfer-row-', '')));
   await expect(sort.locator('option:checked')).toHaveText('Oldest to newest');
-  await expect.poll(uploadIds).toEqual(['upload-old', 'upload-tie-a', 'upload-tie-b', 'upload-new', 'upload-invalid', 'upload-legacy']);
+  await expect.poll(uploadIds).toEqual(['upload-old', 'upload-tie-b', 'upload-tie-a', 'legacy-tie-a', 'legacy-tie-z', 'upload-new', 'upload-invalid', 'upload-legacy']);
   await expect.poll(downloadIds).toEqual(['download-old', 'download-new']);
   const queueBefore = await page.evaluate(() => (window as any).__desktopTest.transfers);
   const transferCallsBefore = await page.evaluate(() => (window as any).__desktopTest.calls.filter((call: any) => call.command.startsWith('cmd_transfer_')));
@@ -45,7 +50,7 @@ test('desktop transfer sorting changes display order while preserving live trans
   // Native select type-ahead exercises keyboard selection without opening an OS popup.
   await page.keyboard.press('n');
   await expect(sort.locator('option:checked')).toHaveText('Newest to oldest');
-  await expect.poll(uploadIds).toEqual(['upload-new', 'upload-tie-a', 'upload-tie-b', 'upload-old', 'upload-invalid', 'upload-legacy']);
+  await expect.poll(uploadIds).toEqual(['upload-new', 'upload-tie-a', 'upload-tie-b', 'legacy-tie-a', 'legacy-tie-z', 'upload-old', 'upload-invalid', 'upload-legacy']);
   await expect.poll(downloadIds).toEqual(['download-new', 'download-old']);
   expect(await page.evaluate(() => (window as any).__desktopTest.transfers)).toEqual(queueBefore);
   expect(await page.evaluate(() => (window as any).__desktopTest.calls.filter((call: any) => call.command.startsWith('cmd_transfer_')))).toEqual(transferCallsBefore);
@@ -55,7 +60,7 @@ test('desktop transfer sorting changes display order while preserving live trans
   await page.getByTestId('transfer-row-upload-old').getByRole('button', { name: /Retry this file/ }).click();
   await expect(page.getByTestId('transfer-row-upload-old')).toContainText('Queued');
   expect((await nativeCalls(page, 'cmd_transfer_retry')).at(-1)?.args).toEqual({ id: 'upload-old', ownerId: '101' });
-  await expect.poll(uploadIds).toEqual(['upload-new', 'upload-tie-a', 'upload-tie-b', 'upload-old', 'upload-invalid', 'upload-legacy']);
+  await expect.poll(uploadIds).toEqual(['upload-new', 'upload-tie-a', 'upload-tie-b', 'legacy-tie-a', 'legacy-tie-z', 'upload-old', 'upload-invalid', 'upload-legacy']);
   await page.getByTestId('transfer-row-download-new').getByRole('button', { name: /^Cancel/ }).click();
   await expect(page.getByTestId('transfer-row-download-new')).toContainText('Cancelled');
   expect((await nativeCalls(page, 'cmd_transfer_cancel')).at(-1)?.args).toEqual({ id: 'download-new', ownerId: '101' });
@@ -65,12 +70,24 @@ test('desktop transfer sorting changes display order while preserving live trans
     state.transfers.push(job);
     state.emit('transfer-upserted', job);
   });
-  await expect.poll(uploadIds).toEqual(['upload-incoming', 'upload-new', 'upload-tie-a', 'upload-tie-b', 'upload-old', 'upload-invalid', 'upload-legacy']);
+  await expect.poll(uploadIds).toEqual(['upload-incoming', 'upload-new', 'upload-tie-a', 'upload-tie-b', 'legacy-tie-a', 'legacy-tie-z', 'upload-old', 'upload-invalid', 'upload-legacy']);
   await center.getByRole('button', { name: 'Close Transfers', exact: true }).click();
   await center.getByRole('button', { name: 'Open Transfers', exact: true }).click();
   await expect(sort.locator('option:checked')).toHaveText('Newest to oldest');
   await sort.selectOption({ label: 'Oldest to newest' });
-  await expect.poll(uploadIds).toEqual(['upload-old', 'upload-tie-a', 'upload-tie-b', 'upload-new', 'upload-incoming', 'upload-invalid', 'upload-legacy']);
+  await expect.poll(uploadIds).toEqual(['upload-old', 'upload-tie-b', 'upload-tie-a', 'legacy-tie-a', 'legacy-tie-z', 'upload-new', 'upload-incoming', 'upload-invalid', 'upload-legacy']);
+
+  await page.getByRole('button', { name: 'Upload', exact: true }).click();
+  const batchRows = uploads.locator('p[title^="Batch "]');
+  await expect(batchRows).toHaveText(picked);
+  await page.evaluate(paths => (window as any).__desktopTest.emit('tauri://drag-drop', {
+    paths, position: { x: 300, y: 300 },
+  }), dropped.map(name => `/fixtures/${name}`));
+  await expect(batchRows).toHaveText([...picked, ...dropped]);
+  await sort.selectOption({ label: 'Newest to oldest' });
+  await expect(batchRows).toHaveText([...picked, ...dropped].reverse());
+  const batches = await nativeCalls(page, 'cmd_transfer_enqueue_many');
+  expect(batches.map(call => call.args.requests.map((request: { filename: string }) => request.filename))).toEqual([picked, dropped]);
 });
 
 test('desktop verification with unknown progress shows its stage without a fabricated percentage', async ({ page }) => {

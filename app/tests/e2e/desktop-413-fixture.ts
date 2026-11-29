@@ -155,9 +155,11 @@ export async function desktopFixture(page: Page, options: {
           if (command === 'cmd_transfer_list') return state.transfers;
           if (command === 'cmd_validate_dropped_paths') return { accepted: args.paths, rejected: [] };
           if (command === 'cmd_transfer_enqueue_many') {
-            const jobs = args.requests.map((request: any) => ({
+            const now = Date.now();
+            const lastPosition = state.transfers.reduce((max, job) => Math.max(max, job.queuePosition ?? 0), 0);
+            const jobs = args.requests.map((request: any, index: number) => ({
               ...request, status: 'paused', progress: 0, transferredBytes: 0, totalBytes: 100,
-              speedBytesPerSec: 0, queuePosition: state.transfers.length, revision: 1, createdAt: Date.now(), updatedAt: Date.now(),
+              speedBytesPerSec: 0, queuePosition: lastPosition + index + 1, revision: 1, createdAt: now, updatedAt: now,
             }));
             state.transfers.push(...jobs);
             jobs.forEach((job: any) => state.emit('transfer-upserted', job));

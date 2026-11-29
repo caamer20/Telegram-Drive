@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[path = "native_e2e/upload_order.rs"]
+mod upload_order;
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -11784,6 +11787,22 @@ fn verify_missing_settings_store_recovery() {
 }
 
 fn verify_ordered_upload_dispatch() {
+    fn persisted_send_id(fixture: &Fixture, id: &str) -> i64 {
+        let db = sqlite::open(fixture.path("transfers.db")).unwrap();
+        let mut query = db
+            .prepare("SELECT payload_json FROM transfer_jobs WHERE id = ?")
+            .unwrap();
+        query.bind((1, id)).unwrap();
+        assert_eq!(query.next().unwrap(), sqlite::State::Row);
+        let job: Value = serde_json::from_str(&query.read::<String, _>(0).unwrap()).unwrap();
+        let value = &job["publicationRandomId"];
+        let random_id = value
+            .as_i64()
+            .or_else(|| value.as_str()?.parse().ok())
+            .expect("claim must persist a Telegram publication identity before the first send");
+        assert_ne!(random_id, 0);
+        random_id
+    }
     fn seed(
         app: &mut Backend,
         id: &str,
@@ -11847,6 +11866,7 @@ fn verify_ordered_upload_dispatch() {
     );
     app.ok(json!({"command":"retry_failed_upload","owner":"101","id":"a"}));
     assert_eq!(claim(&mut app), ["a"]);
+    let first_send_id = persisted_send_id(&fixture, "a");
     assert!(claim(&mut app).is_empty());
     app.stop();
     let mut app = Backend::start(&fixture.0);
@@ -11857,6 +11877,7 @@ fn verify_ordered_upload_dispatch() {
     let interrupted = app.ok(json!({"command":"transfer_retry_snapshot","id":"a"}));
     assert_eq!(interrupted["job"]["status"], "paused");
     assert_eq!(interrupted["job"]["errorCategory"], "interrupted");
+    assert_eq!(persisted_send_id(&fixture, "a"), first_send_id);
     result(&mut app, "a", "waiting_for_network", None);
     assert_eq!(claim(&mut app), ["a"], "reconnection must retry the head");
     result(&mut app, "a", "cooldown", Some(0));
@@ -11886,6 +11907,7 @@ fn verify_ordered_upload_dispatch() {
         ["b"],
         "legacy equal positions need a stable tie break"
     );
+    assert_ne!(persisted_send_id(&fixture, "b"), first_send_id);
     result(&mut app, "b", "cancelled", None);
     assert_eq!(claim(&mut app), ["c"]);
     result(&mut app, "c", "failed", None);
@@ -11940,6 +11962,7 @@ fn verify_ordered_upload_dispatch() {
 fn retry_failed_uploads_preserves_other_states_account_scope_and_durable_inputs() {
     verify_missing_settings_store_recovery();
     verify_ordered_upload_dispatch();
+    upload_order::verify_reconnect_publication();
     let fixture = Fixture::new();
     let mut app = Backend::start(&fixture.0);
     app.ok(json!({"command":"seed_account","owner":101}));

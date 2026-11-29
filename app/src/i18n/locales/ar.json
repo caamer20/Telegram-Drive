@@ -103,6 +103,8 @@
     "example": "الصور"
   },
   "settings": {
+    "show_existing_folder_tip": "إظهار تلميح حول إضافة مجلد موجود",
+    "show_existing_folder_tip_desc": "اعرض تعليمات استخدام قناة تيليجرام موجودة كمجلد في Telegram Drive.",
     "legacy_proxy_clear": "اختر {{clear}} بجوار حقل كلمة المرور لإزالة كلمة مرور الوكيل القديمة وتطبيق هذه الإعدادات.",
     "tab_sync": "مزامنة المجلدات",
     "sync": {

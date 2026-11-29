@@ -103,6 +103,8 @@
     "example": "Fotoğraflar"
   },
   "settings": {
+    "show_existing_folder_tip": "Mevcut bir klasörü ekleme ipucunu göster",
+    "show_existing_folder_tip_desc": "Mevcut bir Telegram kanalını Telegram Drive’da klasör olarak nasıl kullanacağınızı gösterir.",
     "legacy_proxy_clear": "Eski proxy parolasını silmek ve bu ayarları uygulamak için parola alanının yanındaki {{clear}} düğmesini seçin.",
     "tab_sync": "Klasör eşitleme",
     "sync": {

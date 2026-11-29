@@ -103,6 +103,8 @@
     "example": "ছবি"
   },
   "settings": {
+    "show_existing_folder_tip": "বিদ্যমান ফোল্ডার যোগ করার পরামর্শ দেখান",
+    "show_existing_folder_tip_desc": "বিদ্যমান টেলিগ্রাম চ্যানেলকে Telegram Drive-এর ফোল্ডার হিসেবে ব্যবহারের নির্দেশনা দেখান।",
     "legacy_proxy_clear": "প্রক্সির পুরোনো পাসওয়ার্ড সরিয়ে এই সেটিংস প্রয়োগ করতে পাসওয়ার্ডের ঘরের পাশে {{clear}} বেছে নিন।",
     "tab_sync": "Folder Sync",
     "sync": {

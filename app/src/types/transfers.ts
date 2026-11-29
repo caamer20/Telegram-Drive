@@ -9,6 +9,7 @@ export interface QueueItem {
   id: string;
   /** Original queue creation time in milliseconds; absent on legacy entries. */
   createdAt?: number;
+  queuePosition?: number;
   path: string;
   url?: string;
   folderId: number | null;

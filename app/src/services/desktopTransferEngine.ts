@@ -94,6 +94,7 @@ const downloadStatus = (status: TransferStatus): DownloadItem['status'] => {
 export const transferJobToUploadItem = (job: DesktopTransferJob): QueueItem => ({
     id: job.id,
     createdAt: job.createdAt,
+    queuePosition: job.queuePosition,
     ownerId: job.ownerId ?? undefined,
     path: job.path || job.filename,
     url: job.url,

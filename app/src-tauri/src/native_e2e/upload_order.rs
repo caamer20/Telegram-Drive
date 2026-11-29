@@ -1,0 +1,264 @@
+//! The driver publishes via the production request builder and receipt parser.
+//! Its only network peer is a loopback fixture that sends Telegram TL updates.
+use super::{error, text, Driver};
+use crate::{
+    scheduled_publication::Receipts,
+    transfer_engine::{apply_failure, commit_result},
+    workspace::AccountGuard,
+};
+use grammers_session::updates::UpdatesLike;
+use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
+use serde_json::Value;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn delivered(request: &Value, key: &str) -> Result<Option<UpdatesLike>, String> {
+    let Some(wire) = request.get(key) else {
+        return Ok(None);
+    };
+    let wire = serde_json::from_value::<Vec<u8>>(wire.clone()).map_err(error)?;
+    tl::enums::Updates::from_bytes(&wire)
+        .map(UpdatesLike::Updates)
+        .map(Some)
+        .map_err(error)
+}
+
+pub(super) async fn publish(driver: &mut Driver, request: &Value) -> Result<Value, String> {
+    let account = AccountGuard::open(&driver.root, None)?;
+    let state = driver.transfer_retry()?;
+    let id = text(request, "id")?;
+    let mut job = state.jobs.get(id).cloned().ok_or("Missing upload")?;
+    if job.owner_id.as_deref() != Some(&account.owner.to_string()) || !state.active.contains_key(id)
+    {
+        return Err("Upload is not claimed by this fixture account".into());
+    }
+    let port = request["port"]
+        .as_u64()
+        .and_then(|v| u16::try_from(v).ok())
+        .ok_or("Invalid fixture port")?;
+    let peer = tl::types::InputPeerChannel {
+        channel_id: job.folder_id.ok_or("Missing fixture channel")?,
+        access_hash: 1,
+    }
+    .into();
+    let random_id = job
+        .publication_random_id
+        .ok_or("Missing publication ID")?
+        .get();
+    let file = grammers_client::types::media::Uploaded {
+        raw: tl::types::InputFile {
+            id: request["fileId"].as_i64().unwrap_or(1),
+            parts: 1,
+            name: job.filename.clone(),
+            md5_checksum: String::new(),
+        }
+        .into(),
+    };
+    let video = request["video"].as_bool().unwrap_or(false);
+    let document = crate::upload_publication::document(
+        file,
+        video.then_some((
+            "video/mp4",
+            grammers_client::types::Attribute::Video {
+                round_message: false,
+                supports_streaming: true,
+                duration: std::time::Duration::from_secs(10),
+                w: 320,
+                h: 240,
+            },
+        )),
+    );
+    let caption = if video {
+        job.filename.clone()
+    } else if request["protected"].as_bool() == Some(true) {
+        "TDENC2 fixture".into()
+    } else {
+        String::new()
+    };
+    let hub = Arc::new(Receipts::default());
+    let feed = hub.connect();
+    let early = delivered(request, "early")?;
+    let late = delivered(request, "late")?;
+    let (arrived, signal) = tokio::sync::oneshot::channel();
+    let operation = async {
+        if let Some(update) = early {
+            feed.observe(update);
+        }
+        crate::upload_publication::publish_with(
+            random_id,
+            peer,
+            document.into(),
+            caption,
+            |rpc| async move {
+                let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .map_err(error)?;
+                socket.write_all(&rpc.to_bytes()).await.map_err(error)?;
+                socket.shutdown().await.map_err(error)?;
+                let mut reply = Vec::new();
+                socket
+                    .take(4096)
+                    .read_to_end(&mut reply)
+                    .await
+                    .map_err(error)?;
+                if reply.is_empty() {
+                    return Err("connection reset before upload acknowledgement".into());
+                }
+                if reply.starts_with(&tl::types::RpcError::CONSTRUCTOR_ID.to_le_bytes()) {
+                    return Err(tl::types::RpcError::from_bytes(&reply[4..])
+                        .map_err(error)?
+                        .error_message);
+                }
+                let _ = arrived.send(());
+                tl::enums::Updates::from_bytes(&reply).map_err(error)
+            },
+        )
+        .await
+    };
+    let events = async {
+        if signal.await.is_ok() {
+            // Closing/replacing the connection invalidates delayed updates from it.
+            let _replacement = request["replaceConnection"]
+                .as_bool()
+                .unwrap_or(false)
+                .then(|| hub.connect());
+            if let Some(update) = late {
+                feed.observe(update);
+            }
+        }
+    };
+    let operation = crate::upload_publication::with_upload_id(
+        job.publication_random_id.ok_or("Missing publication ID")?,
+        job.publication_replay,
+        operation,
+    );
+    let drive = async { tokio::join!(biased; hub.with_strict_order(operation), events) };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), drive)
+        .await
+        .map_err(|_| "Fixture timed out waiting for the original or replacement connection")?;
+    match result {
+        Ok(receipt) => job.apply_success(&receipt.to_string()),
+        // Simulate elapsed backoff without extending the CI wall-clock time.
+        Err(error) => apply_failure(&mut job, error, 0),
+    }
+    job.revision += 1;
+    state.active.remove(id);
+    serde_json::to_value(
+        commit_result(&state.store, &mut state.jobs, &mut state.pending, job).await,
+    )
+    .map_err(error)
+}
+
+// Reopen the real transfer store for every simulated process recovery. The test
+// supplies serialized GetDifference replies; using the same production cursor
+// loop exercises both checkpoint writes and the no-RPC completed receipt.
+pub(super) async fn recover(driver: &mut Driver, request: &Value) -> Result<Value, String> {
+    let state = driver.transfer_retry()?;
+    let job = state
+        .jobs
+        .get(text(request, "id")?)
+        .ok_or("Missing scheduled job")?;
+    let mut row = serde_json::to_value(job).map_err(error)?;
+    let post = serde_json::from_value(row["scheduledPost"].clone()).map_err(error)?;
+    let peer = grammers_session::types::PeerId::channel(job.folder_id.ok_or("Missing channel")?);
+    let store = state.store.clone();
+    let mut replies = request["replies"]
+        .as_array()
+        .ok_or("Missing GetDifference replies")?
+        .iter();
+    let mut cursors = Vec::new();
+    let hub = Arc::new(Receipts::default());
+    let _feed = hub.connect();
+    let outcome = hub
+        .with_strict_order(crate::scheduled_publication::checkpoint::recover_post(
+            post,
+            peer,
+            |rpc| {
+                cursors.push(serde_json::json!([
+                    rpc.pts,
+                    rpc.qts,
+                    rpc.date,
+                    rpc.pts_limit,
+                    rpc.qts_limit,
+                    rpc.pts_total_limit
+                ]));
+                let response = (|| {
+                    let bytes: Vec<u8> = serde_json::from_value(
+                        replies
+                            .next()
+                            .ok_or("Unexpected GetDifference request")?
+                            .clone(),
+                    )
+                    .map_err(error)?;
+                    tl::enums::updates::Difference::from_bytes(&bytes).map_err(error)
+                })();
+                std::future::ready(response)
+            },
+            |updated| {
+                row["scheduledPost"] = serde_json::json!(updated);
+                row["revision"] = serde_json::json!(row["revision"].as_u64().unwrap() + 1);
+                let job =
+                    serde_json::from_value::<crate::transfer_engine::TransferJob>(row.clone());
+                let store = store.clone();
+                async move { store.upsert(&job.map_err(error)?).await }
+            },
+        ))
+        .await;
+    Ok(
+        serde_json::json!({"id":outcome.as_ref().ok(),"error":outcome.as_ref().err(),"cursors":cursors}),
+    )
+}
+
+pub(super) async fn finish(driver: &mut Driver, request: &Value) -> Result<Value, String> {
+    let source = driver.root.join("charged-upload.bin");
+    let quota = Arc::new(crate::bandwidth::BandwidthManager::at(&driver.root));
+    let state = driver.transfer_retry()?;
+    let mut row = serde_json::to_value(
+        state
+            .jobs
+            .get("charged-upload")
+            .ok_or("Missing fixture upload")?,
+    )
+    .map_err(error)?;
+    let post = serde_json::from_value::<Option<crate::scheduled_publication::PendingPost>>(
+        row["scheduledPost"].clone(),
+    )
+    .map_err(error)?;
+    let pending = std::cell::Cell::new(post);
+    let resumed = std::cell::Cell::new(None);
+    let starts = std::cell::Cell::new(0);
+    let store = state.store.clone();
+    let result = crate::scheduled_publication::checkpoint::finish_or_recover(
+        async {
+            starts.set(starts.get() + 1);
+            let bytes = tokio::fs::read(&source).await.map_err(error)?;
+            let mut charge =
+                crate::bandwidth::BandwidthReservation::upload(quota.clone(), bytes.len() as u64)?;
+            charge.commit();
+            tokio::fs::remove_file(&source).await.map_err(error)?;
+            Ok("77".to_string())
+        },
+        || pending.get(),
+        |updated| {
+            pending.set(Some(updated));
+            row["scheduledPost"] = serde_json::json!(updated);
+            row["revision"] = serde_json::json!(row["revision"].as_u64().unwrap() + 1);
+            let job = serde_json::from_value::<crate::transfer_engine::TransferJob>(row.clone());
+            let store = store.clone();
+            async move { store.upsert(&job.map_err(error)?).await }
+        },
+        |_, replay| {
+            resumed.set(Some(replay));
+            std::future::ready(if request["interrupt"].as_bool() == Some(true) {
+                Err("test connection lost after charging upload".to_string())
+            } else {
+                Ok(801)
+            })
+        },
+    )
+    .await;
+    Ok(
+        serde_json::json!({"result":result.as_ref().ok(),"error":result.as_ref().err(),"replay":resumed.get(),
+        "sourceExists":source.exists(),"bytesCharged":quota.get_stats().up_bytes,"leafCalls":starts.get(),"post":pending.get()}),
+    )
+}

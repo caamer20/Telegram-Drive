@@ -46,6 +46,7 @@ export async function resolveLegacyProxyPassword(action: 'import' | 'clear'): Pr
 export function mergeStoredSettings(defaults: Settings, stored?: Partial<Settings> | null): Settings {
   const merged = { ...defaults, ...stored };
   merged.strictUploadOrder = stored?.strictUploadOrder === true;
+  merged.showExistingFolderTip = stored?.showExistingFolderTip !== false;
   if ((merged.proxyType as string) === 'mtproto') merged.proxyType = 'socks5';
   if (!['ask', 'standard', 'encrypted'].includes(merged.uploadProtectionPreference)) {
     merged.uploadProtectionPreference = 'ask';

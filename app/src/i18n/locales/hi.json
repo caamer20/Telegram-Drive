@@ -103,6 +103,8 @@
     "example": "तस्वीरें"
   },
   "settings": {
+    "show_existing_folder_tip": "मौजूदा फ़ोल्डर जोड़ने का सुझाव दिखाएँ",
+    "show_existing_folder_tip_desc": "मौजूदा Telegram चैनल को Telegram Drive में फ़ोल्डर की तरह इस्तेमाल करने के निर्देश दिखाएँ।",
     "legacy_proxy_clear": "प्रॉक्सी का पुराना पासवर्ड हटाने और ये सेटिंग लागू करने के लिए पासवर्ड फ़ील्ड के पास {{clear}} चुनें।",
     "tab_sync": "फ़ोल्डर सिंक",
     "sync": {

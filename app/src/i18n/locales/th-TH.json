@@ -103,6 +103,8 @@
     "example": "รูปภาพ"
   },
   "settings": {
+    "show_existing_folder_tip": "แสดงเคล็ดลับการเพิ่มโฟลเดอร์ที่มีอยู่",
+    "show_existing_folder_tip_desc": "แสดงวิธีใช้ช่อง Telegram ที่มีอยู่เป็นโฟลเดอร์ใน Telegram Drive",
     "legacy_proxy_clear": "เลือก {{clear}} ข้างช่องรหัสผ่านเพื่อลบรหัสผ่านพร็อกซีเดิมและใช้การตั้งค่าเหล่านี้",
     "tab_sync": "Folder Sync",
     "sync": {

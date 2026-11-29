@@ -107,6 +107,7 @@ pub mod jni_cache;
 mod local_cors;
 pub(crate) mod local_search;
 pub mod mp4_utils;
+pub(crate) mod scheduled_publication;
 pub mod server;
 mod server_lifecycle;
 pub mod share_routes;
@@ -114,6 +115,7 @@ pub mod share_routes;
 mod sponsor_link_bridge;
 pub mod sync_engine;
 pub mod transcode;
+pub(crate) mod upload_publication;
 pub mod upload_service;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod webdav;
@@ -1132,6 +1134,8 @@ pub fn run() {
                 auth_attempt_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 runner_shutdown: Arc::new(std::sync::Mutex::new(None)),
                 runner_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                #[cfg(desktop)]
+                scheduled_receipts: Default::default(),
                 peer_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
                 active_file_loads: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
                 cancelled_transfers: Arc::new(tokio::sync::RwLock::new(HashSet::new())),

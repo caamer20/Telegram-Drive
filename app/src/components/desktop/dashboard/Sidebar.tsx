@@ -1,6 +1,6 @@
 import i18n from '../../../i18n';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, Database } from 'lucide-react';
+import { HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, Database, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SidebarItem } from './SidebarItem';
 import { BandwidthWidget } from './BandwidthWidget';
@@ -127,7 +127,7 @@ export function Sidebar({
 }: SidebarProps) {
     const [showNewFolderInput, setShowNewFolderInput] = useState(false);
     const { t } = useTranslation();
-    const { settings, updateSetting } = useSettings();
+    const { settings, updateSetting, hasStoredSettings } = useSettings();
 
     // Grouping States
     const [activeGroupId, setActiveGroupId] = useState<number | null | 'all'>('all');
@@ -169,6 +169,20 @@ export function Sidebar({
         if (activeGroupId === null) return folder.group_id === null || folder.group_id === undefined;
         return folder.group_id === activeGroupId;
     });
+
+    const renderSmartViewButton = ([view, Icon, label]: readonly [SmartView, LucideIcon, string]) => (
+        <button
+            key={view}
+            type="button"
+            onClick={() => onSmartViewChange?.(view)}
+            title={label}
+            aria-current={activeSmartView === view ? 'page' : undefined}
+            className={`quiet-control flex h-8 w-full items-center ${settings.sidebarCollapsed ? 'justify-center' : 'gap-2 px-2.5'} text-ui font-medium ${activeSmartView === view ? 'bg-app-selected text-app-accent' : 'text-app-text-secondary hover:text-app-text'}`}
+        >
+            <Icon className="h-4 w-4 shrink-0" />
+            {!settings.sidebarCollapsed && <span>{label}</span>}
+        </button>
+    );
 
     return (
         <aside 
@@ -351,37 +365,13 @@ export function Sidebar({
                         ['favorites', Star, t('common.favorites')],
                         ['pinned', Pin, t('common.pinned')],
                         ['offline', Database, t('common.offline_files')],
-                    ] as const).map(([view, Icon, label]) => (
-                        <button
-                            key={view}
-                            type="button"
-                            onClick={() => onSmartViewChange?.(view)}
-                            title={label}
-                            aria-current={activeSmartView === view ? 'page' : undefined}
-                            className={`quiet-control flex h-8 w-full items-center ${settings.sidebarCollapsed ? 'justify-center' : 'gap-2 px-2.5'} text-ui font-medium ${activeSmartView === view ? 'bg-app-selected text-app-accent' : 'text-app-text-secondary hover:text-app-text'}`}
-                        >
-                            <Icon className="h-4 w-4 shrink-0" />
-                            {!settings.sidebarCollapsed && <span>{label}</span>}
-                        </button>
-                    ))}
+                    ] as const).map(renderSmartViewButton)}
                     {!settings.sidebarCollapsed && <p className="px-2.5 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-app-text-tertiary">{t('common.storage_insights')}</p>}
                     {([
                         ['large', FileWarning, t('common.large_files')],
                         ['old', CalendarClock, t('common.old_files')],
                         ['duplicates', Copy, t('common.duplicates')],
-                    ] as const).map(([view, Icon, label]) => (
-                        <button
-                            key={view}
-                            type="button"
-                            onClick={() => onSmartViewChange?.(view)}
-                            title={label}
-                            aria-current={activeSmartView === view ? 'page' : undefined}
-                            className={`quiet-control flex h-8 w-full items-center ${settings.sidebarCollapsed ? 'justify-center' : 'gap-2 px-2.5'} text-ui font-medium ${activeSmartView === view ? 'bg-app-selected text-app-accent' : 'text-app-text-secondary hover:text-app-text'}`}
-                        >
-                            <Icon className="h-4 w-4 shrink-0" />
-                            {!settings.sidebarCollapsed && <span>{label}</span>}
-                        </button>
-                    ))}
+                    ] as const).map(renderSmartViewButton)}
                     {!settings.sidebarCollapsed && <div className="my-2 h-px bg-app-border-subtle" />}
                     <SidebarItem
                         icon={HardDrive}
@@ -425,9 +415,11 @@ export function Sidebar({
                         <Plus className="w-4 h-4" />
                         {t('common.create_folder')}
                     </button>
-                    <Suspense fallback={<div className="min-h-11" aria-hidden="true" />}>
-                        <ExistingChannelHelp />
-                    </Suspense>
+                    {hasStoredSettings && settings.showExistingFolderTip && (
+                        <Suspense fallback={<div className="min-h-11" aria-hidden="true" />}>
+                            <ExistingChannelHelp />
+                        </Suspense>
+                    )}
                 </div>
             )}
 

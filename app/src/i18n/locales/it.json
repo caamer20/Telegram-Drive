@@ -103,6 +103,8 @@
     "example": "Foto"
   },
   "settings": {
+    "show_existing_folder_tip": "Mostra il suggerimento per aggiungere una cartella esistente",
+    "show_existing_folder_tip_desc": "Mostra come usare un canale Telegram esistente come cartella in Telegram Drive.",
     "legacy_proxy_clear": "Seleziona «{{clear}}» accanto al campo della password per eliminare la vecchia password del proxy e applicare queste impostazioni.",
     "tab_sync": "Folder Sync",
     "sync": {

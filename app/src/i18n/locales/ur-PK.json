@@ -103,6 +103,8 @@
     "example": "تصاویر"
   },
   "settings": {
+    "show_existing_folder_tip": "موجودہ فولڈر شامل کرنے کا مشورہ دکھائیں",
+    "show_existing_folder_tip_desc": "موجودہ ٹیلی گرام چینل کو Telegram Drive میں فولڈر کے طور پر استعمال کرنے کی ہدایات دکھائیں۔",
     "legacy_proxy_clear": "پراکسی کا پرانا پاس ورڈ ہٹانے اور ان ترتیبات کو لاگو کرنے کے لیے پاس ورڈ والے خانے کے ساتھ {{clear}} منتخب کریں۔",
     "tab_sync": "Folder Sync",
     "sync": {

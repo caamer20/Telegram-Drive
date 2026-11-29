@@ -103,6 +103,8 @@
     "example": "عکس‌ها"
   },
   "settings": {
+    "show_existing_folder_tip": "نمایش نکته دربارهٔ افزودن پوشهٔ موجود",
+    "show_existing_folder_tip_desc": "راهنمای استفاده از یک کانال موجود تلگرام به‌عنوان پوشه در Telegram Drive را نشان می‌دهد.",
     "legacy_proxy_clear": "برای پاک کردن گذرواژهٔ قبلی پراکسی و اعمال این تنظیمات، کنار فیلد گذرواژه «{{clear}}» را انتخاب کنید.",
     "tab_sync": "Folder Sync",
     "sync": {

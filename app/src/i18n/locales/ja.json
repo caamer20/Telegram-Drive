@@ -103,6 +103,8 @@
     "example": "写真"
   },
   "settings": {
+    "show_existing_folder_tip": "既存のフォルダーを追加するヒントを表示",
+    "show_existing_folder_tip_desc": "既存のTelegramチャンネルをTelegram Driveのフォルダーとして使う手順を表示します。",
     "legacy_proxy_clear": "パスワード欄の横の「{{clear}}」を選ぶと、以前のプロキシパスワードが削除され、この設定が適用されます。",
     "tab_sync": "Folder Sync",
     "sync": {

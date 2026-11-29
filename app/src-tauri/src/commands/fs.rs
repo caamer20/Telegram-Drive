@@ -17,12 +17,14 @@ use crate::resumable_upload::{
     parts_unusable, session_key, ResumableUpload, SourceFingerprint, TelegramSink, UploadError,
     RESUMABLE_FROM_BYTES,
 };
+use crate::upload_publication;
 use crate::vpn_optimizer::{backoff_ms, NetworkConfig};
 use crate::TelegramState;
 use base64::Engine;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use grammers_client::types::Attribute;
 use grammers_client::types::{Media, Peer};
+#[cfg(not(desktop))]
 use grammers_client::InputMessage;
 use grammers_tl_types as tl;
 use serde::{Deserialize, Serialize};
@@ -395,6 +397,42 @@ pub(crate) async fn resolve_remote_envelope(
         probe_tdenc2_header(account, client, media),
     )
     .await
+}
+
+/// A retry can have produced a fresh encryption session even when Telegram
+/// acknowledges the original post. Populate its registry entry from the
+/// accepted message's bounded header, never from the replacement ciphertext.
+async fn recovered_upload_envelope(
+    account: &crate::workspace::AccountGuard,
+    client: &grammers_client::Client,
+    peer: &Peer,
+    folder_id: Option<i64>,
+    message_id: i32,
+) -> Result<EncryptedFileRecord, String> {
+    account.validate()?;
+    let messages = client
+        .get_messages_by_id(peer, &[message_id])
+        .await
+        .map_err(map_error)?;
+    account.validate()?;
+    let message = messages
+        .into_iter()
+        .flatten()
+        .find(|m| m.id() == message_id && m.peer_ref().id == peer.id())
+        .ok_or("The previously accepted encrypted message is unavailable")?;
+    let media = message
+        .media()
+        .ok_or("The previously accepted upload has no media")?;
+    resolve_remote_envelope(
+        account,
+        client,
+        folder_id,
+        message_id,
+        &media,
+        message.text(),
+    )
+    .await?
+    .ok_or("The previously accepted upload has no encrypted envelope".into())
 }
 
 async fn resolve_remote_envelope_with_probe(
@@ -2565,7 +2603,7 @@ async fn cmd_upload_file_inner(
 
     let client_opt = { state.client.lock().await.clone() };
     #[cfg(debug_assertions)]
-    if client_opt.is_none() {
+    if client_opt.is_none() && !upload_publication::queued() {
         log::info!("[MOCK] Uploaded file {} to {:?}", path, folder_id);
         return Ok("Mock upload successful".to_string());
     }
@@ -2662,7 +2700,10 @@ async fn cmd_upload_file_inner(
         };
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let message = InputMessage::new().text("").file(uploaded_file.clone());
+        let (media, caption) = (
+            upload_publication::document(uploaded_file.clone(), None),
+            String::new(),
+        );
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let message = match video_metadata {
             Some(video) => InputMessage::new()
@@ -2699,11 +2740,9 @@ async fn cmd_upload_file_inner(
                 )
                 .await
             } else {
-                client
-                    .send_message(&peer, message.clone())
-                    .await
-                    .map_err(map_error)
-            };
+                upload_publication::send(&client, &peer, media.clone(), caption.clone()).await
+            }
+            .map(upload_publication::MessageId);
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let publication = client
                 .send_message(&peer, message.clone())
@@ -2733,8 +2772,7 @@ async fn cmd_upload_file_inner(
                     }
                     return Ok(sent.id().to_string());
                 }
-                Err(e) => {
-                    let err = e;
+                Err(err) => {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if err == "Transfer cancelled"
                         || err.starts_with("ACCOUNT_CHANGED")
@@ -2911,7 +2949,7 @@ async fn cmd_upload_file_encrypted(
 
     let client_opt = { state.client.lock().await.clone() };
     #[cfg(debug_assertions)]
-    if client_opt.is_none() {
+    if client_opt.is_none() && !upload_publication::queued() {
         log::info!("[MOCK] Uploaded encrypted file {} to {:?}", path, folder_id);
         return Ok("Mock encrypted upload successful".to_string());
     }
@@ -3047,13 +3085,14 @@ async fn cmd_upload_file_encrypted(
             }
         };
 
-        let message = InputMessage::new().text("TDENC2").file(uploaded_file);
+        let media = upload_publication::document(uploaded_file, None);
 
         let mut last_err = String::new();
         for attempt in 0..=max_retries {
             transfer_account.validate()?;
-            match client.send_message(&peer, message.clone()).await {
-                Ok(_sent) => {
+            match upload_publication::send(&client, &peer, media.clone(), "TDENC2".to_owned()).await
+            {
+                Ok(sent_id) => {
                     crate::file_inventory::changed(&transfer_account, folder_id, &[])?;
                     bandwidth_reservation.commit();
                     if let Some(resumable) = &resumable {
@@ -3074,47 +3113,63 @@ async fn cmd_upload_file_encrypted(
                             },
                         );
                     }
-                    let folder_key = folder_id
-                        .map(|id| id.to_string())
-                        .unwrap_or_else(|| "home".to_string());
-                    let header_sha256 = Sha256::digest(&header_bytes_for_registry).to_vec();
-                    let record = EncryptedFileRecord {
-                        folder_key,
-                        message_id: _sent.id(),
-                        file_uuid: file_uuid.to_vec(),
-                        envelope_version: policy::FORMAT_VERSION,
-                        cipher_suite: policy::CIPHER_SUITE_XCHACHA20_POLY1305,
-                        ciphertext_size,
-                        plaintext_size: Some(plaintext_size),
-                        remote_name: remote_name.clone(),
-                        key_profile_id: Some(protection_mode.registry_name().to_string()),
-                        protection_mode: protection_mode.registry_name().to_string(),
-                        metadata_protected: protect_metadata,
-                        header_blob: Some(header_bytes_for_registry.clone()),
-                        header_sha256: Some(header_sha256),
-                        record_state: EncryptedFileState::Active,
-                        reconciliation_state: "ok".to_string(),
-                        created_at: crate::app_time::unix_seconds(),
-                        last_verified_at: None,
-                    };
-                    let registry_result =
-                        crate::db::with_connection(db_pool.inner().clone(), move |connection| {
-                            upsert_encrypted_file(connection, &record)
-                                .map_err(|error| error.to_string())
+                    let record = if upload_publication::replaying()
+                        || (restarted && upload_publication::queued())
+                    {
+                        Box::pin(recovered_upload_envelope(
+                            &transfer_account,
+                            &client,
+                            &peer,
+                            folder_id,
+                            sent_id,
+                        ))
+                        .await
+                    } else {
+                        let folder_key = folder_id
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "home".to_string());
+                        let header_sha256 = Sha256::digest(&header_bytes_for_registry).to_vec();
+                        Ok(EncryptedFileRecord {
+                            folder_key,
+                            message_id: sent_id,
+                            file_uuid: file_uuid.to_vec(),
+                            envelope_version: policy::FORMAT_VERSION,
+                            cipher_suite: policy::CIPHER_SUITE_XCHACHA20_POLY1305,
+                            ciphertext_size,
+                            plaintext_size: Some(plaintext_size),
+                            remote_name: remote_name.clone(),
+                            key_profile_id: Some(protection_mode.registry_name().to_string()),
+                            protection_mode: protection_mode.registry_name().to_string(),
+                            metadata_protected: protect_metadata,
+                            header_blob: Some(header_bytes_for_registry.clone()),
+                            header_sha256: Some(header_sha256),
+                            record_state: EncryptedFileState::Active,
+                            reconciliation_state: "ok".to_string(),
+                            created_at: crate::app_time::unix_seconds(),
+                            last_verified_at: None,
                         })
-                        .await;
+                    };
+                    let registry_result = match record {
+                        Ok(record) => {
+                            crate::db::with_connection(db_pool.inner().clone(), move |connection| {
+                                upsert_encrypted_file(connection, &record)
+                                    .map_err(|error| error.to_string())
+                            })
+                            .await
+                        }
+                        Err(error) => Err(error),
+                    };
                     if let Err(error) = registry_result {
                         log::error!(
                             "Encrypted upload {} succeeded as message {}, but registry reconciliation is required: {}",
                             remote_name,
-                            _sent.id(),
+                            sent_id,
                             error
                         );
                     }
-                    return Ok(_sent.id().to_string());
+                    return Ok(sent_id.to_string());
                 }
-                Err(e) => {
-                    let err = map_error(e);
+                Err(err) => {
                     log::warn!(
                         "send_message attempt {}/{}: {}",
                         attempt + 1,
@@ -6441,7 +6496,10 @@ async fn cmd_upload_from_url_owned(
     progress_task.abort();
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let message = InputMessage::new().text("").file(uploaded_file.clone());
+    let (media, caption) = (
+        upload_publication::document(uploaded_file.clone(), None),
+        String::new(),
+    );
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let message = match video_metadata {
         Some(video) => InputMessage::new()
@@ -6471,7 +6529,7 @@ async fn cmd_upload_from_url_owned(
     let max_ms = net_config.retry_max_backoff_ms();
     let respect_flood = net_config.should_respect_flood_wait();
     let mut last_err = String::new();
-    let mut send_success = false;
+    let mut sent_id = None;
 
     for attempt in 0..=max_retries {
         transfer_account.validate()?;
@@ -6492,24 +6550,21 @@ async fn cmd_upload_from_url_owned(
             )
             .await
         } else {
-            client
-                .send_message(&peer, message.clone())
-                .await
-                .map_err(map_error)
-        };
+            upload_publication::send(&client, &peer, media.clone(), caption.clone()).await
+        }
+        .map(upload_publication::MessageId);
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let publication = client
             .send_message(&peer, message.clone())
             .await
             .map_err(map_error);
         match publication {
-            Ok(_) => {
+            Ok(sent) => {
                 crate::file_inventory::changed(&transfer_account, folder_id, &[])?;
-                send_success = true;
+                sent_id = Some(sent.id());
                 break;
             }
-            Err(e) => {
-                let err = e;
+            Err(err) => {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if err == "Transfer cancelled"
                     || err.starts_with("ACCOUNT_CHANGED")
@@ -6545,7 +6600,7 @@ async fn cmd_upload_from_url_owned(
 
     let _ = tokio::fs::remove_file(&temp_file_path).await;
 
-    if send_success {
+    if let Some(id) = sent_id {
         upload_reservation.commit();
         download_reservation.commit();
         let _ = app_handle.emit(
@@ -6559,7 +6614,11 @@ async fn cmd_upload_from_url_owned(
                 total_bytes: actual_size,
             },
         );
-        Ok("File uploaded successfully".to_string())
+        Ok(if upload_publication::queued() {
+            id.to_string()
+        } else {
+            "File uploaded successfully".to_string()
+        })
     } else {
         Err(format!(
             "Upload failed after {} attempts: {}",

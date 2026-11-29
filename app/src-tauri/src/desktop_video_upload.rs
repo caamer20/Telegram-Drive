@@ -178,7 +178,7 @@ pub(crate) struct TelegramTransport<'a> {
     pub(crate) peer: &'a grammers_client::types::Peer,
 }
 impl Transport for TelegramTransport<'_> {
-    type Receipt = grammers_client::types::Message;
+    type Receipt = i32;
     async fn upload_thumbnail(
         &self,
         mut reader: ThumbnailReader,
@@ -190,15 +190,8 @@ impl Transport for TelegramTransport<'_> {
             .map_err(crate::commands::utils::map_error)
     }
     async fn publish(&self, payload: Publication) -> Result<Self::Receipt, String> {
-        self.client
-            .send_message(
-                self.peer,
-                grammers_client::InputMessage::new()
-                    .text(payload.caption)
-                    .media(payload.media),
-            )
+        crate::upload_publication::send(self.client, self.peer, payload.media, payload.caption)
             .await
-            .map_err(crate::commands::utils::map_error)
     }
 }
 /// A publication attempt uses freshly uploaded thumbnail parts: they are never

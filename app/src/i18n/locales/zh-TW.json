@@ -103,6 +103,8 @@
     "example": "相片"
   },
   "settings": {
+    "show_existing_folder_tip": "顯示新增現有資料夾的提示",
+    "show_existing_folder_tip_desc": "顯示如何將現有的 Telegram 頻道當成 Telegram Drive 資料夾。",
     "legacy_proxy_clear": "選取密碼欄位旁的「{{clear}}」，即可移除原有的代理伺服器密碼並套用這些設定。",
     "tab_sync": "Folder Sync",
     "sync": {

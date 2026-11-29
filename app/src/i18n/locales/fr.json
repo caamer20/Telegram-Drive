@@ -103,6 +103,8 @@
     "example": "Mes photos"
   },
   "settings": {
+    "show_existing_folder_tip": "Afficher l’astuce pour ajouter un dossier existant",
+    "show_existing_folder_tip_desc": "Explique comment utiliser un canal Telegram existant comme dossier dans Telegram Drive.",
     "legacy_proxy_clear": "Sélectionnez « {{clear}} » à côté du champ du mot de passe pour effacer l’ancien mot de passe du proxy et appliquer ces paramètres.",
     "tab_sync": "Synchronisation des dossiers",
     "sync": {

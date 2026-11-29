@@ -103,6 +103,8 @@
     "example": "Fotos"
   },
   "settings": {
+    "show_existing_folder_tip": "Mostrar dica para adicionar uma pasta existente",
+    "show_existing_folder_tip_desc": "Mostra como usar um canal existente do Telegram como pasta no Telegram Drive.",
     "legacy_proxy_clear": "Selecione “{{clear}}” ao lado do campo de senha para apagar a senha antiga do proxy e aplicar estas configurações.",
     "tab_sync": "Sincronização de pastas",
     "sync": {

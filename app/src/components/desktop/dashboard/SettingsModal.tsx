@@ -1,7 +1,7 @@
 import i18n from '../../../i18n';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, RotateCcw, Download, Upload, Trash2, HardDrive, Globe, Key, Copy, Check, RefreshCw, FolderArchive, Shield, Zap, Activity, Gauge, Wifi, ChevronDown, Link, Sparkles, Info, Monitor, Loader2, Languages, Play, Palette, Tag, Search, Bug, Database, FolderSync } from 'lucide-react';
+import { X, RotateCcw, Download, Upload, Trash2, HardDrive, Globe, Key, Copy, Check, RefreshCw, Folder, FolderArchive, Shield, Zap, Activity, Gauge, Wifi, ChevronDown, Link, Sparkles, Info, Monitor, Loader2, Languages, Play, Palette, Tag, Search, Bug, Database, FolderSync } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { useSupporter } from '../../../context/SupporterContext';
@@ -846,12 +846,21 @@ function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', 
                                 />
 
                                 <SettingsRow icon={<Play className="h-4 w-4" />} title={t('settings.videoFilenameCaption')} description={t('settings.videoFilenameCaptionDesc')} control={<SettingsToggle checked={settings.videoFilenameCaption} label={t('settings.videoFilenameCaption')} onChange={() => updateSetting('videoFilenameCaption', !settings.videoFilenameCaption)} />} />
-
+                            </section>
+                            <section className="settings-group" aria-labelledby="general-folders-title">
+                                <h3 id="general-folders-title" className="flex items-center gap-2">
+                                    <Folder className="h-3.5 w-3.5" aria-hidden="true" />{t('common.folders')}
+                                </h3>
                                 <SettingsRow icon={<Tag className="h-4 w-4 text-telegram-subtext" />} title={t('common.hide_groups')} description={t('common.hide_groups_desc')} control={<SettingsToggle checked={settings.hideGroups} label={t('common.hide_groups')} onChange={() => updateSetting('hideGroups', !settings.hideGroups)} />} />
-
-
-
-
+                                <SettingsRow
+                                    title={t('settings.show_existing_folder_tip')}
+                                    description={t('settings.show_existing_folder_tip_desc')}
+                                    control={<SettingsToggle
+                                        checked={settings.showExistingFolderTip}
+                                        label={t('settings.show_existing_folder_tip')}
+                                        onChange={() => updateSetting('showExistingFolderTip', !settings.showExistingFolderTip)}
+                                    />}
+                                />
                             </section>
 
                             {!showGeneralAdvanced && (

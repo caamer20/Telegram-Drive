@@ -21,6 +21,17 @@ test('disconnected folder changes preserve the list and can be retried after rec
   await page.keyboard.press('Space');
   await expect(example).not.toBeVisible();
   await expect(summary).toBeFocused();
+
+  const tipSwitch = page.getByRole('switch', { name: 'Show tip for adding an existing folder', exact: true });
+  const closeSettings = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+  await openSettings(page);
+  await expect(tipSwitch).toBeChecked();
+  await tipSwitch.focus();
+  await page.keyboard.press('Space');
+  await expect(tipSwitch).not.toBeChecked();
+  await closeSettings.click();
+  await expect(guide).toHaveCount(0);
+
   await page.getByRole('button', { name: 'Create Folder', exact: true }).first().click();
   const create = page.getByRole('dialog', { name: 'Create Folder' });
   await create.getByRole('textbox').fill('Drafts');
@@ -75,6 +86,13 @@ test('disconnected folder changes preserve the list and can be retried after rec
   await expect(folder('Documents')).toBeVisible();
   await page.reload();
   await expect(folder('Documents')).toBeVisible();
+  await expect(guide).toHaveCount(0);
+  await openSettings(page);
+  await expect(tipSwitch).not.toBeChecked();
+  await tipSwitch.click();
+  await closeSettings.click();
+  await expect(summary).toBeVisible();
+  await expect(example).not.toBeVisible();
   await connect(true);
   await remove();
   await expect(folder('Documents')).toHaveCount(0);

@@ -103,6 +103,8 @@
     "example": "Zdjęcia"
   },
   "settings": {
+    "show_existing_folder_tip": "Pokazuj wskazówkę dotyczącą dodawania istniejącego folderu",
+    "show_existing_folder_tip_desc": "Pokazuje, jak używać istniejącego kanału w Telegramie jako folderu w Telegram Drive.",
     "legacy_proxy_clear": "Wybierz „{{clear}}” obok pola hasła, aby usunąć stare hasło serwera proxy i zastosować te ustawienia.",
     "tab_sync": "Folder Sync",
     "sync": {

@@ -1,3 +1,19 @@
+## [4.2.1] - 2026-11-29
+
+### Upload order
+
+- Files selected together or dropped into Drive now follow their saved queue order when their timestamps match. Oldest first and Newest first both respect that order.
+- With **Strict upload order** enabled, retrying a newly queued upload reuses its Telegram send ID after a disconnect or restart. Later uploads wait for the earlier channel post to be confirmed, including videos that Telegram is still processing.
+- If an upload was already interrupted in v4.2.0, check the destination channel before resuming it. That version did not save the send ID. The reported Windows 10 disconnect scenario was exercised with controlled Telegram responses and still awaits a live-channel check. [Issue #251](https://github.com/caamer20/Telegram-Drive/issues/251)
+
+### Folder tip
+
+- Open **Settings → General → Folders** and turn off **Show tip for adding an existing folder** to hide the sidebar instructions for the `[TD]` channel suffix. The tip starts enabled, and Drive remembers your choice on this device. Create Folder and Sync work with either setting.
+
+### Supporter compatibility
+
+- Updated the desktop Ed25519 library to address a new dependency advisory. Existing device keys and entitlement signatures remain compatible. The optional $5 lifetime license keeps its recovery and three-device allowance. [Release verification](https://github.com/caamer20/Telegram-Drive/blob/v4.2.1/Docs/DESKTOP_4.2.1_RELEASE_VERIFICATION.md)
+
 ## [4.2.0] - 2026-11-25
 
 ### Folders and uploads

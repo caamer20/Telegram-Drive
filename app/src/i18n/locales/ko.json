@@ -103,6 +103,8 @@
     "example": "사진"
   },
   "settings": {
+    "show_existing_folder_tip": "기존 폴더 추가 팁 표시",
+    "show_existing_folder_tip_desc": "기존 텔레그램 채널을 Telegram Drive 폴더로 사용하는 방법을 보여 줍니다.",
     "legacy_proxy_clear": "비밀번호 입력란 옆의 {{clear}} 버튼을 선택하면 이전 프록시 비밀번호가 삭제되고 이 설정이 적용됩니다.",
     "tab_sync": "폴더 동기화",
     "sync": {

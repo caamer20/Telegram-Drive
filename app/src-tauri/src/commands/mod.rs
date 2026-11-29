@@ -39,6 +39,8 @@ pub struct TelegramState {
     pub runner_shutdown: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     /// Counter for debugging runner lifecycle
     pub runner_count: Arc<std::sync::atomic::AtomicU32>,
+    #[cfg(desktop)]
+    pub(crate) scheduled_receipts: Arc<crate::scheduled_publication::Receipts>,
     /// Cache of folder_id → Peer to avoid O(N) dialog scanning on every operation.
     /// Populated lazily on first resolve_peer call, eagerly during cmd_scan_folders.
     /// Cleared on logout.

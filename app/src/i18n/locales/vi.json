@@ -103,6 +103,8 @@
     "example": "Ảnh"
   },
   "settings": {
+    "show_existing_folder_tip": "Hiện mẹo thêm thư mục có sẵn",
+    "show_existing_folder_tip_desc": "Hiển thị hướng dẫn dùng một kênh Telegram có sẵn làm thư mục trong Telegram Drive.",
     "legacy_proxy_clear": "Chọn {{clear}} bên cạnh ô mật khẩu để xóa mật khẩu proxy cũ và áp dụng các cài đặt này.",
     "tab_sync": "Folder Sync",
     "sync": {

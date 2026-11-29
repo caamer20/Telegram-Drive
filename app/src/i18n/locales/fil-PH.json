@@ -103,6 +103,8 @@
     "example": "Mga larawan"
   },
   "settings": {
+    "show_existing_folder_tip": "Ipakita ang tip sa pagdaragdag ng dati nang folder",
+    "show_existing_folder_tip_desc": "Ipakita kung paano gamitin ang dati nang channel sa Telegram bilang folder sa Telegram Drive.",
     "legacy_proxy_clear": "Piliin ang {{clear}} sa tabi ng field ng password para burahin ang lumang password ng proxy at ilapat ang mga setting na ito.",
     "tab_sync": "Folder Sync",
     "sync": {

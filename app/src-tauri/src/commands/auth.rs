@@ -231,11 +231,14 @@ pub async fn ensure_client_initialized(
 
     // Spawn the network runner with shutdown support
     let SenderPool { runner, .. } = pool;
+    let run = runner.run();
+    #[cfg(desktop)]
+    let run = state.scheduled_receipts.connect().drive(run, pool.updates);
     let sync_readiness = state.sync_readiness.clone();
     tauri::async_runtime::spawn(async move {
         tokio::select! {
             // Normal runner operation
-            _ = runner.run() => {
+            _ = run => {
                 log::info!("Runner #{} exited normally", runner_num);
             }
             // Shutdown requested

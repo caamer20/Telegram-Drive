@@ -2,6 +2,10 @@
 
 These translations and added plural forms require owner-arranged native-language review. Structural, interpolation, browser and layout checks do not establish linguistic quality. No entry below is approved by a native reviewer. The protected $5.00 USD one-time lifetime ad-free promise, three-device allowance, recovery, offline grace and no-subscription meaning must remain intact.
 
+## Existing-folder tip preference
+
+All 24 catalogs include `settings.show_existing_folder_tip` and `settings.show_existing_folder_tip_desc`. Native-language review is pending. Check that the switch clearly controls the visibility of the instructions and that the description identifies an existing Telegram channel as the folder source.
+
 ## Earlier P2 additions
 
 The following ranges were authored in every listed locale: en, ar, bn-BD, de, es, fa-IR, fil-PH, fr, hi, id, it, ja, ko, ms-MY, pl-PL, pt-BR, ru, th-TH, tr, uk-UA, ur-PK, vi, zh-CN, zh-TW.

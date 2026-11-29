@@ -1,0 +1,426 @@
+// A fixture channel receives actual serialized messages.sendMedia requests over loopback.
+// The channel's ledger survives the application exiting after a lost acknowledgement.
+use super::{retry_upload_fixture, Backend, Fixture};
+use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
+use serde_json::json;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::time::Duration;
+
+fn updates(events: Vec<tl::enums::Update>) -> tl::enums::Updates {
+    tl::types::Updates {
+        updates: events,
+        users: vec![],
+        chats: vec![],
+        seq: 1,
+        date: 1,
+    }
+    .into()
+}
+
+fn delivery_updates(final_id: i32) -> Vec<tl::enums::Update> {
+    let delivered = |channel_id, sent_id| {
+        tl::types::UpdateDeleteScheduledMessages {
+            peer: tl::types::PeerChannel { channel_id }.into(),
+            messages: vec![88, 77],
+            sent_messages: Some(vec![998, sent_id]),
+        }
+        .into()
+    };
+    vec![delivered(202, 999), delivered(91, final_id)]
+}
+
+// Encode a minimal Telegram message with both optional-field sets disabled.
+fn channel_message(channel_id: i64, id: i32) -> tl::enums::Message {
+    let destination: tl::enums::Peer = tl::types::PeerChannel { channel_id }.into();
+    let mut wire = tl::types::Message::CONSTRUCTOR_ID.to_le_bytes().to_vec();
+    0u32.serialize(&mut wire);
+    0u32.serialize(&mut wire);
+    id.serialize(&mut wire);
+    destination.serialize(&mut wire);
+    1i32.serialize(&mut wire);
+    String::new().serialize(&mut wire);
+    tl::enums::Message::from_bytes(&wire).unwrap()
+}
+
+fn scheduled_receipt(random_id: i64, include_delivery: Option<i32>) -> tl::enums::Updates {
+    let temporary_id = 77;
+    let message = channel_message(91, temporary_id);
+    let mut events = vec![
+        tl::types::UpdateMessageId {
+            random_id,
+            id: temporary_id,
+        }
+        .into(),
+        tl::types::UpdateNewScheduledMessage { message }.into(),
+    ];
+    if let Some(final_id) = include_delivery {
+        events.extend(delivery_updates(final_id));
+    }
+    updates(events)
+}
+
+fn channel(listener: TcpListener) -> Vec<(String, i64, i32)> {
+    let mut history = Vec::new();
+    for attempt in 0..17 {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        (&mut socket).take(4096).read_to_end(&mut bytes).unwrap();
+        let mut wire = tl::Cursor::from_slice(&bytes);
+        assert_eq!(
+            u32::deserialize(&mut wire).unwrap(),
+            tl::functions::messages::SendMedia::CONSTRUCTOR_ID
+        );
+        assert_eq!(u32::deserialize(&mut wire).unwrap(), 0);
+        let peer = tl::enums::InputPeer::deserialize(&mut wire).unwrap();
+        assert!(matches!(peer, tl::enums::InputPeer::Channel(c) if c.channel_id == 91));
+        let tl::enums::InputMedia::UploadedDocument(doc) =
+            tl::enums::InputMedia::deserialize(&mut wire).unwrap()
+        else {
+            panic!("expected an uploaded document");
+        };
+        assert_eq!(doc.force_file, attempt < 6);
+        let tl::enums::InputFile::File(file) = doc.file else {
+            panic!("expected a fixture file");
+        };
+        let name = file.name;
+        assert!(doc
+            .attributes
+            .iter()
+            .any(|a| matches!(a, tl::enums::DocumentAttribute::Filename(f) if f.file_name==name)));
+        let caption = String::deserialize(&mut wire).unwrap();
+        match attempt {
+            0..=4 => assert!(caption.is_empty()),
+            5 => assert_eq!(caption, "TDENC2 fixture"),
+            _ => {
+                assert_eq!(caption, name);
+                assert!(doc.attributes.iter().any(|a| matches!(a, tl::enums::DocumentAttribute::Video(v) if v.supports_streaming && v.w==320 && v.h==240)));
+            }
+        }
+        let random_id = i64::deserialize(&mut wire).unwrap();
+        assert_eq!(wire.pos(), bytes.len());
+        assert_ne!(random_id, 0);
+        // Telegram deduplicates on logical send identity within a peer. A retry
+        // with a fresh ID must therefore produce a real extra row in this fixture.
+        let message_id = match history.iter().find(|(_, sent, _)| *sent == random_id) {
+            Some((original, _, id)) => {
+                assert_eq!(original, &name);
+                *id
+            }
+            None => {
+                let next = 701 + history.len() as i32;
+                history.push((name, random_id, next));
+                next
+            }
+        };
+        let reply: tl::enums::Updates = match attempt {
+            0 | 13 => continue, // Retain the post and disconnect before sending its ID.
+            1 => {
+                let mut reply = tl::types::RpcError::CONSTRUCTOR_ID.to_le_bytes().to_vec();
+                tl::types::RpcError {
+                    error_code: 500,
+                    error_message: "RANDOM_ID_DUPLICATE".into(),
+                }
+                .serialize(&mut reply);
+                socket.write_all(&reply).unwrap();
+                continue;
+            }
+            2..=4 => tl::types::Updates {
+                updates: vec![tl::types::UpdateMessageId {
+                    random_id: if attempt == 2 {
+                        random_id ^ 1
+                    } else {
+                        random_id
+                    },
+                    id: if attempt == 3 { 0 } else { message_id },
+                }
+                .into()],
+                users: Vec::new(),
+                chats: Vec::new(),
+                seq: 1,
+                date: 1,
+            }
+            .into(),
+            6 => scheduled_receipt(random_id, Some(message_id)),
+            7..=12 => scheduled_receipt(random_id, None),
+            14..=16 => {
+                let mut events = vec![tl::types::UpdateMessageId {
+                    random_id,
+                    id: message_id,
+                }
+                .into()];
+                if attempt != 14 {
+                    events.push(
+                        tl::types::UpdateNewChannelMessage {
+                            message: channel_message(
+                                if attempt == 15 { 202 } else { 91 },
+                                message_id,
+                            ),
+                            pts: 1,
+                            pts_count: 1,
+                        }
+                        .into(),
+                    );
+                }
+                updates(events)
+            }
+            _ => tl::types::UpdateShortSentMessage {
+                id: message_id,
+                out: true,
+                pts: 1,
+                pts_count: 1,
+                date: 1,
+                media: None,
+                entities: None,
+                ttl_period: None,
+            }
+            .into(),
+        };
+        socket.write_all(&reply.to_bytes()).unwrap();
+    }
+    history
+}
+
+pub(super) fn verify_reconnect_publication() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "settings.json",
+        br#"{"settings":{"strictUploadOrder":true,"maxConcurrentUploads":4}}"#,
+    );
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    for (i, id) in [
+        "first", "second", "same", "early", "late", "replaced", "silent", "unknown",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut job = retry_upload_fixture(id, "101", "pending");
+        job["queuePosition"] = json!(i + 1);
+        job["protectionMode"] = json!("standard");
+        app.ok(json!({"command":"save_transfer","job":job}));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || channel(listener));
+    let claim = || json!({"command":"claim_transfer_jobs"});
+    let publish = |id| json!({"command":"fixture_publish_upload","port":port,"id":id});
+    assert_eq!(app.ok(claim()), json!(["first"]));
+    fixture.write("first.mp4", vec![7; super::LARGE_UPLOAD_BYTES]);
+    super::settle(&fixture.path("first.mp4"));
+    app.ok(json!({"command":"database"}));
+    let upload = |fail| json!({"command":"upload_resumable","source":"first.mp4","sink":"parts","failAtPart":fail,"publish":false});
+    assert!(app.failure(upload(Some(9))).contains("connection reset"));
+    assert_eq!(
+        app.ok(claim()),
+        json!([]),
+        "partial upload cannot release a later message"
+    );
+    let resumed = app.ok(upload(None));
+    assert_eq!(resumed["resumedParts"], 9);
+    assert_eq!(
+        resumed["savedParts"].as_array().unwrap().len(),
+        super::LARGE_UPLOAD_PARTS as usize - 9
+    );
+    let mut first_send = publish("first");
+    first_send["fileId"] = resumed["fileId"].clone();
+    let lost = app.ok(first_send);
+    assert_ne!(lost["status"], "completed");
+    assert!(lost["messageId"].is_null());
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    for _ in 0..3 {
+        // The transport can report an in-flight duplicate or return an unrelated
+        // or invalid mapping. None may release the next file or invent a receipt.
+        app.ok(json!({"command":"retry_failed_upload","owner":"101","id":"first"}));
+        assert_eq!(app.ok(claim()), json!(["first"]));
+        let blocked = app.ok(publish("first"));
+        assert_ne!(blocked["status"], "completed");
+        assert!(blocked["messageId"].is_null());
+    }
+    app.ok(json!({"command":"retry_failed_upload","owner":"101","id":"first"}));
+    assert_eq!(app.ok(claim()), json!(["first"]));
+    let first = app.ok(publish("first"));
+    assert_eq!(first["status"], "completed");
+    assert_eq!(first["messageId"], 701);
+    assert_eq!(app.ok(claim()), json!(["second"]));
+    let mut second = publish("second");
+    second["protected"] = json!(true);
+    assert_eq!(app.ok(second)["messageId"], 702);
+    for (id, expected) in [
+        ("same", 703),
+        ("early", 704),
+        ("late", 705),
+        ("replaced", 706),
+        ("silent", 707),
+    ] {
+        assert_eq!(app.ok(claim()), json!([id]));
+        let mut request = publish(id);
+        request["video"] = json!(true);
+        let update = json!(updates(delivery_updates(expected)).to_bytes());
+        match id {
+            "early" => request["early"] = update,
+            "late" => request["late"] = update,
+            "replaced" | "silent" => {
+                // A disconnected subscription must not accept an old runner's matching update.
+                request["replaceConnection"] = json!(true);
+                if id == "replaced" {
+                    request["late"] = update.clone();
+                }
+                let stale = app.ok(request.clone());
+                assert_ne!(stale["status"], "completed");
+                assert!(stale["messageId"].is_null());
+                app.ok(json!({"command":"retry_failed_upload","owner":"101","id":id}));
+                assert_eq!(app.ok(claim()), json!([id]));
+                request["replaceConnection"] = json!(false);
+                request["late"] = update;
+            }
+            _ => {}
+        }
+        assert_eq!(
+            app.ok(request)["messageId"],
+            expected,
+            "scheduled ID must resolve to the matching final channel ID"
+        );
+    }
+    let mut video = publish("unknown");
+    video["video"] = json!(true);
+    for _ in 0..3 {
+        assert_eq!(app.ok(claim()), json!(["unknown"]));
+        let unresolved = app.ok(video.clone());
+        assert_ne!(
+            unresolved["status"], "completed",
+            "a lost acknowledgement or an uncorrelated video mapping cannot release the queue"
+        );
+        assert!(unresolved["messageId"].is_null());
+        app.ok(json!({"command":"retry_failed_upload","owner":"101","id":"unknown"}));
+    }
+    assert_eq!(app.ok(claim()), json!(["unknown"]));
+    assert_eq!(app.ok(video)["messageId"], 708);
+    assert_eq!(app.ok(claim()), json!([]));
+    app.stop();
+    let history = server.join().unwrap();
+    assert_eq!(history.len(), 8);
+    assert_eq!(history[0].0, "first.mp4");
+    assert_eq!(history[1].0, "second.mp4");
+    assert_eq!(history[2].0, "same.mp4");
+    assert_ne!(history[0].1, history[1].1);
+    verify_scheduled_restart();
+    verify_interrupted_finalization();
+}
+
+fn verify_scheduled_restart() {
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let cursor = json!({"pts":100,"qts":1,"date":10});
+    let peer = grammers_session::types::PeerId::channel(91).bot_api_dialog_id();
+    for (id, saved) in [
+        ("video", cursor.clone()),
+        ("too-long", cursor),
+        ("cursorless", serde_json::Value::Null),
+    ] {
+        let mut job = retry_upload_fixture(id, "101", "paused");
+        job["publicationRandomId"] = json!(400 + id.len());
+        job["scheduledPost"] = json!({"peer":peer,"scheduledId":77,"cursor":saved,"posted":null});
+        app.ok(json!({"command":"save_transfer","job":job}));
+    }
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    let state = |pts, qts, date| {
+        tl::types::updates::State {
+            pts,
+            qts,
+            date,
+            seq: 1,
+            unread_count: 0,
+        }
+        .into()
+    };
+    let slice: tl::enums::updates::Difference = tl::types::updates::DifferenceSlice {
+        new_messages: vec![],
+        new_encrypted_messages: vec![],
+        other_updates: vec![delivery_updates(801).remove(0)],
+        chats: vec![],
+        users: vec![],
+        intermediate_state: state(200, 2, 20),
+    }
+    .into();
+    let last: tl::enums::updates::Difference = tl::types::updates::Difference {
+        new_messages: vec![],
+        new_encrypted_messages: vec![],
+        other_updates: delivery_updates(801),
+        chats: vec![],
+        users: vec![],
+        state: state(300, 3, 30),
+    }
+    .into();
+    let too_long: tl::enums::updates::Difference =
+        tl::types::updates::DifferenceTooLong { pts: 20000 }.into();
+    let recover = |id, replies: Vec<tl::enums::updates::Difference>| {
+        json!({
+            "command":"fixture_recover_scheduled","id":id,"replies":replies.iter().map(Serializable::to_bytes).collect::<Vec<_>>()
+        })
+    };
+    let recovered = app.ok(recover("video", vec![slice, last]));
+    assert_eq!(recovered["id"], 801);
+    assert_eq!(
+        recovered["cursors"],
+        json!([[100, 1, 10, 100, 100, 1000], [200, 2, 20, 100, 100, 1000]])
+    );
+    let gap = app.ok(recover("too-long", vec![too_long]));
+    assert_eq!(gap["cursors"].as_array().unwrap().len(), 1);
+    assert!(gap["error"].as_str().unwrap().contains("Check the channel"));
+    let missing = app.ok(recover("cursorless", vec![]));
+    assert_eq!(missing["cursors"], json!([]));
+    assert!(missing["error"]
+        .as_str()
+        .unwrap()
+        .contains("Check the channel"));
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    let replay = app.ok(recover("video", vec![]));
+    assert_eq!(
+        replay["id"], 801,
+        "lost final checkpoint must recover the same published ID"
+    );
+    assert_eq!(
+        replay["cursors"],
+        json!([]),
+        "confirmed scheduled receipts require no extra RPC"
+    );
+    app.stop();
+}
+
+fn verify_interrupted_finalization() {
+    let fixture = Fixture::new();
+    fixture.write("charged-upload.bin", [0x55; 4096]);
+    let peer = grammers_session::types::PeerId::channel(91).bot_api_dialog_id();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let mut job = retry_upload_fixture("charged-upload", "101", "paused");
+    job["publicationRandomId"] = json!(45);
+    job["scheduledPost"] = json!({"peer":peer, "scheduledId":77, "cursor":{"pts":100,"qts":1,"date":10}, "posted":null});
+    app.ok(json!({"command":"save_transfer","job":job}));
+    let first = app.ok(json!({"command":"fixture_finish_upload","interrupt":true}));
+    assert!(first["error"].as_str().unwrap().contains("connection lost"));
+    assert_eq!(first["replay"], false);
+    assert_eq!(first["sourceExists"], false);
+    assert_eq!(first["bytesCharged"], 4096);
+    assert_eq!(first["leafCalls"], 1);
+    assert_eq!(first["post"]["resourcesFinalized"], true);
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    let replay = app.ok(json!({"command":"fixture_finish_upload"}));
+    assert_eq!(replay["result"], "801");
+    assert_eq!(replay["replay"], true);
+    assert_eq!(
+        replay["leafCalls"], 0,
+        "receipt-only retry must not reopen, resend or charge the missing source"
+    );
+    assert_eq!(replay["bytesCharged"], 4096);
+    app.stop();
+}
