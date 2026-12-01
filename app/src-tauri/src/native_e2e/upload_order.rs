@@ -131,6 +131,7 @@ pub(super) async fn publish(driver: &mut Driver, request: &Value) -> Result<Valu
     };
     tokio::pin!(operation, events);
     let operation = crate::upload_publication::with_upload_id(
+        account.owner,
         job.publication_random_id.ok_or("Missing publication ID")?,
         job.publication_replay,
         operation,
@@ -213,42 +214,78 @@ pub(super) async fn recover(driver: &mut Driver, request: &Value) -> Result<Valu
 }
 
 pub(super) async fn finish(driver: &mut Driver, request: &Value) -> Result<Value, String> {
+    let account = AccountGuard::open(&driver.root, None)?;
     let source = driver.root.join("charged-upload.bin");
     let quota = Arc::new(crate::bandwidth::BandwidthManager::at(&driver.root));
+    #[cfg(feature = "native-e2e")]
+    if let Some(date) = request["accountingDate"].as_str() {
+        quota.set_date(crate::app_time::parse_date(date).map_err(error)?);
+    }
     let state = driver.transfer_retry()?;
-    let mut row = serde_json::to_value(
+    let row = serde_json::to_value(
         state
             .jobs
             .get("charged-upload")
             .ok_or("Missing fixture upload")?,
     )
     .map_err(error)?;
+    if row["ownerId"].as_str() != Some(&account.owner.to_string()) {
+        return Err("Account does not own the scheduled upload".into());
+    }
     let post = serde_json::from_value::<Option<crate::scheduled_publication::PendingPost>>(
         row["scheduledPost"].clone(),
     )
     .map_err(error)?;
-    let pending = std::cell::Cell::new(post);
+    let publication_id = row["publicationRandomId"]
+        .as_i64()
+        .and_then(std::num::NonZeroI64::new)
+        .ok_or("Missing fixture publication ID")?;
+    let pending = Arc::new(std::sync::Mutex::new(post));
     let resumed = std::cell::Cell::new(None);
     let starts = std::cell::Cell::new(0);
     let store = state.store.clone();
+    let row = Arc::new(std::sync::Mutex::new(row));
+    let fail_checkpoint = request["failCheckpoint"] == true;
     let result = crate::scheduled_publication::checkpoint::finish_or_recover(
         async {
             starts.set(starts.get() + 1);
             let bytes = tokio::fs::read(&source).await.map_err(error)?;
-            let mut charge =
-                crate::bandwidth::BandwidthReservation::upload(quota.clone(), bytes.len() as u64)?;
+            let actual_bytes = bytes.len() as u64;
+            let admitted_bytes = request["reservationBytes"]
+                .as_u64()
+                .unwrap_or(actual_bytes);
+            let mut charge = crate::bandwidth::BandwidthReservation::upload(
+                quota.clone(),
+                admitted_bytes,
+            )?;
+            if admitted_bytes != actual_bytes {
+                charge.resize(actual_bytes)?;
+            }
             charge.commit();
             tokio::fs::remove_file(&source).await.map_err(error)?;
             Ok("77".to_string())
         },
-        || pending.get(),
-        |updated| {
-            pending.set(Some(updated));
-            row["scheduledPost"] = serde_json::json!(updated);
-            row["revision"] = serde_json::json!(row["revision"].as_u64().unwrap() + 1);
-            let job = serde_json::from_value::<crate::transfer_engine::TransferJob>(row.clone());
+        || *pending.lock().unwrap_or_else(|e| e.into_inner()),
+        |updated| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+            let finalized = serde_json::to_value(updated)
+                .ok()
+                .and_then(|value| value["resourcesFinalized"].as_bool())
+                .unwrap_or(false);
+            if fail_checkpoint && finalized {
+                return Box::pin(async {
+                    Err("fixture checkpoint write failed after upload accounting".to_string())
+                });
+            }
+            *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(updated);
+            let job = {
+                let mut row = row.lock().unwrap_or_else(|e| e.into_inner());
+                row["scheduledPost"] = serde_json::json!(updated);
+                row["revision"] = serde_json::json!(row["revision"].as_u64().unwrap() + 1);
+                serde_json::from_value::<crate::transfer_engine::TransferJob>(row.clone())
+                    .map_err(error)
+            };
             let store = store.clone();
-            async move { store.upsert(&job.map_err(error)?).await }
+            Box::pin(async move { store.upsert(&job?).await })
         },
         |_, replay| {
             resumed.set(Some(replay));
@@ -258,10 +295,12 @@ pub(super) async fn finish(driver: &mut Driver, request: &Value) -> Result<Value
                 Ok(801)
             })
         },
-    )
-    .await;
+    );
+    let result =
+        crate::upload_publication::with_upload_id(account.owner, publication_id, true, result)
+            .await;
     Ok(
         serde_json::json!({"result":result.as_ref().ok(),"error":result.as_ref().err(),"replay":resumed.get(),
-        "sourceExists":source.exists(),"bytesCharged":quota.get_stats().up_bytes,"leafCalls":starts.get(),"post":pending.get()}),
+        "sourceExists":source.exists(),"bytesCharged":quota.get_stats().up_bytes,"stats":quota.get_stats(),"leafCalls":starts.get(),"post":*pending.lock().unwrap_or_else(|e| e.into_inner())}),
     )
 }

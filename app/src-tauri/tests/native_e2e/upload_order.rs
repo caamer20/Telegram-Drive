@@ -2,7 +2,7 @@
 // The channel's ledger survives the application exiting after a lost acknowledgement.
 use super::{retry_upload_fixture, Backend, Fixture};
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -309,7 +309,6 @@ pub(super) fn verify_reconnect_publication() {
     assert_eq!(history[2].0, "same.mp4");
     assert_ne!(history[0].1, history[1].1);
     verify_scheduled_restart();
-    verify_interrupted_finalization();
 }
 
 fn verify_scheduled_restart() {
@@ -395,9 +394,17 @@ fn verify_scheduled_restart() {
     app.stop();
 }
 
-fn verify_interrupted_finalization() {
+pub(super) fn verify_interrupted_finalization() {
     let fixture = Fixture::new();
     fixture.write("charged-upload.bin", [0x55; 4096]);
+    let today = jiff::Zoned::now().date();
+    let monday = today
+        .checked_sub(jiff::Span::new().days(i64::from(today.weekday().to_monday_zero_offset())))
+        .unwrap();
+    fixture.write(
+        "bandwidth.json",
+        json!({"date":monday.to_string(),"up_bytes":27,"down_bytes":19,"limit_bytes":10000,"period":"weekly"}).to_string(),
+    );
     let peer = grammers_session::types::PeerId::channel(91).bot_api_dialog_id();
     let mut app = Backend::start(&fixture.0);
     app.ok(json!({"command":"seed_account","owner":101}));
@@ -405,22 +412,71 @@ fn verify_interrupted_finalization() {
     job["publicationRandomId"] = json!(45);
     job["scheduledPost"] = json!({"peer":peer, "scheduledId":77, "cursor":{"pts":100,"qts":1,"date":10}, "posted":null});
     app.ok(json!({"command":"save_transfer","job":job}));
-    let first = app.ok(json!({"command":"fixture_finish_upload","interrupt":true}));
-    assert!(first["error"].as_str().unwrap().contains("connection lost"));
-    assert_eq!(first["replay"], false);
+    let first = app.ok(json!({"command":"fixture_finish_upload","failCheckpoint":true}));
+    assert!(first["error"]
+        .as_str()
+        .unwrap()
+        .contains("checkpoint write failed"));
+    assert_eq!(first["replay"], Value::Null);
     assert_eq!(first["sourceExists"], false);
-    assert_eq!(first["bytesCharged"], 4096);
+    assert_eq!(first["bytesCharged"], 4123);
+    assert_eq!(first["stats"]["down_bytes"], 19);
+    assert!(first["stats"].get("publication_charges").is_none());
+    let on_disk: Value = serde_json::from_slice(&fixture.read("bandwidth.json")).unwrap();
+    assert_eq!(on_disk["publication_charges"]["101:45:0"], 4096);
     assert_eq!(first["leafCalls"], 1);
-    assert_eq!(first["post"]["resourcesFinalized"], true);
+    assert_eq!(first["post"]["resourcesFinalized"], Value::Null);
     app.stop();
+
+    fixture.write("charged-upload.bin", [0x55; 4096]);
     let mut app = Backend::start(&fixture.0);
-    let replay = app.ok(json!({"command":"fixture_finish_upload"}));
+    let replay = app.ok(json!({"command":"fixture_finish_upload","reservationBytes":0}));
     assert_eq!(replay["result"], "801");
-    assert_eq!(replay["replay"], true);
+    assert_eq!(replay["replay"], false);
     assert_eq!(
-        replay["leafCalls"], 0,
-        "receipt-only retry must not reopen, resend or charge the missing source"
+        replay["leafCalls"], 1,
+        "an uncheckpointed accepted upload must replay its leaf using the same publication ID"
     );
-    assert_eq!(replay["bytesCharged"], 4096);
+    assert_eq!(replay["bytesCharged"], 4123);
+    assert_eq!(replay["stats"]["down_bytes"], 19);
     app.stop();
+
+    let next_monday = monday.checked_add(jiff::Span::new().days(7)).unwrap();
+    let mut app = Backend::start(&fixture.0);
+    let receipt_only =
+        app.ok(json!({"command":"fixture_finish_upload","accountingDate":next_monday.to_string()}));
+    assert_eq!(receipt_only["result"], "801");
+    assert_eq!(receipt_only["replay"], true);
+    assert_eq!(receipt_only["leafCalls"], 0);
+    assert_eq!(receipt_only["bytesCharged"], 0);
+    assert_eq!(receipt_only["stats"]["down_bytes"], 0);
+    app.stop();
+    let persisted: Value = serde_json::from_slice(&fixture.read("bandwidth.json")).unwrap();
+    assert_eq!(persisted["date"], next_monday.to_string());
+    assert!(persisted.get("publication_charges").is_none());
+}
+
+#[test]
+fn accounting_receipts_are_private_and_two_accounts_can_use_the_same_publication_id() {
+    let fixture = Fixture::new();
+    let peer = grammers_session::types::PeerId::channel(91).bot_api_dialog_id();
+    let mut observations = Vec::new();
+    for owner in [101, 202] {
+        fixture.write("charged-upload.bin", [0x55; 4096]);
+        let mut app = Backend::start(&fixture.0);
+        app.ok(json!({"command":"seed_account","owner":owner}));
+        let mut job = retry_upload_fixture("charged-upload", &owner.to_string(), "paused");
+        job["publicationRandomId"] = json!(45);
+        job["scheduledPost"] = json!({"peer":peer,"scheduledId":77,"cursor":{"pts":100,"qts":1,"date":10},"posted":null});
+        app.ok(json!({"command":"save_transfer","job":job}));
+        let finished = app.ok(json!({"command":"fixture_finish_upload","failCheckpoint":true}));
+        assert_eq!(finished["leafCalls"], 1);
+        observations.push(finished);
+        app.stop();
+    }
+    assert_eq!(observations[0]["bytesCharged"], 4096);
+    assert_eq!(observations[1]["bytesCharged"], 8192);
+    assert!(observations
+        .iter()
+        .all(|row| row["stats"].get("publication_charges").is_none()));
 }

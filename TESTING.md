@@ -12,7 +12,7 @@ A settings-sync round trip covers the video filename-caption preference. Its opt
 
 ## Host verification
 
-Using Node 22.20+ on the 22.x line or 24.12+ on the 24.x line, install JavaScript dependencies in `app/` and `supporter-service/`, the normal native build prerequisites, FFmpeg on each desktop platform for video upload journeys, and Playwright Chromium:
+Using Rust 1.93.1 and Node 22.20+ on the 22.x line or 24.12+ on the 24.x line, install JavaScript dependencies in `app/` and `supporter-service/`, the normal native build prerequisites, FFmpeg on each desktop platform for video upload journeys, and Playwright Chromium:
 
 ```sh
 npm ci --prefix app

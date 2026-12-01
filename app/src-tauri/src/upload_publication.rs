@@ -19,9 +19,11 @@ impl MessageId {
 }
 
 struct Attempt {
+    owner: i64,
     id: NonZeroI64,
     reclaimed: bool,
     submitted: Cell<bool>,
+    accounting_reservations: Cell<u32>,
 }
 
 tokio::task_local! {
@@ -29,13 +31,20 @@ tokio::task_local! {
 }
 
 #[cfg(desktop)]
-pub(crate) async fn with_upload_id<F: Future>(id: NonZeroI64, replay: bool, work: F) -> F::Output {
+pub(crate) async fn with_upload_id<F: Future>(
+    owner: i64,
+    id: NonZeroI64,
+    replay: bool,
+    work: F,
+) -> F::Output {
     ATTEMPT
         .scope(
             Attempt {
+                owner,
                 id,
                 reclaimed: replay,
                 submitted: Cell::new(false),
+                accounting_reservations: Cell::new(0),
             },
             work,
         )
@@ -50,6 +59,18 @@ pub(crate) fn replaying() -> bool {
 
 pub(crate) fn queued() -> bool {
     ATTEMPT.try_with(|_| ()).is_ok()
+}
+
+/// Give each upload reservation in a queued publication a stable identity.
+/// Retries repeat the same reservation order under the same publication ID.
+pub(crate) fn next_accounting_key() -> Option<String> {
+    ATTEMPT
+        .try_with(|attempt| {
+            let index = attempt.accounting_reservations.get();
+            attempt.accounting_reservations.set(index.saturating_add(1));
+            format!("{}:{}:{index}", attempt.owner, attempt.id)
+        })
+        .ok()
 }
 
 /// Match Grammers' file and media-document constructors, preserving the file

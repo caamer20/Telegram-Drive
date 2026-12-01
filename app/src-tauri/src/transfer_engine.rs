@@ -1171,6 +1171,7 @@ impl TransferEngine {
                     let receipts = self.app.state::<TelegramState>().scheduled_receipts.clone();
                     (checkpoint, receipts)
                 });
+            let owner = account.owner;
             tauri::async_runtime::spawn(async move {
                 let publication_id = job.publication_random_id;
                 let replay = job.publication_replay;
@@ -1179,7 +1180,8 @@ impl TransferEngine {
                 // state machine into every wrapper on the worker stack.
                 let execution = Box::pin(engine.execute(job));
                 if let Some(id) = publication_id {
-                    let upload = crate::upload_publication::with_upload_id(id, replay, execution);
+                    let upload =
+                        crate::upload_publication::with_upload_id(owner, id, replay, execution);
                     if let Some((checkpoint, receipts)) = scoped {
                         receipts.with_strict_order(checkpoint.run(upload)).await;
                     } else {

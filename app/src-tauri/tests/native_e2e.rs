@@ -11959,6 +11959,11 @@ fn verify_ordered_upload_dispatch() {
 }
 
 #[test]
+fn crash_after_upload_accounting_before_checkpoint_does_not_double_charge() {
+    upload_order::verify_interrupted_finalization();
+}
+
+#[test]
 fn retry_failed_uploads_preserves_other_states_account_scope_and_durable_inputs() {
     verify_missing_settings_store_recovery();
     verify_ordered_upload_dispatch();

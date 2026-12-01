@@ -1,3 +1,13 @@
+## [4.2.2] - 2026-12-01
+
+### Desktop release candidate
+
+- Correct local bandwidth accounting when a newly queued upload has already been charged and its final recovery checkpoint cannot be saved. Recovery identifies the original publication across retries and restarts. Older interrupted uploads retain their existing destination-check guidance.
+- Update the 7z reader to address RUSTSEC-2026-0624. Selected members of solid archives still use bounded, account-scoped extraction. Desktop builds now use Rust 1.93.1.
+- Updated the local Worker emulator dependency ws to 8.23.0. The Worker service and payment flow are unchanged.
+- Follow the APK SHA-256 in the separate Android release notes when verifying a sideload. The Android release still carries one signed universal APK.
+- The Windows 10 live-channel disconnect trial in issue #251 remains open. This candidate preserves the one-time USD 5.00 lifetime supporter entitlement, recovery and three-device allowance. Candidate publication and installed upgrade acceptance are pending.
+
 ## [4.2.1] - 2026-11-29
 
 ### Upload order

@@ -92,6 +92,7 @@ test('populated Transfer Center actions and states pass axe through the native e
 test('TV directional navigation reaches scrollable content and stays within an open dialog',async ({page})=>{
   await desktopFixture(page,{encryptionReady:true,vaultState:'unlocked'});
   await page.goto('/?a11y-fixture=tv');
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.a11yFixtureReady)).toBe('tv');
   const top=page.getByRole('button',{name:'Top item',exact:true});await expect(top).toBeVisible();
   await top.focus();await page.keyboard.press('ArrowDown');
   const below=page.getByRole('button',{name:'Below fold',exact:true});

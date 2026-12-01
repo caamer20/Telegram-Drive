@@ -1,12 +1,12 @@
 [package]
 name = "app"
-version = "4.2.1"
+version = "4.2.2"
 description = "A local-first file workspace for files stored in Telegram, built with Tauri, Rust, and React."
 authors = ["Cameron Amer"]
 edition = "2021"
 # Oldest compiler the release workflows build with; raise it deliberately
 # together with the `toolchain` pin in .github/workflows.
-rust-version = "1.92"
+rust-version = "1.93"
 publish = false
 default-run = "app"
 
@@ -80,7 +80,7 @@ hmac = "0.12"
 zeroize = { version = "1", features = ["derive"] }
 getrandom = "0.2"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
-sevenz-rust2 = "0.7"
+sevenz-rust2 = { version = "0.21.1", default-features = false }
 path-clean = "1"
 walkdir = "2"
 sqlite = { version = "0.37.0", features = ["bundled"] }

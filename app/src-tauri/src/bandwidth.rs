@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::{collections::BTreeMap, sync::Mutex};
 use tauri::Manager;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -17,6 +17,10 @@ pub struct BandwidthStats {
     pub limit_bytes: u64,
     #[serde(default = "weekly_period_name")]
     pub period: String,
+    /// Upload charges keyed by account, stable queued publication and reservation order.
+    /// This lets a replay reuse its original weekly charge after process loss.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    publication_charges: BTreeMap<String, u64>,
 }
 
 const WEEKLY_LIMIT_BYTES: u64 = 250 * 1024 * 1024 * 1024;
@@ -41,6 +45,7 @@ impl Default for BandwidthStats {
             down_bytes: 0,
             limit_bytes: WEEKLY_LIMIT_BYTES,
             period: weekly_period_name(),
+            publication_charges: BTreeMap::new(),
         }
     }
 }
@@ -61,7 +66,10 @@ enum ReservationDirection {
 }
 struct Hold {
     bytes: u64,
+    reserved_bytes: u64,
     direction: ReservationDirection,
+    publication_key: Option<String>,
+    already_charged: bool,
 }
 struct Accounting {
     stats: BandwidthStats,
@@ -80,7 +88,11 @@ impl BandwidthReservation {
         self.manager.resize(self.id, bytes)
     }
     pub fn upload(manager: std::sync::Arc<BandwidthManager>, bytes: u64) -> Result<Self, String> {
-        let id = manager.reserve(ReservationDirection::Upload, bytes)?;
+        let id = manager.reserve(
+            ReservationDirection::Upload,
+            bytes,
+            crate::upload_publication::next_accounting_key(),
+        )?;
         Ok(Self {
             manager,
             id,
@@ -88,7 +100,7 @@ impl BandwidthReservation {
         })
     }
     pub fn download(manager: std::sync::Arc<BandwidthManager>, bytes: u64) -> Result<Self, String> {
-        let id = manager.reserve(ReservationDirection::Download, bytes)?;
+        let id = manager.reserve(ReservationDirection::Download, bytes, None)?;
         Ok(Self {
             manager,
             id,
@@ -191,6 +203,7 @@ impl BandwidthManager {
         if date < monday {
             state.stats.up_bytes = 0;
             state.stats.down_bytes = 0;
+            state.stats.publication_charges.clear();
         }
         state.stats.date = canonical;
         state.stats.period = weekly_period_name();
@@ -230,20 +243,35 @@ impl BandwidthManager {
                     .ok_or("Bandwidth accounting overflowed")?,
                 |total, hold| {
                     total
-                        .checked_add(hold.bytes)
+                        .checked_add(hold.reserved_bytes)
                         .ok_or("Bandwidth accounting overflowed")
                 },
             )
             .map_err(str::to_string)
     }
-    fn reserve(&self, direction: ReservationDirection, bytes: u64) -> Result<u64, String> {
+    fn reserve(
+        &self,
+        direction: ReservationDirection,
+        bytes: u64,
+        publication_key: Option<String>,
+    ) -> Result<u64, String> {
         let mut state = self
             .accounting
             .lock()
             .map_err(|_| "Bandwidth accounting unavailable")?;
         self.prepare(&mut state)?;
+        let committed_bytes = publication_key
+            .as_ref()
+            .and_then(|key| state.stats.publication_charges.get(key))
+            .copied();
+        if committed_bytes.is_some_and(|charged| bytes != 0 && charged != bytes) {
+            return Err("A retried upload changed size after its publication was charged".into());
+        }
+        let already_charged = committed_bytes.is_some();
+        let reservation_bytes = committed_bytes.unwrap_or(bytes);
+        let reserved_bytes = if already_charged { 0 } else { bytes };
         let total = Self::used(&state)?
-            .checked_add(bytes)
+            .checked_add(reserved_bytes)
             .ok_or("Bandwidth accounting overflowed")?;
         if total > state.stats.limit_bytes {
             return Err(format!(
@@ -262,7 +290,16 @@ impl BandwidthManager {
         // Verify durable accounting is writable before any content is transferred.
         self.persist(&mut state)?;
         state.next_id = id;
-        state.holds.insert(id, Hold { bytes, direction });
+        state.holds.insert(
+            id,
+            Hold {
+                bytes: reservation_bytes,
+                reserved_bytes,
+                direction,
+                publication_key,
+                already_charged,
+            },
+        );
         Ok(id)
     }
     fn release(&self, id: u64) {
@@ -280,21 +317,35 @@ impl BandwidthManager {
         let old = state
             .holds
             .get(&id)
-            .ok_or("Bandwidth reservation expired")?
-            .bytes;
+            .ok_or("Bandwidth reservation expired")?;
+        let already_charged = old.already_charged;
+        let old_reserved = old.reserved_bytes;
+        let key = old.publication_key.clone();
+        if let Some(charged) = key
+            .as_ref()
+            .and_then(|key| state.stats.publication_charges.get(key))
+        {
+            if *charged != bytes {
+                return Err(
+                    "A retried upload changed size after its publication was charged".into(),
+                );
+            }
+        }
+        let reserved_bytes = if already_charged { 0 } else { bytes };
         let total = Self::used(&state)?
-            .checked_sub(old)
-            .and_then(|used| used.checked_add(bytes))
+            .checked_sub(old_reserved)
+            .and_then(|used| used.checked_add(reserved_bytes))
             .ok_or("Bandwidth accounting overflowed")?;
-        if bytes > old && total > state.stats.limit_bytes {
+        if bytes > old.bytes && total > state.stats.limit_bytes {
             return Err("Weekly bandwidth limit exceeded".into());
         }
         self.persist(&mut state)?;
-        state
+        let hold = state
             .holds
             .get_mut(&id)
-            .ok_or("Bandwidth reservation expired")?
-            .bytes = bytes;
+            .ok_or("Bandwidth reservation expired")?;
+        hold.bytes = bytes;
+        hold.reserved_bytes = reserved_bytes;
         Ok(())
     }
     pub fn set_limit(&self, bytes: u64) -> Result<BandwidthStats, String> {
@@ -337,6 +388,9 @@ impl BandwidthManager {
             .holds
             .remove(&id)
             .ok_or("Bandwidth reservation expired")?;
+        if hold.already_charged {
+            return Ok(());
+        }
         let used = match hold.direction {
             ReservationDirection::Upload => &mut state.stats.up_bytes,
             ReservationDirection::Download => &mut state.stats.down_bytes,
@@ -344,6 +398,9 @@ impl BandwidthManager {
         *used = used
             .checked_add(hold.bytes)
             .ok_or("Bandwidth accounting overflowed")?;
+        if let Some(key) = hold.publication_key {
+            state.stats.publication_charges.insert(key, hold.bytes);
+        }
         self.persist(&mut state)
     }
     pub fn check_and_reset(&self) {
@@ -368,14 +425,21 @@ impl BandwidthManager {
         Self::display_stats(&state)
     }
     fn display_stats(state: &Accounting) -> BandwidthStats {
-        let mut stats = state.stats.clone();
+        let mut stats = BandwidthStats {
+            date: state.stats.date.clone(),
+            up_bytes: state.stats.up_bytes,
+            down_bytes: state.stats.down_bytes,
+            limit_bytes: state.stats.limit_bytes,
+            period: state.stats.period.clone(),
+            publication_charges: BTreeMap::new(),
+        };
         for hold in state.holds.values() {
             match hold.direction {
                 ReservationDirection::Upload => {
-                    stats.up_bytes = stats.up_bytes.saturating_add(hold.bytes)
+                    stats.up_bytes = stats.up_bytes.saturating_add(hold.reserved_bytes)
                 }
                 ReservationDirection::Download => {
-                    stats.down_bytes = stats.down_bytes.saturating_add(hold.bytes)
+                    stats.down_bytes = stats.down_bytes.saturating_add(hold.reserved_bytes)
                 }
             }
         }
