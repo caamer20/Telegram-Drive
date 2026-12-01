@@ -6,13 +6,14 @@ import { useMotionPolicy } from '../../context/MotionContext';
  * Current content mounts immediately; the outgoing visual cannot receive input.
  * Do not use exit retention around account, vault or permission boundaries.
  */
-export function MotionPane({ children, className, label, overlay = false, onClick }: { children: ReactNode; className?: string; label?: string; overlay?: boolean; onClick?: MouseEventHandler<HTMLDivElement> }) {
+export function MotionPane({ children, className, label, settingsPane, overlay = false, onClick }: { children: ReactNode; className?: string; label?: string; settingsPane?: string; overlay?: boolean; onClick?: MouseEventHandler<HTMLDivElement> }) {
   // Observe presence without registering another exit-completion participant.
   const present = useIsPresent();
   const { reducedMotion, transition } = useMotionPolicy();
   return (
     <motion.div
       data-ui-motion
+      data-settings-pane={settingsPane}
       onClick={onClick}
       aria-label={label}
       aria-hidden={!present || undefined}

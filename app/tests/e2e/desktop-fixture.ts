@@ -37,7 +37,11 @@ export async function desktopFixture(page: Page, options: {
   holdThumbnails?: boolean;
   encryptionReady?: boolean;
   vaultState?: 'none' | 'locked' | 'unlocked';
+  transfers?: Array<Record<string, unknown>>;
+  workspaceFiles?: Array<Record<string, unknown>>;
   populatedTransfers?: boolean;
+  /** Controlled desktop activity snapshot for support-summary journeys. */
+  activityJobs?: any[];
   /** Persist the controlled native queue and its call history through document reload. */
   persistTransfersAcrossReload?: boolean;
   networkEnabled?: boolean;
@@ -69,12 +73,12 @@ export async function desktopFixture(page: Page, options: {
     const state = {
       folderServiceOnline: false,
       vaultExists:options.vaultState !== undefined && options.vaultState !== 'none',
-      jobs: savedTransfers?.jobs ?? (options.populatedTransfers ? [
+      jobs: savedTransfers?.jobs ?? (options.transfers ?? (options.populatedTransfers ? [
         {id:'upload-active',direction:'upload',kind:'local_upload',status:'uploading',filename:'Fixture upload.bin',path:'/fixture/Fixture upload.bin'},
         {id:'upload-error',direction:'upload',kind:'local_upload',status:'failed',filename:'Fixture retry.bin',path:'/fixture/Fixture retry.bin',error:'Controlled transport failure'},
         {id:'download-active',direction:'download',kind:'download',status:'downloading',filename:'Fixture download.bin',messageId:42},
         {id:'download-done',direction:'download',kind:'download',status:'completed',filename:'Fixture finished.bin',messageId:43,downloadOutcome:'saved'},
-      ].map((job,index)=>({...job,ownerId:'101',folderId:9,progress:40,transferredBytes:400,totalBytes:1000,speedBytesPerSec:128,queuePosition:index,revision:1,createdAt:Date.now(),updatedAt:Date.now()})) as any[] : [] as any[]),
+      ] as any[] : [])).map((job,index)=>({ownerId:'101',folderId:9,progress:40,transferredBytes:400,totalBytes:1000,speedBytesPerSec:128,queuePosition:index,revision:1,createdAt:Date.now(),updatedAt:Date.now(),...job})) as any[],
       holdStartupHealth:options.holdStartupHealth??false, sponsorPort:options.sponsorPort ?? options.streamingPort ?? 14201,
       releaseStartupHealth:()=>{state.holdStartupHealth=false;releaseStartupHealth?.();},
       searchHold:false, searchFails:false, searchPageSize:256, searchBuilding:0, searchDuplicateIds:false, releaseSearch:()=>{state.searchHold=false;releaseSearch?.();},
@@ -93,6 +97,7 @@ export async function desktopFixture(page: Page, options: {
       releaseThumbnails: () => { state.holdThumbnails = false; releaseThumbnails?.(); },
       inventoryName: null as string | null, inventoryFailure: false, inventoryBuilding: 0, inventoryPresent: true, protectedInterrupted: false, vaultLocked: options.vaultState === 'locked',
       completedFileRequests: [] as { ownerId: string; requestId: string }[],
+      extraFiles: [] as any[],
       releaseFiles: () => { state.holdFiles = false; releaseFiles?.(); },
       releaseSupporter: () => { state.holdSupporter = false; releaseSupporter?.(); },
       emit: (event: string, payload: any) => {
@@ -103,6 +108,21 @@ export async function desktopFixture(page: Page, options: {
       id, folder_id: folder, ownerId: owner, name: `${owner === '101' ? 'Holiday' : 'Work'} ${folder === null ? 'saved' : 'folder'} ${options.heicBase64 ? 'photo.HEIC' : options.video ? 'video.mp4' : 'photo.jpg'}`,
       size: 1024, mime_type: options.heicBase64 ? 'image/heic' : options.video ? 'video/mp4' : 'image/jpeg', file_ext: options.heicBase64 ? 'heic' : options.video ? 'mp4' : 'jpg', created_at: '2026-09-07T12:00:00Z', folderName: folder === null ? 'Saved Messages' : 'Photos',
       encryption_state: 'plain', is_favorite: false, type: 'image',
+    });
+    Object.assign(state, {
+      completeTransfer: (id: string, messageId: number) => {
+        const job = state.jobs.find(candidate => candidate.id === id);
+        if (!job) throw new Error(`Unknown fixture transfer ${id}`);
+        job.status = 'completed';
+        job.messageId = messageId;
+        job.revision = (job.revision ?? 0) + 1;
+        job.updatedAt = Date.now();
+        if (job.direction === 'upload') {
+          state.extraFiles = state.extraFiles.filter((candidate: any) => !(candidate.ownerId === job.ownerId && candidate.folder_id === job.folderId && candidate.id === messageId));
+          state.extraFiles.push({ ...file(messageId, job.folderId, job.ownerId), name: job.filename, file_ext: job.filename.split('.').pop()?.toLowerCase() ?? 'bin', type: 'file' });
+        }
+        state.emit('transfer-upserted', { ...job });
+      },
     });
     const image = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#284b63"/><circle cx="320" cy="240" r="150" fill="#98d8ea"/></svg>')}`;
     const status = () => ({
@@ -175,6 +195,10 @@ export async function desktopFixture(page: Page, options: {
             if (state.accountFailures-- > 0) throw new Error('ACCOUNT_UNAVAILABLE: Session temporarily busy');
             return state.owner;
           }
+          if (command === 'cmd_workspace_read') {
+            if (args.ownerId !== state.owner) throw new Error('ACCOUNT_CHANGED');
+            return { ownerId: state.owner, files: options.workspaceFiles ?? [], collections: [], searches: [], scans: [] };
+          }
           if (options.exerciseFolderMutations && ['cmd_create_folder', 'cmd_rename_folder', 'cmd_delete_folder', 'cmd_scan_folders', 'cmd_get_enriched_folders'].includes(command)) {
             if (args.ownerId != null && args.ownerId !== state.owner) throw new Error('ACCOUNT_CHANGED');
             const key = 'fixture-telegram-folders-' + state.owner;
@@ -223,7 +247,7 @@ export async function desktopFixture(page: Page, options: {
               throw new Error('VAULT_LOCKED: Publication revoked');
             }
             if (state.holdFiles && owner === '101') await fileGate;
-            const files = [{ ...file(42, args.folderId, owner), ...(state.inventoryName ? { name: state.inventoryName } : {}) }];
+            const files = [{ ...file(42, args.folderId, owner), ...(state.inventoryName ? { name: state.inventoryName } : {}) }, ...state.extraFiles.filter((item: any) => item.ownerId === owner && item.folder_id === args.folderId)];
             if (options.extraPhoto) files.push({...file(43,args.folderId,owner),name:'Holiday second photo.jpg'});
             if (options.rejectPdfStream) files.push({ ...file(78, args.folderId, owner), name: 'Unavailable.pdf', file_ext: 'pdf', mime_type: 'application/pdf', size: 200 * 1024 * 1024, type: 'document' });
             if (options.pdfBase64) files.push({ ...file(77, args.folderId, owner), name: 'Fixture report.pdf', mime_type: 'application/pdf', file_ext: 'pdf', type: 'document' });
@@ -305,10 +329,15 @@ export async function desktopFixture(page: Page, options: {
           if (command === 'cmd_get_encryption_settings' || command === 'cmd_update_encryption_settings') return args.settings ?? { default_mode: 'none' };
           if (command === 'cmd_get_file_encryption_info') return { state: 'plain', protection_mode: 'none' };
           if (command === 'cmd_transfer_list') return state.jobs;
-          if (command === 'cmd_transfer_enqueue_many') return args.requests.map((request: any) => ({
-            ...request, status: 'paused', progress: 0, transferredBytes: 0, totalBytes: request.totalBytes ?? 0,
-            speedBytesPerSec: 0, queuePosition: 0, revision: 1, createdAt: Date.now(), updatedAt: Date.now(),
-          }));
+          if (command === 'cmd_transfer_activity') return { ownerId: args.ownerId, jobs: options.activityJobs ?? [], legacy: [] };
+          if (command === 'cmd_transfer_enqueue_many') {
+            const jobs = args.requests.map((request: any, index: number) => ({
+              ...request, status: 'paused', progress: 0, transferredBytes: 0, totalBytes: request.totalBytes ?? 0,
+              speedBytesPerSec: 0, queuePosition: state.jobs.length + index, revision: 1, createdAt: Date.now(), updatedAt: Date.now(),
+            }));
+            state.jobs.push(...jobs);
+            return jobs;
+          }
           if (options.populatedTransfers && /^cmd_transfer_(pause|resume|cancel|retry)(_all)?$/.test(command)) {
             const action=command.split('_')[2];
             const targets=state.jobs.filter(job=>job.ownerId===args.ownerId && (args.id ? job.id===args.id : job.direction===args.direction) && (

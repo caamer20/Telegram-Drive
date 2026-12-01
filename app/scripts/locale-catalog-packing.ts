@@ -8,6 +8,26 @@ const resolvedId='\0'+virtualId;
 const bootstrapId='virtual:telegram-drive-bootstrap-copy';
 const resolvedBootstrap='\0'+bootstrapId;
 
+const wordCodes = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
+
+function encodeWords(values: (string | number | null)[]) {
+  const counts = new Map<string, number>();
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    for (const [word] of value.matchAll(/[\p{L}\p{M}]+/gu)) counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  // Rank by UTF-8 bytes saved after counting each dictionary string and its references.
+  const savings = (word: string, occurrences: number) =>
+    (Buffer.byteLength(word) - 2) * occurrences - Buffer.byteLength(word) - 3;
+  const words = [...counts].map(([word, count]) => ({word, saved: savings(word, count)}))
+    .filter(entry => entry.saved > 0).sort((a, b) => b.saved - a.saved)
+    .slice(0, wordCodes.length).map(entry => entry.word);
+  const codes = new Map(words.map((word, index) => [word, '~' + wordCodes[index]]));
+  const encoded = values.map(value => typeof value !== 'string' ? value :
+    value.replace(/~|[\p{L}\p{M}]+/gu, token => token === '~' ? '~~' : codes.get(token) ?? token));
+  return {words, values: encoded};
+}
+
 // Source catalogs remain ordinary, reviewable JSON. Shipped catalogs share the
 // key table so keys are stored once, while every translated value stays intact.
 export function localeCatalogPacking():Plugin {
@@ -83,7 +103,7 @@ export function localeCatalogPacking():Plugin {
       if(!building||!/[\\/]src[\\/]i18n[\\/]locales[\\/][^\\/]+\.json\?url$/.test(value))return;
       const filename=basename(value.slice(0,-4));
       const catalog=catalogs.get(filename);if(!catalog)throw new Error(`Unregistered language catalog: ${filename}`);
-      const asset=this.emitFile({type:'asset',name:filename,source:JSON.stringify({format:'td-locale-v2',language:filename.slice(0,-5),id,values:keys.map(key => stringIndices.get(catalog[key]) ?? catalog[key] ?? null)})});
+      const asset=this.emitFile({type:'asset',name:filename,source:JSON.stringify({format:'td-locale-v3',language:filename.slice(0,-5),id,...encodeWords(keys.map(key => stringIndices.get(catalog[key]) ?? catalog[key] ?? null))})});
       return `export default import.meta.ROLLUP_FILE_URL_${asset};`;
     },
   };

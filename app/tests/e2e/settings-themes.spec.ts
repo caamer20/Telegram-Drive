@@ -180,3 +180,17 @@ test('a short-form custom accent keeps its palette and readable button text afte
   await expect(settings(page).locator('input[type=text]').and(settings(page).getByRole('textbox', { name: 'Primary', exact: true }))).toHaveValue('#123');
   await expect.poll(() => done.evaluate(element => getComputedStyle(element).color)).toBe('rgb(255, 255, 255)');
 });
+
+test('settings search focuses the specific control in a collapsed section without changing it', async ({page}) => {
+  await desktopFixture(page);
+  await page.goto('/');
+  await openSettings(page);
+  const nav = settings(page).getByRole('navigation');
+  const search = nav.getByRole('searchbox');
+  const label = 'Enable API Server';
+  await search.fill(label);
+  await nav.getByRole('button', {name:label, exact:true}).click();
+  const toggle = settings(page).getByRole('switch', {name:label,exact:true});
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+});

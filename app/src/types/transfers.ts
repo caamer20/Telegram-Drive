@@ -6,7 +6,9 @@ export type DownloadOutcome = 'saved' | 'skipped';
 
 export interface QueueItem {
     ownerId?: string;
+  origin?: string;
   id: string;
+  messageId?: number;
   /** Original queue creation time in milliseconds; absent on legacy entries. */
   createdAt?: number;
   queuePosition?: number;
@@ -16,6 +18,7 @@ export interface QueueItem {
   status: 'pending' | 'paused' | 'waiting_for_network' | 'downloading' | 'uploading' | 'success' | 'error' | 'cancelled' | 'waiting_for_unlock' | 'encrypting' | 'decrypting' | 'verifying';
   error?: string;
   errorCategory?: import('../services/transferActivity').TransferErrorCategory | null;
+  retryAt?: number;
   progress?: number;
   uploadedBytes?: number;
   totalBytes?: number;
@@ -59,6 +62,7 @@ export interface DownloadItem {
   status: 'pending' | 'paused' | 'waiting_for_network' | 'cooldown' | 'downloading' | 'success' | 'error' | 'cancelled' | 'waiting_for_unlock' | 'decrypting' | 'verifying';
   error?: string;
   errorCategory?: import('../services/transferActivity').TransferErrorCategory | null;
+  retryAt?: number;
   progress?: number;
   downloadedBytes?: number;
   totalBytes?: number;

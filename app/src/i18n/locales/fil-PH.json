@@ -1576,7 +1576,7 @@
     "device_body": "Nananatiling lokal ang settings, estado ng pila, thumbnail, at naka-encrypt na vault material.",
     "telegram_body": "Direktang pumupunta sa Telegram account mo ang mga folder channel at mensahe ng na-upload na file.",
     "sponsors_title": "Mga sponsor",
-    "sponsors_body": "Sa mga may label na ad area lang naglo-load ang sponsor content. Hindi kailanman ipinapadala sa sponsor ang aktibidad ng file.",
+    "sponsors_body": "Naglo-load lang ang mga sponsor ad sa malinaw na may label na bahagi. Maaaring matanggap ng ad provider ang iyong IP address at mga detalye ng request ng browser. Hindi isinasama ng Telegram Drive sa mga ad request ang Telegram account ID mo, mga pangalan ng file, o aktibidad sa file.",
     "crash_title": "Mga ulat ng pag-crash",
     "crash_body": "Pagkatapos lamang ng pahintulot: bersiyon ng app, platform, uri ng error, at mga pangalan ng function na nilinis."
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "Suriin ang passphrase at ang kopya mo ng bundle.",
     "replace_keys": "May mga susi na wala sa bundle na ito. Kapag pinalitan ang vault, maaaring hindi na mabasa ang mga file na gumagamit ng mga susing iyon. Magpatuloy?",
     "file_limit": "Lampas ang file sa limitasyon ng laki ng Telegram. Hatiin ito bago i-upload."
+  },
+  "first_file_guide": {
+    "title": "Simulan sa unang file mo",
+    "description": "Mag-upload ng file, i-download ang parehong Telegram message, at buksan ito sa Telegram Drive. Hiwalay na sine-save ang progreso para sa bawat Telegram account.",
+    "upload_description": "Pumili ng file na ia-upload. Makukumpleto ang hakbang kapag nakumpirma na ng Telegram ang mensahe.",
+    "download_description": "I-download ang parehong Telegram message na in-upload mo. Hindi makukumpleto ng naka-queue o nilaktawang download ang hakbang na ito.",
+    "open_description": "Pagkatapos ng download, buksan ang parehong file sa Telegram Drive.",
+    "later": "Mamaya na lang",
+    "resume": "Ipagpatuloy ang gabay sa unang file",
+    "completed": "Na-upload, na-download, at nabuksan mo ang parehong Telegram file.",
+    "failure": "Kung pumalya o nilaktawan ang transfer, tingnan ang status nito sa Transfers. Subukang muli ang pumalyang transfer at magpatuloy kapag tapos na.",
+    "recovery_network": "Hindi available ang koneksyon. Tingnan ang internet o proxy settings, pagkatapos ay subukan muli.",
+    "recovery_backoff": "Naglalagay ng pansamantalang paghihintay ang Telegram. Hintaying matapos ito bago sumubok muli.",
+    "recovery_unlock": "I-unlock ang vault o ilagay ang passphrase ng file, pagkatapos ay mag-retry sa Transfers. Mananatili ang proteksyon.",
+    "recovery_source_missing": "Hindi na available ang napiling lokal na file. Piliin itong muli para magsimula ng bagong upload.",
+    "recovery_storage": "Puno o hindi available ang storage. Magbakante ng espasyo o pumili ng ibang lokasyon ng download, saka subukan muli.",
+    "recovery_interrupted": "Maaaring tinanggap ng Telegram ang upload bago na-save ang kumpirmasyon. Tingnan muna ang library kung may kaparehong file bago mag-retry.",
+    "recovery_verification": "Kino-confirm pa ng Telegram ang upload na ito. Hintayin ang pinal na status sa Transfers bago idagdag muli."
   }
 }

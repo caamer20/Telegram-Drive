@@ -31,18 +31,34 @@ async function keyTable(signal?:AbortSignal):Promise<KeyTable> {
   return keyRequest;
 }
 
+const wordCodes = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
+
+function wordDecoder(words: unknown): (value: string) => string {
+  if (!Array.isArray(words) || words.length > wordCodes.length ||
+      words.some(word => typeof word !== 'string' || !word || word.includes('~'))) {
+    throw new Error('Invalid language word table');
+  }
+  return value => value.replace(/~(.)|~/gs, (_, code) => {
+    if (code === '~') return '~';
+    const word = typeof code === 'string' ? words[wordCodes.indexOf(code)] : undefined;
+    if (typeof word !== 'string') throw new Error('Invalid language word reference');
+    return word;
+  });
+}
+
 export async function unpackCatalog(value:unknown,signal?:AbortSignal,language?:string):Promise<Record<string,unknown>> {
   if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid language resource');
-  const packed=value as {format?:unknown;id?:unknown;values?:unknown;language?:unknown};
+  const packed=value as {format?:unknown;id?:unknown;values?:unknown;words?:unknown;language?:unknown};
   if(packed.format===undefined&&import.meta.env.DEV)return value as Record<string,unknown>; // Development uses the canonical JSON.
-  if(packed.format!=='td-locale-v2'||packed.language!==language||!Array.isArray(packed.values))throw new Error('Unsupported language resource');
+  if((packed.format!=='td-locale-v2'&&packed.format!=='td-locale-v3')||packed.language!==language||!Array.isArray(packed.values))throw new Error('Unsupported language resource');
+  const decode = packed.format === 'td-locale-v3' ? wordDecoder(packed.words) : (value: string) => value;
   const table=await keyTable(signal);
   if(packed.id!==table.id||packed.values.length!==table.keys.length)throw new Error('Language key table mismatch');
   const resource:Record<string,unknown>=Object.create(null);
   for(let index=0;index<table.keys.length;index++) {
     const slot=packed.values[index];
     if(slot===null)continue;
-    const translated=typeof slot==='number' && Number.isSafeInteger(slot) ? table.shared[slot] : slot;
+    const translated=typeof slot==='number' && Number.isSafeInteger(slot) ? table.shared[slot] : typeof slot === 'string' ? decode(slot) : slot;
     if(typeof translated!=='string')throw new Error('Invalid language value');
     const path=table.keys[index].split('.');
     let parent=resource;

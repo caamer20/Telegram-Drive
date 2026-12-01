@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: Settings = {
   supporterMode: false,
   supporterPromptLastShownAt: 0,
   driveTourSeen: false,
+  driveGuideByAccount: {},
   showExistingFolderTip: true,
   vaultRecoveryDrillCompleted: false,
   vaultRecoveryDrillVaultId: '',

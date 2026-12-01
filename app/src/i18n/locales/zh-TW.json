@@ -1576,7 +1576,7 @@
     "device_body": "設定、佇列狀態、縮圖和加密保險庫資料保留在本機。",
     "telegram_body": "資料夾頻道和上傳檔案訊息直接傳送到您的 Telegram 帳戶。",
     "sponsors_title": "贊助商",
-    "sponsors_body": "贊助內容僅在標示的廣告區域載入。檔案活動絕不會傳送給贊助商。",
+    "sponsors_body": "贊助廣告僅在清楚標示的區域載入。廣告供應商可能會收到你的 IP 位址和瀏覽器請求詳細資料。Telegram Drive 不會在廣告請求中加入你的 Telegram 帳號 ID、檔案名稱或檔案活動。",
     "crash_title": "當機報告",
     "crash_body": "僅在同意後：應用程式版本、平台、錯誤類型和清理過的函式名稱。"
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "請檢查通關密語和已儲存的復原套件副本。",
     "replace_keys": "此套件缺少部分金鑰。取代保險庫可能導致使用這些金鑰的檔案無法讀取。要繼續嗎？",
     "file_limit": "檔案超過 Telegram 的大小限制，請分割後再上傳。"
+  },
+  "first_file_guide": {
+    "title": "從第一個檔案開始",
+    "description": "上傳一個檔案、下載同一則 Telegram 訊息，然後在 Telegram Drive 中開啟。每個 Telegram 帳號的進度會分開儲存。",
+    "upload_description": "選擇要上傳的檔案。Telegram 確認訊息後，此步驟才算完成。",
+    "download_description": "下載你剛上傳的同一則 Telegram 訊息。排隊中或已略過的下載不會完成此步驟。",
+    "open_description": "下載完成後，在 Telegram Drive 中開啟同一個檔案。",
+    "later": "稍後再做",
+    "resume": "繼續第一個檔案指南",
+    "completed": "你已上傳、下載並開啟同一個 Telegram 檔案。",
+    "failure": "如果傳輸失敗或遭略過，請在 Transfers 中查看狀態。重試失敗的傳輸，完成後再繼續。",
+    "recovery_network": "連線無法使用。請檢查網際網路或 Proxy 設定，再重試。",
+    "recovery_backoff": "Telegram 正在套用暫時性冷卻。請等候結束後再重試。",
+    "recovery_unlock": "請解鎖保險庫或輸入此檔案的密語，然後在「傳輸」中重試。保護設定會維持不變。",
+    "recovery_source_missing": "所選本機檔案已無法使用。請重新選取檔案以開始新的上傳。",
+    "recovery_storage": "儲存空間已滿或無法使用。請釋出空間或選擇其他下載位置，再重試。",
+    "recovery_interrupted": "Telegram 可能已在確認資訊儲存前收到此上傳。重試前請在資料庫中檢查是否已有相符檔案。",
+    "recovery_verification": "Telegram 仍在確認此上傳。請在「傳輸」中等候最終狀態，再次加入檔案前不要重複上傳。"
   }
 }

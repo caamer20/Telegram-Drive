@@ -1576,7 +1576,7 @@
     "device_body": "设置、队列状态、缩略图和加密保险库资料保留在本地。",
     "telegram_body": "文件夹频道和上传文件消息直接发送到您的 Telegram 账户。",
     "sponsors_title": "赞助商",
-    "sponsors_body": "赞助内容仅在标明的广告区域加载。文件活动绝不会发送给赞助商。",
+    "sponsors_body": "赞助广告仅在明确标注的区域加载。广告提供商可能会收到你的 IP 地址和浏览器请求详情。Telegram Drive 不会在广告请求中包含你的 Telegram 账号 ID、文件名或文件活动。",
     "crash_title": "崩溃报告",
     "crash_body": "仅在同意后：应用版本、平台、错误类型和清理后的函数名称。"
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "请检查口令和已保存的恢复包副本。",
     "replace_keys": "此恢复包缺少部分密钥。替换保险库可能导致使用这些密钥的文件无法读取。要继续吗？",
     "file_limit": "文件超过 Telegram 的大小限制，请分割后再上传。"
+  },
+  "first_file_guide": {
+    "title": "从第一个文件开始",
+    "description": "上传一个文件，下载同一条 Telegram 消息，然后在 Telegram Drive 中打开。每个 Telegram 账号的进度都会单独保存。",
+    "upload_description": "选择要上传的文件。Telegram 确认消息后，此步骤才算完成。",
+    "download_description": "下载你刚上传的同一条 Telegram 消息。排队中或已跳过的下载不会完成此步骤。",
+    "open_description": "下载完成后，在 Telegram Drive 中打开同一个文件。",
+    "later": "稍后再做",
+    "resume": "继续第一个文件指南",
+    "completed": "你已上传、下载并打开同一个 Telegram 文件。",
+    "failure": "如果传输失败或被跳过，请在 Transfers 中查看状态。重试失败的传输，完成后再继续。",
+    "recovery_network": "连接不可用。请检查网络或代理设置，然后重试。",
+    "recovery_backoff": "Telegram 正在执行临时冷却。请等待结束后再重试。",
+    "recovery_unlock": "请解锁保险库或输入此文件的密码，然后在“传输”中重试。保护设置会保持不变。",
+    "recovery_source_missing": "所选本地文件已不可用。请重新选择文件以开始新的上传。",
+    "recovery_storage": "存储空间已满或不可用。请释放空间或选择其他下载位置，然后重试。",
+    "recovery_interrupted": "Telegram 可能已在确认信息保存前接收了此上传。重试前请在资料库中检查是否已有匹配文件。",
+    "recovery_verification": "Telegram 仍在确认此上传。请在“传输”中等待最终状态，再次添加文件前不要重复上传。"
   }
 }

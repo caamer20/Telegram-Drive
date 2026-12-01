@@ -1576,7 +1576,7 @@
     "device_body": "Einstellungen, Warteschlangen, Vorschaubilder und verschlüsseltes Tresormaterial bleiben lokal.",
     "telegram_body": "Ordnerkanäle und hochgeladene Dateinachrichten gehen direkt an Ihr Telegram-Konto.",
     "sponsors_title": "Sponsoren",
-    "sponsors_body": "Gesponserte Inhalte laden nur in gekennzeichneten Werbebereichen. Dateiaktivität wird nie an Sponsoren gesendet.",
+    "sponsors_body": "Sponsor-Anzeigen werden nur in gekennzeichneten Bereichen geladen. Der Anbieter kann Ihre IP-Adresse und Browser-Anfragedaten erhalten. Telegram Drive fügt Werbeanfragen weder Ihre Telegram-Konto-ID noch Dateinamen oder Dateiaktivitäten hinzu.",
     "crash_title": "Absturzberichte",
     "crash_body": "Nur mit Einwilligung: App-Version, Plattform, Fehlertyp und bereinigte Funktionsnamen."
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "Passphrase und Kopie des Pakets prüfen.",
     "replace_keys": "Im Paket fehlen Schlüssel. Beim Ersetzen des Tresors können Dateien, die diese Schlüssel verwenden, unlesbar werden. Fortfahren?",
     "file_limit": "Die Datei überschreitet das Größenlimit von Telegram. Teile sie vor dem Hochladen auf."
+  },
+  "first_file_guide": {
+    "title": "Mit deiner ersten Datei starten",
+    "description": "Lade eine Datei hoch, lade dieselbe Telegram-Nachricht herunter und öffne sie in Telegram Drive. Der Fortschritt wird für jedes Telegram-Konto getrennt gespeichert.",
+    "upload_description": "Wähle eine Datei zum Hochladen aus. Dieser Schritt ist abgeschlossen, sobald Telegram die Nachricht bestätigt.",
+    "download_description": "Lade dieselbe Telegram-Nachricht herunter. Ein vorgemerkter oder übersprungener Download zählt nicht.",
+    "open_description": "Öffne dieselbe Datei in Telegram Drive, nachdem der Download abgeschlossen ist.",
+    "later": "Später fortfahren",
+    "resume": "Erste-Datei-Anleitung fortsetzen",
+    "completed": "Du hast dieselbe Telegram-Datei hochgeladen, heruntergeladen und geöffnet.",
+    "failure": "Falls eine Übertragung fehlschlägt oder übersprungen wird, prüfe den Status unter Transfers. Starte fehlgeschlagene Übertragungen erneut und fahre nach Abschluss fort.",
+    "recovery_network": "Keine Verbindung. Prüfen Sie Internet oder Proxy und versuchen Sie es erneut.",
+    "recovery_backoff": "Telegram wendet eine vorübergehende Wartezeit an. Warten Sie diese ab, bevor Sie es erneut versuchen.",
+    "recovery_unlock": "Entsperren Sie den Tresor oder geben Sie die Passphrase für diese Datei ein und versuchen Sie es unter Transfers erneut. Der Schutz bleibt erhalten.",
+    "recovery_source_missing": "Die ausgewählte lokale Datei ist nicht mehr verfügbar. Wählen Sie sie erneut aus, um einen neuen Upload zu starten.",
+    "recovery_storage": "Der Speicher ist voll oder nicht verfügbar. Geben Sie Speicherplatz frei oder wählen Sie einen anderen Downloadort und versuchen Sie es erneut.",
+    "recovery_interrupted": "Telegram hat diesen Upload möglicherweise angenommen, bevor der Abschluss bestätigt wurde. Prüfen Sie Ihre Bibliothek auf eine passende Datei, bevor Sie es erneut versuchen.",
+    "recovery_verification": "Telegram bestätigt diesen Upload noch. Warten Sie in Transfers auf einen endgültigen Status, bevor Sie die Datei erneut hinzufügen."
   }
 }

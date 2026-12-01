@@ -1,3 +1,10 @@
+## [4.3.0] - Local candidate
+
+- A dismissible guide walks a new account through uploading, downloading and opening its first file. It remembers progress separately for each signed-in account.
+- Settings searches translated control names and takes keyboard focus to the selected control. File shortcuts respect the focused form, menu or toolbar action.
+- The privacy panel explains which requests a sponsor provider receives. A locally previewed support report omits private file names, paths and account identifiers.
+- The catalog packer distributes all 24 translations within the existing bundle limits. Native-language, installed-device and volunteer pilot checks remain open.
+
 ## [4.2.2] - 2026-12-01
 
 ### Desktop release candidate

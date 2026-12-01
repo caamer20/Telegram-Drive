@@ -42,6 +42,21 @@ test('the sponsor frame follows the loopback port the media server really bound'
   await expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin');
 });
 
+test('a blocked sponsor provider fails into a labeled fallback without using the media origin', async ({ page }) => {
+  await page.clock.install();
+  await desktopFixture(page, { supporterState: 'inactive', streamingPort: 15998, sponsorPort: 15997, settings: { supporterPromptLastShownAt: Date.now() } });
+  const sponsorRequests: string[] = [];
+  page.on('request', request => { if (request.url().includes('/ad-banner')) sponsorRequests.push(request.url()); });
+  await page.route('http://localhost:15997/**', route => route.abort());
+  await page.goto('/');
+  await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible({ timeout: 30_000 });
+  const banner = page.getByRole('complementary', { name: /Sponsored advertisement/ });
+  await expect(banner.locator('iframe')).toHaveAttribute('src', /^http:\/\/localhost:15997\/ad-banner/);
+  await page.clock.runFor(LOAD_TIMEOUT_MS + 500);
+  await expect(banner.getByRole('button', { name: /browser/i })).toBeVisible();
+  expect(sponsorRequests.every(url => url.startsWith('http://localhost:15997/'))).toBe(true);
+});
+
 for (const sponsorPort of [undefined,15997]) for (const supporterState of ['active', 'needs_refresh'] as const) {
   test(`a ${supporterState} supporter gets no sponsor frame on ${sponsorPort ? "separate" : "default"} origin, including after the return interval`, async ({ page }) => {
     await page.clock.install();
@@ -130,6 +145,7 @@ for (const [language, expected] of [['en', 'Sponsored — View offer'], ['es', '
   test(`TV sponsor button preserves its short offer meaning in ${language}`, async ({page}) => {
     await desktopFixture(page, {platform: 'android', isTelevision: true, supporterState: 'inactive', settings: {language}});
     await page.goto('/?a11y-fixture=sponsor-mobile');
+    await page.waitForFunction(() => document.documentElement.dataset.a11yFixtureReady === 'sponsor-mobile');
     const button = page.getByRole('button', {name: expected, exact: true});
     await expect(button).toBeVisible();
     await button.click();

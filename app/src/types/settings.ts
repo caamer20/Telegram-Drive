@@ -3,6 +3,19 @@ import type { LanguagePreference } from '../i18n/languages';
 export type VideoUploadMode = 'file' | 'media';
 export type UploadProtectionPreference = 'ask' | 'standard' | 'encrypted';
 
+export interface DriveGuideFileRef {
+  folderId: number | null;
+  messageId: number;
+}
+
+export interface DriveGuideAccountProgress {
+  startedAt: number;
+  dismissed: boolean;
+  uploadedFile?: DriveGuideFileRef;
+  downloaded: boolean;
+  opened: boolean;
+}
+
 export interface BandwidthWindow {
   days: number[];
   start_minute: number;
@@ -33,6 +46,7 @@ export interface Settings {
   supporterMode: boolean;
   supporterPromptLastShownAt: number;
   driveTourSeen: boolean;
+  driveGuideByAccount: Record<string, DriveGuideAccountProgress>;
   showExistingFolderTip: boolean;
   vaultRecoveryDrillCompleted: boolean;
   /** Vault the completed drill was run against; empty for drills recorded before 4.0. */

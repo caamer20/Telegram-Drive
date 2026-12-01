@@ -1,5 +1,5 @@
 import i18n from '../../../i18n';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, RotateCcw, Download, Upload, Trash2, HardDrive, Globe, Key, Copy, Check, RefreshCw, Folder, FolderArchive, Shield, Zap, Activity, Gauge, Wifi, ChevronDown, Link, Sparkles, Info, Monitor, Loader2, Languages, Play, Palette, Tag, Search, Bug, Database, FolderSync } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
@@ -59,6 +59,8 @@ interface WebDavTokenResponse {
     token: string;
     url: string;
 }
+
+const SettingsControlSearch = lazy(() => import('./settings/SettingsControlSearch'));
 
 export type SettingsTab = 'general' | 'privacy' | 'license' | 'advanced' | 'webdav' | 'themes' | 'proxy' | 'vpn' | 'encryption' | 'sharing' | 'sync' | 'about';
 
@@ -756,9 +758,9 @@ function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', 
                                     </div>
                                 );
                             })}
-                            {categoryGroups.every(([, items]) => items.every(([key, , keywords]) => !matchesCategory(key, keywords))) && (
-                                <p role="status" className="px-2 py-3 text-metadata text-app-text-secondary">{t('settings.no_categories')}</p>
-                            )}
+                            {settingsSearch.trim() && <Suspense fallback={null}><SettingsControlSearch query={settingsSearch}
+                                noCategory={categoryGroups.every(([, items]) => items.every(([key, , keywords]) => !matchesCategory(key, keywords)))}
+                                openTab={(tab, advanced) => { if (advanced) setShowGeneralAdvanced(true); setActiveTab(tab); }} /></Suspense>}
                             </nav>
                         </aside>
 
@@ -777,7 +779,7 @@ function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', 
                                 </div>
                             )}
                             <AnimatePresence mode="sync" initial={false}>
-                                <MotionPane key={activeTab} label={tabLabel(activeTab)} className="w-full">
+                                <MotionPane key={activeTab} settingsPane={activeTab} label={tabLabel(activeTab)} className="w-full">
                                     {activeTab !== 'license' && <h3 className="mb-4 text-app-title font-semibold text-app-text">{tabLabel(activeTab)}</h3>}
 
                                 {activeTab === 'general' && (

@@ -93,6 +93,8 @@ const downloadStatus = (status: TransferStatus): DownloadItem['status'] => {
 
 export const transferJobToUploadItem = (job: DesktopTransferJob): QueueItem => ({
     id: job.id,
+    messageId: job.messageId && job.messageId > 0 ? job.messageId : undefined,
+    origin: job.origin,
     createdAt: job.createdAt,
     queuePosition: job.queuePosition,
     ownerId: job.ownerId ?? undefined,
@@ -102,6 +104,7 @@ export const transferJobToUploadItem = (job: DesktopTransferJob): QueueItem => (
     status: uploadStatus(job.status),
     error: job.error,
     errorCategory: job.errorCategory,
+    retryAt: job.retryAt,
     progress: job.progress,
     uploadedBytes: job.transferredBytes,
     totalBytes: job.totalBytes,
@@ -125,6 +128,7 @@ export const transferJobToDownloadItem = (job: DesktopTransferJob): DownloadItem
     status: downloadStatus(job.status),
     error: job.error,
     errorCategory: job.errorCategory,
+    retryAt: job.retryAt,
     progress: job.progress,
     downloadedBytes: job.transferredBytes,
     totalBytes: job.totalBytes,

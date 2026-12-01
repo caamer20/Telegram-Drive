@@ -155,7 +155,7 @@ const expectedCatalogs = fs.readdirSync(path.join(appRoot, 'src/i18n/locales'))
   .filter(file => file.endsWith('.json'));
 const dictionaries = localeData.filter(asset => /^assets\/translation-keys-[^/]+\.json$/.test(asset.file));
 const catalogs = localeData.filter(asset => !dictionaries.includes(asset));
-const packedCatalogs = catalogs.filter(asset => JSON.parse(fs.readFileSync(path.join(distRoot, asset.file), 'utf8')).format === 'td-locale-v2');
+const packedCatalogs = catalogs.filter(asset => ['td-locale-v2','td-locale-v3'].includes(JSON.parse(fs.readFileSync(path.join(distRoot, asset.file), 'utf8')).format));
 if (catalogs.length !== expectedCatalogs.length) {
   fail(`Expected ${expectedCatalogs.length} locally bundled language catalogs, found ${catalogs.length}.`);
 }
@@ -195,7 +195,17 @@ if (packedCatalogs.length && dictionaries.length === 1) {
         fail(`Packed canonical language ${filename} has an invalid shape.`); continue;
       }
       const source = flatten(JSON.parse(fs.readFileSync(path.join(appRoot, 'src/i18n/locales', filename), 'utf8')));
-      const actual = Object.fromEntries(keys.flatMap((key, index) => packet.values[index] === null ? [] : [[key, typeof packet.values[index] === 'number' ? table.shared[packet.values[index]] : packet.values[index]]]));
+      const decode = (slot) => {
+        if (typeof slot === 'number') return table.shared[slot];
+        if (packet.format === 'td-locale-v2' || typeof slot !== 'string') return slot;
+        return slot.replace(/~(.)|~/gs, (_, code) => {
+          if (code === '~') return '~';
+          const word = packet.words?.['0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_'.indexOf(code)];
+          if (typeof word !== 'string') throw new Error('Invalid packed word');
+          return word;
+        });
+      };
+      const actual = Object.fromEntries(keys.flatMap((key, index) => packet.values[index] === null ? [] : [[key, decode(packet.values[index])]]));
       if (Object.keys(source).length !== Object.keys(actual).length || Object.entries(source).some(([key, value]) => actual[key] !== value)) {
         fail(`Packed canonical language ${filename} differs from its source.`);
       }

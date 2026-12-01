@@ -1583,7 +1583,7 @@
     "device_body": "Los ajustes, el estado de las colas, las miniaturas y el material cifrado de la bóveda permanecen en el dispositivo.",
     "telegram_body": "Los canales de carpetas y los mensajes con archivos subidos van directamente a tu cuenta de Telegram.",
     "sponsors_title": "Patrocinadores",
-    "sponsors_body": "El contenido patrocinado solo carga en zonas de anuncios identificadas. La actividad de archivos nunca se envía a los patrocinadores.",
+    "sponsors_body": "Los anuncios de patrocinadores solo se cargan en áreas claramente identificadas. El proveedor de anuncios puede recibir tu dirección IP y los datos de las solicitudes del navegador. Telegram Drive no incluye tu ID de cuenta de Telegram, nombres de archivos ni actividad de archivos en las solicitudes de anuncios.",
     "crash_title": "Informes de fallos",
     "crash_body": "Solo con consentimiento: versión de la aplicación, plataforma, tipo de error y nombres de funciones depurados."
   },
@@ -1643,5 +1643,23 @@
     "verify_bundle": "Comprueba la frase de contraseña y la copia del paquete.",
     "replace_keys": "Faltan claves en este paquete. Si sustituyes la bóveda, los archivos que usan esas claves podrían quedar ilegibles. ¿Continuar?",
     "file_limit": "El archivo supera el límite de tamaño de Telegram. Divídelo antes de subirlo."
+  },
+  "first_file_guide": {
+    "title": "Empieza con tu primer archivo",
+    "description": "Sube un archivo, descarga ese mismo mensaje de Telegram y ábrelo en Telegram Drive. El progreso se guarda por separado para cada cuenta de Telegram.",
+    "upload_description": "Elige un archivo para subirlo. Este paso se completa cuando Telegram confirma el mensaje.",
+    "download_description": "Descarga el mismo mensaje de Telegram que subiste. Una descarga en cola o omitida no completa este paso.",
+    "open_description": "Cuando termine la descarga, abre ese mismo archivo en Telegram Drive.",
+    "later": "Hacerlo más tarde",
+    "resume": "Reanudar la guía del primer archivo",
+    "completed": "Subiste, descargaste y abriste el mismo archivo de Telegram.",
+    "failure": "Si una transferencia falla o se omite, abre Transferencias para revisar su estado. Reintenta las transferencias fallidas y continúa cuando terminen.",
+    "recovery_network": "La conexión no está disponible. Comprueba Internet o el proxy y vuelve a intentarlo.",
+    "recovery_backoff": "Telegram está aplicando una pausa. Espera a que termine antes de volver a intentarlo.",
+    "recovery_unlock": "Desbloquea la bóveda o introduce la frase de contraseña del archivo y vuelve a intentarlo en Transferencias. Se mantiene la protección.",
+    "recovery_source_missing": "El archivo local seleccionado ya no está disponible. Vuelve a elegirlo para iniciar una nueva carga.",
+    "recovery_storage": "El almacenamiento está lleno o no disponible. Libera espacio o elige otra ubicación de descarga y vuelve a intentarlo.",
+    "recovery_interrupted": "Es posible que Telegram haya aceptado esta carga antes de confirmar que terminó. Busca un archivo coincidente en tu biblioteca antes de reintentar.",
+    "recovery_verification": "Telegram aún está confirmando esta carga. Espera un estado final en Transferencias antes de añadir el archivo otra vez."
   }
 }

@@ -1576,7 +1576,7 @@
     "device_body": "Ayarlar, kuyruk durumu, küçük resimler ve şifreli kasa verileri yerelde kalır.",
     "telegram_body": "Klasör kanalları ve yüklenen dosya mesajları doğrudan Telegram hesabınıza gider.",
     "sponsors_title": "Sponsorlar",
-    "sponsors_body": "Sponsor içeriği yalnızca işaretli reklam alanlarında yüklenir. Dosya etkinliği sponsorlara asla gönderilmez.",
+    "sponsors_body": "Sponsor reklamları yalnızca açıkça etiketlenmiş alanlarda yüklenir. Reklam sağlayıcısı IP adresinizi ve tarayıcı istek ayrıntılarını alabilir. Telegram Drive, reklam isteklerine Telegram hesap kimliğinizi, dosya adlarını veya dosya etkinliğini eklemez.",
     "crash_title": "Çökme raporları",
     "crash_body": "Yalnızca onaydan sonra: uygulama sürümü, platform, hata türü ve temizlenmiş işlev adları."
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "Parola ifadesini ve paketin elinizdeki kopyasını kontrol edin.",
     "replace_keys": "Pakette bazı anahtarlar eksik. Kasayı değiştirirseniz bu anahtarları kullanan dosyalar okunamayabilir. Devam edilsin mi?",
     "file_limit": "Dosya Telegram boyut sınırını aşıyor. Yüklemeden önce bölün."
+  },
+  "first_file_guide": {
+    "title": "İlk dosyanızla başlayın",
+    "description": "Bir dosya yükleyin, aynı Telegram iletisini indirin ve Telegram Drive'da açın. İlerleme her Telegram hesabı için ayrı kaydedilir.",
+    "upload_description": "Yüklemek için bir dosya seçin. Telegram iletiyi onayladığında bu adım tamamlanır.",
+    "download_description": "Yüklediğiniz aynı Telegram iletisini indirin. Sıradaki veya atlanan indirme bu adımı tamamlamaz.",
+    "open_description": "İndirme tamamlandıktan sonra aynı dosyayı Telegram Drive'da açın.",
+    "later": "Daha sonra yap",
+    "resume": "İlk dosya kılavuzuna devam et",
+    "completed": "Aynı Telegram dosyasını yüklediniz, indirdiniz ve açtınız.",
+    "failure": "Bir aktarım başarısız olursa veya atlanırsa durumunu Transfers bölümünden inceleyin. Başarısız aktarımları yeniden deneyin ve tamamlanınca devam edin.",
+    "recovery_network": "Bağlantı kullanılamıyor. İnterneti veya proxy ayarlarını kontrol edip yeniden deneyin.",
+    "recovery_backoff": "Telegram geçici bir bekleme uyguluyor. Yeniden denemeden önce beklemenin bitmesini bekleyin.",
+    "recovery_unlock": "Kasayı açın veya bu dosyanın parolasını girip Transferler bölümünde yeniden deneyin. Koruma etkin kalır.",
+    "recovery_source_missing": "Seçilen yerel dosya artık kullanılamıyor. Yeni bir yükleme başlatmak için dosyayı yeniden seçin.",
+    "recovery_storage": "Depolama alanı dolu veya kullanılamıyor. Yer açın ya da başka bir indirme konumu seçip yeniden deneyin.",
+    "recovery_interrupted": "Telegram, onay kaydedilmeden önce bu yüklemeyi kabul etmiş olabilir. Yeniden denemeden önce kitaplığınızda eşleşen dosya olup olmadığını kontrol edin.",
+    "recovery_verification": "Telegram bu yüklemeyi hâlâ onaylıyor. Dosyayı yeniden eklemeden önce Transferler bölümünde son durumun görünmesini bekleyin."
   }
 }

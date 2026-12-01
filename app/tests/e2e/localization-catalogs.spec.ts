@@ -112,14 +112,20 @@ test('all 24 built language catalogs load losslessly through the real applicatio
         await expect(page.getByRole('dialog')).toBeVisible();
         await expect(page.getByRole('dialog').getByRole('button',{name:catalog.settings.tab_encryption,exact:true})).toBeVisible();
         {
-          await expect.poll(()=>packets.filter(packet=>packet.format==='td-locale-v2').length).toBe(language==='en'?1:2);
+          await expect.poll(()=>packets.filter(packet=>packet.format==='td-locale-v3').length).toBe(language==='en'?1:2);
           const keys=packets.find(packet=>packet.format==='td-keys-v3');expect(keys).toBeTruthy();
-          const packed=packets.find(packet=>packet.format==='td-locale-v2'&&packet.language===language);expect(packed.id).toBe(keys.id);
+          const packed=packets.find(packet=>packet.format==='td-locale-v3'&&packet.language===language);expect(packed.id).toBe(keys.id);
           const flat:Record<string,string>={};
           const flatten=(value:Record<string,unknown>,prefix='')=>{for(const [name,entry]of Object.entries(value)){const key=prefix?prefix+'.'+name:name;if(typeof entry==='string')flat[key]=entry;else flatten(entry as Record<string,unknown>,key);}};
           flatten(catalog);
           const paths = keys.groups.flatMap(([prefix, ...names]: string[]) => names.map(name => prefix ? `${prefix}.${name}` : name));
-          const unpacked=Object.fromEntries(paths.flatMap((key:string,index:number)=>packed.values[index]===null?[]:[[key,typeof packed.values[index]==='number'?keys.shared[packed.values[index]]:packed.values[index]]]));
+          const valueAt = (index: number) => {
+            const slot = packed.values[index];
+            if (typeof slot === 'number') return keys.shared[slot];
+            return slot.replace(/~(.)/gs, (_: string, code: string) =>
+              code === '~' ? '~' : packed.words['0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_'.indexOf(code)]);
+          };
+          const unpacked=Object.fromEntries(paths.flatMap((key:string,index:number)=>packed.values[index]===null?[]:[[key,valueAt(index)]]));
           expect(unpacked).toEqual(flat);
         }
       } finally {await context.close();}

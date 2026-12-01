@@ -1576,7 +1576,7 @@
     "device_body": "Tetapan, keadaan giliran, lakaran kecil dan bahan peti besi disulitkan kekal setempat.",
     "telegram_body": "Saluran folder dan mesej fail dimuat naik terus ke akaun Telegram anda.",
     "sponsors_title": "Penaja",
-    "sponsors_body": "Kandungan penaja dimuat hanya dalam kawasan iklan berlabel. Aktiviti fail tidak pernah dihantar kepada penaja.",
+    "sponsors_body": "Iklan penaja hanya dimuatkan di kawasan yang dilabel dengan jelas. Penyedia iklan mungkin menerima alamat IP dan butiran permintaan pelayar anda. Telegram Drive tidak menyertakan ID akaun Telegram, nama fail atau aktiviti fail dalam permintaan iklan.",
     "crash_title": "Laporan ranap",
     "crash_body": "Hanya selepas persetujuan: versi aplikasi, platform, jenis ralat dan nama fungsi yang dibersihkan."
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "Semak frasa laluan dan salinan berkas pemulihan anda.",
     "replace_keys": "Berkas ini tidak mengandungi semua kunci. Menggantikan peti besi boleh menyebabkan fail yang menggunakan kunci tersebut tidak dapat dibaca. Teruskan?",
     "file_limit": "Fail melebihi had saiz Telegram. Bahagikannya sebelum dimuat naik."
+  },
+  "first_file_guide": {
+    "title": "Mulakan dengan fail pertama anda",
+    "description": "Muat naik fail, muat turun mesej Telegram yang sama, kemudian bukanya dalam Telegram Drive. Kemajuan disimpan secara berasingan untuk setiap akaun Telegram.",
+    "upload_description": "Pilih fail untuk dimuat naik. Langkah ini selesai selepas Telegram mengesahkan mesej tersebut.",
+    "download_description": "Muat turun mesej Telegram yang sama dengan yang anda muat naik. Muat turun yang beratur atau dilangkau tidak melengkapkan langkah ini.",
+    "open_description": "Selepas muat turun selesai, buka fail yang sama dalam Telegram Drive.",
+    "later": "Buat kemudian",
+    "resume": "Sambung panduan fail pertama",
+    "completed": "Anda telah memuat naik, memuat turun dan membuka fail Telegram yang sama.",
+    "failure": "Jika pemindahan gagal atau dilangkau, semak statusnya dalam Transfers. Cuba semula pemindahan yang gagal dan sambung selepas selesai.",
+    "recovery_network": "Sambungan tidak tersedia. Semak internet atau tetapan proksi, kemudian cuba lagi.",
+    "recovery_backoff": "Telegram sedang mengenakan tempoh menunggu. Tunggu sehingga selesai sebelum mencuba lagi.",
+    "recovery_unlock": "Buka kunci peti besi atau masukkan frasa laluan fail ini, kemudian cuba lagi dalam Pemindahan. Perlindungan kekal aktif.",
+    "recovery_source_missing": "Fail setempat yang dipilih tidak lagi tersedia. Pilihnya semula untuk memulakan muat naik baharu.",
+    "recovery_storage": "Storan penuh atau tidak tersedia. Kosongkan ruang atau pilih lokasi muat turun lain, kemudian cuba lagi.",
+    "recovery_interrupted": "Telegram mungkin telah menerima muat naik ini sebelum pengesahan disimpan. Semak pustaka untuk fail yang sepadan sebelum mencuba lagi.",
+    "recovery_verification": "Telegram masih mengesahkan muat naik ini. Tunggu status akhir dalam Pemindahan sebelum menambah fail sekali lagi."
   }
 }

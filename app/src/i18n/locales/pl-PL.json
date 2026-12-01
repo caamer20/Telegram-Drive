@@ -1590,7 +1590,7 @@
     "device_body": "Ustawienia, stan kolejek, miniatury i zaszyfrowane dane sejfu pozostają lokalne.",
     "telegram_body": "Kanały folderów i wiadomości wysłanych plików trafiają bezpośrednio na Twoje konto Telegram.",
     "sponsors_title": "Sponsorzy",
-    "sponsors_body": "Treści sponsorowane ładują się tylko w oznaczonych miejscach reklamowych. Aktywność plików nigdy nie jest wysyłana do sponsorów.",
+    "sponsors_body": "Reklamy sponsorów są ładowane wyłącznie w wyraźnie oznaczonych miejscach. Dostawca reklam może otrzymać Twój adres IP i szczegóły żądań przeglądarki. Telegram Drive nie umieszcza w żądaniach reklamowych identyfikatora konta Telegram, nazw plików ani informacji o aktywności plików.",
     "crash_title": "Raporty awarii",
     "crash_body": "Tylko po zgodzie: wersja aplikacji, platforma, typ błędu i oczyszczone nazwy funkcji."
   },
@@ -1650,5 +1650,23 @@
     "verify_bundle": "Sprawdź hasło i swoją kopię pakietu.",
     "replace_keys": "W pakiecie brakuje kluczy. Zastąpienie sejfu może uniemożliwić odczyt plików, które ich używają. Kontynuować?",
     "file_limit": "Plik przekracza limit rozmiaru Telegrama. Podziel go przed wysłaniem."
+  },
+  "first_file_guide": {
+    "title": "Zacznij od pierwszego pliku",
+    "description": "Prześlij plik, pobierz tę samą wiadomość Telegrama, a następnie otwórz ją w Telegram Drive. Postęp jest zapisywany osobno dla każdego konta Telegrama.",
+    "upload_description": "Wybierz plik do przesłania. Ten krok zakończy się, gdy Telegram potwierdzi wiadomość.",
+    "download_description": "Pobierz tę samą wiadomość Telegrama, którą przesłano. Pobieranie oczekujące lub pominięte nie kończy tego kroku.",
+    "open_description": "Po zakończeniu pobierania otwórz ten sam plik w Telegram Drive.",
+    "later": "Zrób to później",
+    "resume": "Wznów przewodnik pierwszego pliku",
+    "completed": "Przesłano, pobrano i otwarto ten sam plik Telegrama.",
+    "failure": "Jeśli transfer się nie powiedzie lub zostanie pominięty, sprawdź jego stan w Transfers. Ponów nieudane transfery i kontynuuj po ich zakończeniu.",
+    "recovery_network": "Brak połączenia. Sprawdź internet lub ustawienia proxy i spróbuj ponownie.",
+    "recovery_backoff": "Telegram wprowadza krótką przerwę. Poczekaj na jej koniec przed ponowną próbą.",
+    "recovery_unlock": "Odblokuj sejf lub wpisz hasło do tego pliku, a następnie ponów próbę w Transferach. Ochrona pozostanie włączona.",
+    "recovery_source_missing": "Wybrany plik lokalny nie jest już dostępny. Wybierz go ponownie, aby rozpocząć nowe przesyłanie.",
+    "recovery_storage": "Pamięć jest pełna lub niedostępna. Zwolnij miejsce albo wybierz inną lokalizację pobierania i spróbuj ponownie.",
+    "recovery_interrupted": "Telegram mógł przyjąć to przesyłanie, zanim zapisano potwierdzenie. Przed ponowną próbą sprawdź bibliotekę pod kątem pasującego pliku.",
+    "recovery_verification": "Telegram nadal potwierdza to przesyłanie. Poczekaj na końcowy stan w Transferach, zanim dodasz plik ponownie."
   }
 }

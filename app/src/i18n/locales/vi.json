@@ -1576,7 +1576,7 @@
     "device_body": "Cài đặt, trạng thái hàng đợi, hình thu nhỏ và dữ liệu kho mã hóa được giữ cục bộ.",
     "telegram_body": "Kênh thư mục và tin nhắn tệp đã tải lên đi thẳng tới tài khoản Telegram của bạn.",
     "sponsors_title": "Nhà tài trợ",
-    "sponsors_body": "Nội dung tài trợ chỉ tải trong vùng quảng cáo có nhãn. Hoạt động tệp không bao giờ được gửi tới nhà tài trợ.",
+    "sponsors_body": "Quảng cáo tài trợ chỉ tải trong các khu vực được gắn nhãn rõ ràng. Nhà cung cấp quảng cáo có thể nhận địa chỉ IP và chi tiết yêu cầu từ trình duyệt của bạn. Telegram Drive không đưa ID tài khoản Telegram, tên tệp hoặc hoạt động tệp vào yêu cầu quảng cáo.",
     "crash_title": "Báo cáo sự cố",
     "crash_body": "Chỉ sau khi đồng ý: phiên bản ứng dụng, nền tảng, loại lỗi và tên hàm đã loại bỏ thông tin nhạy cảm."
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "Kiểm tra cụm mật khẩu và bản sao gói khôi phục của bạn.",
     "replace_keys": "Gói này thiếu một số khóa. Việc thay thế kho có thể khiến các tệp dùng những khóa đó không đọc được. Tiếp tục?",
     "file_limit": "Tệp vượt quá giới hạn kích thước của Telegram. Hãy chia nhỏ trước khi tải lên."
+  },
+  "first_file_guide": {
+    "title": "Bắt đầu với tệp đầu tiên",
+    "description": "Tải một tệp lên, tải xuống đúng tin nhắn Telegram đó, rồi mở trong Telegram Drive. Tiến trình được lưu riêng cho từng tài khoản Telegram.",
+    "upload_description": "Chọn một tệp để tải lên. Bước này hoàn tất sau khi Telegram xác nhận tin nhắn.",
+    "download_description": "Tải xuống đúng tin nhắn Telegram bạn đã tải lên. Tệp đang chờ hoặc bị bỏ qua không hoàn tất bước này.",
+    "open_description": "Sau khi tải xuống xong, hãy mở chính tệp đó trong Telegram Drive.",
+    "later": "Để sau",
+    "resume": "Tiếp tục hướng dẫn tệp đầu tiên",
+    "completed": "Bạn đã tải lên, tải xuống và mở cùng một tệp Telegram.",
+    "failure": "Nếu quá trình truyền bị lỗi hoặc bị bỏ qua, hãy xem trạng thái trong Transfers. Thử lại các mục bị lỗi rồi tiếp tục sau khi hoàn tất.",
+    "recovery_network": "Kết nối không khả dụng. Hãy kiểm tra Internet hoặc cài đặt proxy rồi thử lại.",
+    "recovery_backoff": "Telegram đang áp dụng thời gian chờ. Hãy đợi kết thúc trước khi thử lại.",
+    "recovery_unlock": "Mở khóa kho hoặc nhập cụm mật khẩu của tệp rồi thử lại trong mục Chuyển. Bảo vệ vẫn được giữ nguyên.",
+    "recovery_source_missing": "Tệp cục bộ đã chọn không còn khả dụng. Hãy chọn lại để bắt đầu tải lên mới.",
+    "recovery_storage": "Bộ nhớ đầy hoặc không khả dụng. Hãy giải phóng dung lượng hoặc chọn vị trí tải xuống khác rồi thử lại.",
+    "recovery_interrupted": "Telegram có thể đã nhận tệp tải lên trước khi lưu xác nhận. Hãy kiểm tra thư viện xem có tệp trùng khớp trước khi thử lại.",
+    "recovery_verification": "Telegram vẫn đang xác nhận tệp tải lên này. Hãy đợi trạng thái cuối trong mục Chuyển trước khi thêm lại tệp."
   }
 }

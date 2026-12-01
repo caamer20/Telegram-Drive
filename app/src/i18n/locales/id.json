@@ -1576,7 +1576,7 @@
     "device_body": "Pengaturan, status antrean, gambar mini, dan materi brankas terenkripsi tetap lokal.",
     "telegram_body": "Kanal folder dan pesan berkas yang diunggah langsung menuju akun Telegram Anda.",
     "sponsors_title": "Sponsor",
-    "sponsors_body": "Konten sponsor hanya dimuat di area iklan berlabel. Aktivitas berkas tidak pernah dikirim ke sponsor.",
+    "sponsors_body": "Iklan sponsor hanya dimuat di area yang diberi label dengan jelas. Penyedia iklan dapat menerima alamat IP dan detail permintaan browser Anda. Telegram Drive tidak menyertakan ID akun Telegram, nama file, atau aktivitas file Anda dalam permintaan iklan.",
     "crash_title": "Laporan kerusakan",
     "crash_body": "Hanya setelah persetujuan: versi aplikasi, platform, jenis kesalahan, dan nama fungsi yang telah dibersihkan."
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "Periksa frasa sandi dan salinan bundel Anda.",
     "replace_keys": "Beberapa kunci tidak ada dalam bundel ini. Mengganti brankas dapat membuat berkas yang memakai kunci tersebut tidak bisa dibaca. Lanjutkan?",
     "file_limit": "Berkas melebihi batas ukuran Telegram. Pecah berkas sebelum mengunggah."
+  },
+  "first_file_guide": {
+    "title": "Mulai dengan file pertama Anda",
+    "description": "Unggah file, unduh pesan Telegram yang sama, lalu buka di Telegram Drive. Progres disimpan terpisah untuk setiap akun Telegram.",
+    "upload_description": "Pilih file untuk diunggah. Langkah ini selesai setelah Telegram mengonfirmasi pesannya.",
+    "download_description": "Unduh pesan Telegram yang sama dengan yang Anda unggah. Unduhan yang masih antre atau dilewati tidak menyelesaikan langkah ini.",
+    "open_description": "Setelah unduhan selesai, buka file yang sama di Telegram Drive.",
+    "later": "Lakukan nanti",
+    "resume": "Lanjutkan panduan file pertama",
+    "completed": "Anda telah mengunggah, mengunduh, dan membuka file Telegram yang sama.",
+    "failure": "Jika transfer gagal atau dilewati, periksa statusnya di Transfers. Coba lagi transfer yang gagal, lalu lanjutkan setelah selesai.",
+    "recovery_network": "Koneksi tidak tersedia. Periksa internet atau setelan proksi, lalu coba lagi.",
+    "recovery_backoff": "Telegram sedang menerapkan jeda sementara. Tunggu hingga selesai sebelum mencoba lagi.",
+    "recovery_unlock": "Buka kunci brankas atau masukkan frasa sandi file ini, lalu coba lagi di Transfer. Perlindungan tetap aktif.",
+    "recovery_source_missing": "File lokal yang dipilih sudah tidak tersedia. Pilih lagi untuk memulai unggahan baru.",
+    "recovery_storage": "Penyimpanan penuh atau tidak tersedia. Kosongkan ruang atau pilih lokasi unduhan lain, lalu coba lagi.",
+    "recovery_interrupted": "Telegram mungkin telah menerima unggahan ini sebelum konfirmasi tersimpan. Periksa pustaka Anda untuk file yang cocok sebelum mencoba lagi.",
+    "recovery_verification": "Telegram masih mengonfirmasi unggahan ini. Tunggu status akhir di Transfer sebelum menambahkan file lagi."
   }
 }

@@ -1576,7 +1576,7 @@
     "device_body": "설정, 대기열 상태, 미리보기 및 암호화된 보관함 자료는 로컬에 유지됩니다.",
     "telegram_body": "폴더 채널과 업로드한 파일 메시지는 Telegram 계정으로 직접 전송됩니다.",
     "sponsors_title": "스폰서",
-    "sponsors_body": "후원 콘텐츠는 표시된 광고 영역에서만 불러옵니다. 파일 활동은 스폰서에게 전송되지 않습니다.",
+    "sponsors_body": "스폰서 광고는 명확히 표시된 영역에서만 불러옵니다. 광고 제공업체는 IP 주소와 브라우저 요청 정보를 받을 수 있습니다. Telegram Drive는 광고 요청에 Telegram 계정 ID, 파일 이름 또는 파일 활동을 포함하지 않습니다.",
     "crash_title": "충돌 보고서",
     "crash_body": "동의한 경우에만: 앱 버전, 플랫폼, 오류 유형 및 정리된 함수 이름."
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "암호 문구와 보관한 번들 사본을 확인하세요.",
     "replace_keys": "이 번들에는 일부 키가 없습니다. 보관함을 교체하면 해당 키를 사용하는 파일을 읽지 못할 수 있습니다. 계속할까요?",
     "file_limit": "파일이 Telegram의 크기 제한을 초과합니다. 업로드하기 전에 분할하세요."
+  },
+  "first_file_guide": {
+    "title": "첫 파일로 시작하기",
+    "description": "파일을 업로드하고 같은 Telegram 메시지를 다운로드한 다음 Telegram Drive에서 여세요. 진행 상황은 Telegram 계정별로 따로 저장됩니다.",
+    "upload_description": "업로드할 파일을 선택하세요. Telegram이 메시지를 확인하면 이 단계가 완료됩니다.",
+    "download_description": "업로드한 것과 같은 Telegram 메시지를 다운로드하세요. 대기 중이거나 건너뛴 다운로드는 이 단계를 완료하지 않습니다.",
+    "open_description": "다운로드가 끝나면 같은 파일을 Telegram Drive에서 여세요.",
+    "later": "나중에 하기",
+    "resume": "첫 파일 안내 다시 시작",
+    "completed": "같은 Telegram 파일을 업로드하고 다운로드한 뒤 열었습니다.",
+    "failure": "전송이 실패하거나 건너뛰면 Transfers에서 상태를 확인하세요. 실패한 전송을 다시 시도하고 완료된 뒤 계속하세요.",
+    "recovery_network": "연결할 수 없습니다. 인터넷 또는 프록시 설정을 확인한 뒤 다시 시도하세요.",
+    "recovery_backoff": "Telegram에서 잠시 대기하도록 했습니다. 다시 시도하기 전에 대기가 끝날 때까지 기다리세요.",
+    "recovery_unlock": "볼트를 잠금 해제하거나 이 파일의 암호를 입력한 뒤 전송에서 다시 시도하세요. 보호 설정은 유지됩니다.",
+    "recovery_source_missing": "선택한 로컬 파일을 더 이상 사용할 수 없습니다. 새 업로드를 시작하려면 다시 선택하세요.",
+    "recovery_storage": "저장 공간이 부족하거나 사용할 수 없습니다. 공간을 확보하거나 다른 다운로드 위치를 선택한 뒤 다시 시도하세요.",
+    "recovery_interrupted": "완료 확인이 저장되기 전에 Telegram이 업로드를 수락했을 수 있습니다. 다시 시도하기 전에 라이브러리에서 일치하는 파일을 확인하세요.",
+    "recovery_verification": "Telegram에서 아직 업로드를 확인 중입니다. 파일을 다시 추가하기 전에 전송에서 최종 상태를 기다리세요."
   }
 }

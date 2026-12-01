@@ -1583,7 +1583,7 @@
     "device_body": "Les paramètres, l’état des files, les miniatures et les données chiffrées du coffre restent locaux.",
     "telegram_body": "Les canaux de dossiers et les messages contenant les fichiers envoyés vont directement sur votre compte Telegram.",
     "sponsors_title": "Partenaires publicitaires",
-    "sponsors_body": "Le contenu sponsorisé ne se charge que dans les zones publicitaires signalées. L’activité des fichiers n’est jamais envoyée aux sponsors.",
+    "sponsors_body": "Les annonces sponsorisées ne se chargent que dans des zones clairement signalées. Le fournisseur publicitaire peut recevoir votre adresse IP et les détails des requêtes du navigateur. Telegram Drive n’inclut pas votre identifiant de compte Telegram, vos noms de fichiers ni votre activité sur les fichiers dans les requêtes publicitaires.",
     "crash_title": "Rapports de plantage",
     "crash_body": "Uniquement après consentement : version de l’application, plateforme, type d’erreur et noms de fonctions assainis."
   },
@@ -1643,5 +1643,23 @@
     "verify_bundle": "Vérifiez la phrase secrète et votre copie du paquet.",
     "replace_keys": "Des clés manquent dans ce paquet. Remplacer le coffre risque de rendre illisibles les fichiers qui les utilisent. Continuer ?",
     "file_limit": "Le fichier dépasse la taille limite de Telegram. Divisez-le avant l’envoi."
+  },
+  "first_file_guide": {
+    "title": "Commencez avec votre premier fichier",
+    "description": "Importez un fichier, téléchargez le même message Telegram, puis ouvrez-le dans Telegram Drive. La progression est enregistrée séparément pour chaque compte Telegram.",
+    "upload_description": "Choisissez un fichier à importer. Cette étape est terminée lorsque Telegram confirme le message.",
+    "download_description": "Téléchargez le même message Telegram que vous avez importé. Un téléchargement en attente ou ignoré ne valide pas cette étape.",
+    "open_description": "Une fois le téléchargement terminé, ouvrez le même fichier dans Telegram Drive.",
+    "later": "Faire cela plus tard",
+    "resume": "Reprendre le guide du premier fichier",
+    "completed": "Vous avez importé, téléchargé et ouvert le même fichier Telegram.",
+    "failure": "Si un transfert échoue ou est ignoré, consultez son état dans Transferts. Réessayez les transferts en échec, puis continuez une fois terminés.",
+    "recovery_network": "La connexion est indisponible. Vérifiez Internet ou le proxy, puis réessayez.",
+    "recovery_backoff": "Telegram applique un délai temporaire. Attendez sa fin avant de réessayer.",
+    "recovery_unlock": "Déverrouillez le coffre ou saisissez la phrase secrète du fichier, puis réessayez dans Transferts. La protection reste activée.",
+    "recovery_source_missing": "Le fichier local sélectionné n’est plus disponible. Sélectionnez-le de nouveau pour lancer un nouvel envoi.",
+    "recovery_storage": "Le stockage est plein ou indisponible. Libérez de l’espace ou choisissez un autre emplacement de téléchargement, puis réessayez.",
+    "recovery_interrupted": "Telegram a peut-être accepté cet envoi avant l’enregistrement de sa confirmation. Vérifiez votre bibliothèque pour repérer un fichier correspondant avant de réessayer.",
+    "recovery_verification": "Telegram confirme encore cet envoi. Attendez un état final dans Transferts avant d’ajouter à nouveau le fichier."
   }
 }

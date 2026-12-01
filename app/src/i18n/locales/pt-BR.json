@@ -1583,7 +1583,7 @@
     "device_body": "Configurações, estado das filas, miniaturas e material criptografado do cofre ficam locais.",
     "telegram_body": "Canais de pastas e mensagens de arquivos enviados vão diretamente para sua conta do Telegram.",
     "sponsors_title": "Patrocinadores",
-    "sponsors_body": "Conteúdo patrocinado carrega apenas em áreas de anúncios identificadas. A atividade de arquivos nunca é enviada aos patrocinadores.",
+    "sponsors_body": "Anúncios de patrocinadores são carregados somente em áreas claramente identificadas. O provedor de anúncios pode receber seu endereço IP e detalhes das solicitações do navegador. O Telegram Drive não inclui seu ID de conta do Telegram, nomes de arquivos ou atividade de arquivos nas solicitações de anúncios.",
     "crash_title": "Relatórios de falhas",
     "crash_body": "Somente após consentimento: versão do aplicativo, plataforma, tipo de erro e nomes de funções sanitizados."
   },
@@ -1643,5 +1643,23 @@
     "verify_bundle": "Confira a frase secreta e a sua cópia do pacote.",
     "replace_keys": "Faltam chaves neste pacote. Substituir o cofre pode tornar ilegíveis os arquivos que usam essas chaves. Continuar?",
     "file_limit": "O arquivo excede o limite de tamanho do Telegram. Divida-o antes de enviar."
+  },
+  "first_file_guide": {
+    "title": "Comece com seu primeiro arquivo",
+    "description": "Envie um arquivo, baixe a mesma mensagem do Telegram e abra-a no Telegram Drive. O progresso é salvo separadamente para cada conta do Telegram.",
+    "upload_description": "Escolha um arquivo para enviar. Esta etapa termina quando o Telegram confirma a mensagem.",
+    "download_description": "Baixe a mesma mensagem do Telegram que você enviou. Um download na fila ou ignorado não conclui esta etapa.",
+    "open_description": "Quando o download terminar, abra o mesmo arquivo no Telegram Drive.",
+    "later": "Fazer isso depois",
+    "resume": "Retomar o guia do primeiro arquivo",
+    "completed": "Você enviou, baixou e abriu o mesmo arquivo do Telegram.",
+    "failure": "Se uma transferência falhar ou for ignorada, confira o status em Transfers. Tente novamente as transferências com falha e continue quando terminarem.",
+    "recovery_network": "A conexão está indisponível. Verifique a internet ou as configurações de proxy e tente novamente.",
+    "recovery_backoff": "O Telegram está aplicando uma pausa temporária. Aguarde o fim antes de tentar novamente.",
+    "recovery_unlock": "Desbloqueie o cofre ou informe a frase secreta do arquivo e tente novamente em Transferências. A proteção será mantida.",
+    "recovery_source_missing": "O arquivo local selecionado não está mais disponível. Selecione-o novamente para iniciar um novo envio.",
+    "recovery_storage": "O armazenamento está cheio ou indisponível. Libere espaço ou escolha outro local de download e tente novamente.",
+    "recovery_interrupted": "O Telegram pode ter aceitado este envio antes que a confirmação fosse salva. Verifique se há um arquivo correspondente na biblioteca antes de tentar novamente.",
+    "recovery_verification": "O Telegram ainda está confirmando este envio. Aguarde um status final em Transferências antes de adicionar o arquivo novamente."
   }
 }

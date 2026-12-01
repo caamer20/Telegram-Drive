@@ -27,7 +27,7 @@ export function useKeyboardShortcuts({
 }: UseKeyboardShortcutsProps) {
 
     const handleKeyDown = useCallback((e: KeyboardEvent) => {
-        if (!enabled) return;
+        if (!enabled || e.defaultPrevented) return;
 
         // Don't trigger shortcuts when typing in inputs
         const target = e.target as HTMLElement;
@@ -41,6 +41,9 @@ export function useKeyboardShortcuts({
         }
 
         const isMod = e.metaKey || e.ctrlKey;
+        const key = e.key.toLowerCase();
+        const listCommand = key === 'delete' || key === 'backspace' || (isMod && (key === 'a' || key === 'f'));
+        if (listCommand && target.closest('button, a[href], select, summary, [role="button"], [role="combobox"], [role="menu"], [role="menuitem"], [role="dialog"], [role="alertdialog"]')) return;
 
         if (e.key === '?' || (e.key === '/' && e.shiftKey)) {
             e.preventDefault();

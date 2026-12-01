@@ -1576,7 +1576,7 @@
     "device_body": "Settings, queue state, thumbnails, and encrypted vault material stay local.",
     "telegram_body": "Folder channels and uploaded file messages go directly to your Telegram account.",
     "sponsors_title": "Sponsors",
-    "sponsors_body": "Sponsor content loads only in labeled ad areas. File activity is never sent to sponsors.",
+    "sponsors_body": "Sponsor ads load only in clearly labeled areas. The ad provider may receive your IP address and browser request details. Telegram Drive does not include your Telegram account ID, file names, or file activity in ad requests.",
     "crash_title": "Crash reports",
     "crash_body": "Only after consent: app version, platform, error type, and sanitized function names."
   },
@@ -1636,5 +1636,23 @@
     "verify_bundle": "Check the passphrase and your copy of the bundle.",
     "replace_keys": "This bundle lacks keys used by your vault. Replacing the vault can make files using those keys unreadable. Continue?",
     "file_limit": "This file exceeds the Telegram size limit. Split it before uploading."
+  },
+  "first_file_guide": {
+    "title": "Start with your first file",
+    "description": "Upload a file, download that same Telegram message, then open it in Telegram Drive. Progress is saved separately for each Telegram account.",
+    "upload_description": "Choose a file to upload. This step completes after Telegram confirms the message.",
+    "download_description": "Download the same Telegram message you uploaded. A queued or skipped download does not complete this step.",
+    "open_description": "After the download finishes, open that same file in Telegram Drive.",
+    "later": "Do this later",
+    "resume": "Resume first-file guide",
+    "completed": "You uploaded, downloaded, and opened the same Telegram file.",
+    "failure": "If a transfer fails or is skipped, open Transfers to review its status. Retry failed transfers, then continue after they complete.",
+    "recovery_network": "Connection is unavailable. Check internet or proxy settings, then retry.",
+    "recovery_backoff": "Telegram is applying a cooldown. Wait for it to finish before retrying.",
+    "recovery_unlock": "Unlock the vault or enter the passphrase, then retry in Transfers. Protection stays enabled.",
+    "recovery_source_missing": "The selected file is no longer available. Choose it again to start a new upload.",
+    "recovery_storage": "Storage is unavailable or full. Free space or choose another download location, then retry.",
+    "recovery_interrupted": "Telegram may have accepted this upload before confirmation was saved. Check your library for a matching file before retrying.",
+    "recovery_verification": "Telegram is still confirming this upload. Wait in Transfers for a final status before adding it again."
   }
 }
