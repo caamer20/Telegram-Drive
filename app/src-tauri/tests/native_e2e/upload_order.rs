@@ -515,3 +515,76 @@ fn previous_weeks_charge_survives_restart_until_the_queue_durably_finalizes() {
         "finalized upload should release its persisted receipt"
     );
 }
+
+#[test]
+fn lost_final_reply_after_checkpoint_skips_the_already_removed_source() {
+    let fixture = Fixture::new();
+    fixture.write("charged-upload.bin", [0x55; 4096]);
+    let peer = grammers_session::types::PeerId::channel(91).bot_api_dialog_id();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let mut job = retry_upload_fixture("charged-upload", "101", "paused");
+    job["publicationRandomId"] = json!(45);
+    job["scheduledPost"] = json!({"peer":peer, "scheduledId":77, "cursor":{"pts":100,"qts":1,"date":10}, "posted":null});
+    app.ok(json!({"command":"save_transfer","job":job}));
+    let first = app.ok(json!({"command":"fixture_finish_upload","interrupt":true}));
+    assert!(first["error"].as_str().unwrap().contains("connection lost"));
+    assert_eq!(first["replay"], false);
+    assert_eq!(first["sourceExists"], false);
+    assert_eq!(first["bytesCharged"], 4096);
+    assert_eq!(first["leafCalls"], 1);
+    assert_eq!(first["post"]["resourcesFinalized"], true);
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    let replay = app.ok(json!({"command":"fixture_finish_upload"}));
+    assert_eq!(replay["result"], "801");
+    assert_eq!(replay["replay"], true);
+    assert_eq!(
+        replay["leafCalls"], 0,
+        "receipt-only retry must not reopen, resend or charge the missing source"
+    );
+    assert_eq!(replay["bytesCharged"], 4096);
+    app.stop();
+}
+
+#[test]
+fn failed_receipt_cleanup_recovers_after_restart_without_a_second_charge() {
+    let fixture = Fixture::new();
+    fixture.write("charged-upload.bin", [0x33; 4096]);
+    let peer = grammers_session::types::PeerId::channel(91).bot_api_dialog_id();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let mut job = retry_upload_fixture("charged-upload", "101", "paused");
+    job["publicationRandomId"] = json!(45);
+    job["scheduledPost"] =
+        json!({"peer":peer,"scheduledId":77,"cursor":{"pts":100,"qts":1,"date":10},"posted":null});
+    app.ok(json!({"command":"save_transfer","job":job}));
+    writeln!(
+        app.input,
+        "{}",
+        json!({"command":"fixture_finish_upload","failReceiptCleanup":true})
+    )
+    .unwrap();
+    app.input.flush().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while app.child.try_wait().unwrap().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fixture did not reach the cleanup write"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(app.child.wait().unwrap().code(), Some(87));
+    drop(app);
+    let saved = fixture.0.join("bandwidth.preserved");
+    let charged: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(charged["publication_charges"]["101:45:0"], 4096);
+    std::fs::remove_dir(fixture.0.join("bandwidth.json")).unwrap();
+    std::fs::rename(saved, fixture.0.join("bandwidth.json")).unwrap();
+    let mut restart = Backend::start(&fixture.0);
+    let reply = restart.ok(json!({"command":"fixture_finish_upload"}));
+    assert_eq!(reply["leafCalls"], 0);
+    assert_eq!(reply["bytesCharged"], 4096);
+    let persisted: Value = serde_json::from_slice(&fixture.read("bandwidth.json")).unwrap();
+    assert!(persisted.get("publication_charges").is_none());
+}

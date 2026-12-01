@@ -766,6 +766,28 @@ pub struct TransferEngine {
     shutting_down: AtomicBool,
 }
 
+pub(crate) fn reconcile_startup_upload_receipts<'a>(
+    quota: &crate::bandwidth::BandwidthManager,
+    jobs: impl Iterator<Item = &'a TransferJob>,
+) {
+    let replayable: std::collections::HashSet<_> = jobs
+        .filter(|job| {
+            job.status != TransferStatus::Completed
+                && !job
+                    .scheduled_post
+                    .is_some_and(|post| post.resources_finalized)
+        })
+        .filter_map(|job| {
+            Some(format!(
+                "{}:{}",
+                job.owner_id.as_deref()?,
+                job.publication_random_id?
+            ))
+        })
+        .collect();
+    quota.retain_upload_receipts(|publication| replayable.contains(publication));
+}
+
 impl TransferEngine {
     pub fn initialize(app: AppHandle) -> Result<Arc<Self>, String> {
         let root = app
@@ -775,24 +797,10 @@ impl TransferEngine {
         let limits = TransferLimits::load(&root);
         let database_path = root.join("transfers.db");
         let (store, loaded_jobs) = TransferStore::open(&database_path)?;
-        let replayable: std::collections::HashSet<_> = loaded_jobs
-            .iter()
-            .filter(|job| {
-                job.status != TransferStatus::Completed
-                    && !job
-                        .scheduled_post
-                        .is_some_and(|post| post.resources_finalized)
-            })
-            .filter_map(|job| {
-                Some(format!(
-                    "{}:{}",
-                    job.owner_id.as_deref()?,
-                    job.publication_random_id?
-                ))
-            })
-            .collect();
-        app.state::<Arc<crate::bandwidth::BandwidthManager>>()
-            .retain_upload_receipts(|publication| replayable.contains(publication));
+        reconcile_startup_upload_receipts(
+            &app.state::<Arc<crate::bandwidth::BandwidthManager>>(),
+            loaded_jobs.iter(),
+        );
         let startup_jobs = loaded_jobs.clone();
         let mut jobs = HashMap::new();
         for job in loaded_jobs {

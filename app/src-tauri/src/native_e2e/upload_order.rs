@@ -221,7 +221,10 @@ pub(super) async fn finish(driver: &mut Driver, request: &Value) -> Result<Value
     if let Some(date) = request["accountingDate"].as_str() {
         quota.set_date(crate::app_time::parse_date(date).map_err(error)?);
     }
+    let cleanup_obstruction = request["failReceiptCleanup"] == true;
+    let accounting_path = driver.root.join("bandwidth.json");
     let state = driver.transfer_retry()?;
+    crate::transfer_engine::reconcile_startup_upload_receipts(&quota, state.jobs.values());
     let row = serde_json::to_value(
         state
             .jobs
@@ -267,10 +270,7 @@ pub(super) async fn finish(driver: &mut Driver, request: &Value) -> Result<Value
         },
         || *pending.lock().unwrap_or_else(|e| e.into_inner()),
         |updated| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
-            let finalized = serde_json::to_value(updated)
-                .ok()
-                .and_then(|value| value["resourcesFinalized"].as_bool())
-                .unwrap_or(false);
+            let finalized = updated.resources_finalized;
             if fail_checkpoint && finalized {
                 return Box::pin(async {
                     Err("fixture checkpoint write failed after upload accounting".to_string())
@@ -287,8 +287,15 @@ pub(super) async fn finish(driver: &mut Driver, request: &Value) -> Result<Value
             let store = store.clone();
             let quota = quota.clone();
             let owner = account.owner;
+            let path = accounting_path.clone();
             Box::pin(async move {
                 store.upsert(&job?).await?;
+                if finalized && cleanup_obstruction {
+                    std::fs::rename(&path, path.with_extension("preserved")).map_err(error)?;
+                    std::fs::create_dir(&path).map_err(error)?;
+                    quota.finalized_upload(&owner.to_string(), publication_id);
+                    std::process::exit(87);
+                }
                 if finalized {
                     quota.finalized_upload(&owner.to_string(), publication_id);
                 }
