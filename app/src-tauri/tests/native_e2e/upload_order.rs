@@ -480,3 +480,38 @@ fn accounting_receipts_are_private_and_two_accounts_can_use_the_same_publication
         .iter()
         .all(|row| row["stats"].get("publication_charges").is_none()));
 }
+
+#[test]
+fn previous_weeks_charge_survives_restart_until_the_queue_durably_finalizes() {
+    let fixture = Fixture::new();
+    let peer = grammers_session::types::PeerId::channel(91).bot_api_dialog_id();
+    let today = jiff::Zoned::now().date();
+    let next_monday = today
+        .checked_add(jiff::Span::new().days(7 - i64::from(today.weekday().to_monday_zero_offset())))
+        .unwrap();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let mut job = retry_upload_fixture("charged-upload", "101", "paused");
+    job["publicationRandomId"] = json!(45);
+    job["scheduledPost"] =
+        json!({"peer":peer,"scheduledId":77,"cursor":{"pts":100,"qts":1,"date":10},"posted":null});
+    app.ok(json!({"command":"save_transfer","job":job}));
+    fixture.write("charged-upload.bin", [0x33; 4096]);
+    let first = app.ok(json!({"command":"fixture_finish_upload","failCheckpoint":true}));
+    assert_eq!(first["bytesCharged"], 4096);
+    app.stop();
+    fixture.write("charged-upload.bin", [0x33; 4096]);
+    let mut restart = Backend::start(&fixture.0);
+    let replay = restart
+        .ok(json!({"command":"fixture_finish_upload","accountingDate":next_monday.to_string()}));
+    assert_eq!(replay["result"], "801");
+    assert_eq!(
+        replay["bytesCharged"], 0,
+        "previous week's confirmed charge must not consume the new allowance"
+    );
+    let durable: Value = serde_json::from_slice(&fixture.read("bandwidth.json")).unwrap();
+    assert!(
+        durable.get("publication_charges").is_none(),
+        "finalized upload should release its persisted receipt"
+    );
+}

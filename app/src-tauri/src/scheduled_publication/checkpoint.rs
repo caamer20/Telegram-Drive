@@ -23,7 +23,7 @@ pub(crate) struct PendingPost {
     // Set only after the existing leaf has committed body/thumbnail quota and
     // finished its source cleanup. Receipt-only recovery can then skip all IO.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    resources_finalized: bool,
+    pub(crate) resources_finalized: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

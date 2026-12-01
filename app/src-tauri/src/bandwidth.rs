@@ -194,7 +194,10 @@ impl BandwidthManager {
         let today = self.today();
         let monday = week_start_for(today);
         let canonical = monday.to_string();
-        let previous = state.stats.clone();
+        let limit_bytes = self.limit.load(std::sync::atomic::Ordering::SeqCst);
+        let window_changed = state.stats.date != canonical
+            || state.stats.period != "weekly"
+            || state.stats.limit_bytes != limit_bytes;
         let date = crate::app_time::parse_date(&state.stats.date)
             .map_err(|error| format!("Invalid bandwidth accounting date: {error}"))?;
         if week_start_for(date) > monday {
@@ -203,15 +206,13 @@ impl BandwidthManager {
         if date < monday {
             state.stats.up_bytes = 0;
             state.stats.down_bytes = 0;
-            state.stats.publication_charges.clear();
+            // A queued publication can replay after this weekly window ends.
+            // Its receipt belongs to the durable transfer and outlives the counter reset.
         }
         state.stats.date = canonical;
         state.stats.period = weekly_period_name();
-        state.stats.limit_bytes = self.limit.load(std::sync::atomic::Ordering::SeqCst);
-        if previous.date != state.stats.date
-            || previous.period != state.stats.period
-            || previous.limit_bytes != state.stats.limit_bytes
-        {
+        state.stats.limit_bytes = limit_bytes;
+        if window_changed {
             self.persist(state)?;
         }
         if state.persistence_error.is_some() {
@@ -219,6 +220,36 @@ impl BandwidthManager {
         }
         Ok(())
     }
+    pub(crate) fn retain_upload_receipts(&self, keep: impl Fn(&str) -> bool) {
+        let update = || -> Result<(), String> {
+            let mut state = self
+                .accounting
+                .lock()
+                .map_err(|_| "Bandwidth accounting unavailable")?;
+            if state.load_error.is_none() && state.stats.publication_charges.is_empty() {
+                return Ok(());
+            }
+            self.prepare(&mut state)?;
+            let before = state.stats.publication_charges.len();
+            state.stats.publication_charges.retain(|key, _| {
+                key.rsplit_once(':')
+                    .is_some_and(|(publication, _)| keep(publication))
+            });
+            if state.stats.publication_charges.len() != before {
+                self.persist(&mut state)?;
+            }
+            Ok(())
+        };
+        if let Err(error) = update() {
+            log::warn!("Could not remove finalized bandwidth receipts: {error}");
+        }
+    }
+
+    pub(crate) fn finalized_upload(&self, owner: &str, id: std::num::NonZeroI64) {
+        let finished = format!("{owner}:{id}");
+        self.retain_upload_receipts(|publication| publication != finished);
+    }
+
     fn persist(&self, state: &mut Accounting) -> Result<(), String> {
         match persist_stats_atomically(&self.file_path, &state.stats) {
             Ok(()) => {

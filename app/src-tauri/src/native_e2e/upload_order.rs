@@ -285,7 +285,15 @@ pub(super) async fn finish(driver: &mut Driver, request: &Value) -> Result<Value
                     .map_err(error)
             };
             let store = store.clone();
-            Box::pin(async move { store.upsert(&job?).await })
+            let quota = quota.clone();
+            let owner = account.owner;
+            Box::pin(async move {
+                store.upsert(&job?).await?;
+                if finalized {
+                    quota.finalized_upload(&owner.to_string(), publication_id);
+                }
+                Ok(())
+            })
         },
         |_, replay| {
             resumed.set(Some(replay));

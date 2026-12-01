@@ -775,6 +775,24 @@ impl TransferEngine {
         let limits = TransferLimits::load(&root);
         let database_path = root.join("transfers.db");
         let (store, loaded_jobs) = TransferStore::open(&database_path)?;
+        let replayable: std::collections::HashSet<_> = loaded_jobs
+            .iter()
+            .filter(|job| {
+                job.status != TransferStatus::Completed
+                    && !job
+                        .scheduled_post
+                        .is_some_and(|post| post.resources_finalized)
+            })
+            .filter_map(|job| {
+                Some(format!(
+                    "{}:{}",
+                    job.owner_id.as_deref()?,
+                    job.publication_random_id?
+                ))
+            })
+            .collect();
+        app.state::<Arc<crate::bandwidth::BandwidthManager>>()
+            .retain_upload_receipts(|publication| replayable.contains(publication));
         let startup_jobs = loaded_jobs.clone();
         let mut jobs = HashMap::new();
         for job in loaded_jobs {
@@ -1232,7 +1250,13 @@ impl TransferEngine {
         }
         job.scheduled_post = Some(post);
         job.revision = job.revision.saturating_add(1);
-        commit_jobs(&self.store, &mut jobs, &[job]).await
+        commit_jobs(&self.store, &mut jobs, &[job]).await?;
+        if post.resources_finalized {
+            self.app
+                .state::<Arc<crate::bandwidth::BandwidthManager>>()
+                .finalized_upload(&account.owner.to_string(), publication_id);
+        }
+        Ok(())
     }
 
     pub(crate) async fn scheduled_destination(
@@ -1392,6 +1416,13 @@ impl TransferEngine {
         };
         self.emit_job(&updated);
         if !updated.persistence_pending && updated.status == TransferStatus::Completed {
+            if let (Some(owner), Some(id)) =
+                (updated.owner_id.as_deref(), updated.publication_random_id)
+            {
+                self.app
+                    .state::<Arc<crate::bandwidth::BandwidthManager>>()
+                    .finalized_upload(owner, id);
+            }
             self.cleanup_temporary_source(&updated).await;
         }
         self.notify.notify_one();
