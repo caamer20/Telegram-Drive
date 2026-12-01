@@ -1661,5 +1661,32 @@
     "recovery_storage": "Le stockage est plein ou indisponible. Libérez de l’espace ou choisissez un autre emplacement de téléchargement, puis réessayez.",
     "recovery_interrupted": "Telegram a peut-être accepté cet envoi avant l’enregistrement de sa confirmation. Vérifiez votre bibliothèque pour repérer un fichier correspondant avant de réessayer.",
     "recovery_verification": "Telegram confirme encore cet envoi. Attendez un état final dans Transferts avant d’ajouter à nouveau le fichier."
+  },
+  "organization": {
+    "export": "Exporter l’organisation",
+    "import": "Importer l’organisation",
+    "description": "Chiffrez collections, étiquettes, favoris et recherches avec une phrase secrète. Les fichiers restent sur Telegram. Conservez la phrase séparément.",
+    "file": "Sauvegarde d’organisation",
+    "exported": "Organisation exportée et vérifiée.",
+    "imported": "Organisation restaurée.",
+    "preview": "Collections/recherches nouvelles {{added}} · Identiques {{identical}} · Fichiers indisponibles {{unresolved}}",
+    "local": "Garder la version locale",
+    "backup": "Utiliser la sauvegarde",
+    "both": "Garder les deux",
+    "failed": "La sauvegarde n’a pas pu être traitée. Vérifiez la phrase secrète, le compte, le fichier et l’espace, puis rouvrez-la.",
+    "result": "Ajoutés {{added}} · Mis à jour {{updated}} · Conservés {{retained}} · Indisponibles {{unresolved}}",
+    "undo": "Annuler la dernière importation",
+    "undo_description": "Annuler {{changes}} modifications correspondantes. Garder {{retained}} modifications ultérieures.",
+    "undo_result": "Restaurées {{restored}} · Conservées {{retained}}",
+    "undo_until": "Disponible jusqu’au {{date}}",
+    "already_imported": "Cette sauvegarde d’organisation a déjà été traitée. Les modifications ultérieures sont conservées.",
+    "error_auth": "La sauvegarde n’a pas pu être authentifiée. Vérifiez la phrase secrète et que le fichier est complet.",
+    "error_size": "Cette sauvegarde dépasse les limites de taille ou de nombre d’enregistrements prises en charge.",
+    "error_reader": "Cette sauvegarde nécessite un lecteur compatible plus récent. Mettez l’application à jour et rouvrez le fichier original.",
+    "error_preview": "Votre compte ou votre organisation a changé. Rouvrez la sauvegarde pour examiner un nouvel aperçu.",
+    "error_destination": "Cette destination contient déjà des données. Choisissez un nouveau fichier.",
+    "error_undo_expired": "Cette importation ne peut plus être annulée.",
+    "error_account": "Cette sauvegarde appartient à un autre compte. Connectez-vous à ce compte pour l’ouvrir.",
+    "default_local": "Les conflits conservent les valeurs locales sauf choix contraire, y compris sur les autres pages."
   }
 }

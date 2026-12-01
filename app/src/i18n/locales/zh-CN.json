@@ -1654,5 +1654,32 @@
     "recovery_storage": "存储空间已满或不可用。请释放空间或选择其他下载位置，然后重试。",
     "recovery_interrupted": "Telegram 可能已在确认信息保存前接收了此上传。重试前请在资料库中检查是否已有匹配文件。",
     "recovery_verification": "Telegram 仍在确认此上传。请在“传输”中等待最终状态，再次添加文件前不要重复上传。"
+  },
+  "organization": {
+    "export": "导出整理数据",
+    "import": "导入整理数据",
+    "description": "使用口令加密收藏集、标签、收藏和保存的搜索。文件保留在 Telegram。请单独保存口令。",
+    "file": "整理数据备份",
+    "exported": "整理数据已导出并验证。",
+    "imported": "整理数据已恢复。",
+    "preview": "新增收藏集/搜索 {{added}} · 相同 {{identical}} · 不可用文件 {{unresolved}}",
+    "local": "保留本地",
+    "backup": "使用备份",
+    "both": "保留两者",
+    "failed": "无法处理备份。请检查口令、账号、文件和存储空间，然后重新打开。",
+    "result": "新增 {{added}} · 更新 {{updated}} · 保留 {{retained}} · 不可用 {{unresolved}}",
+    "undo": "撤销最近的整理数据导入",
+    "undo_description": "撤销 {{changes}} 项仍然匹配的更改。保留 {{retained}} 项后续更改。",
+    "undo_result": "已恢复 {{restored}} · 已保留 {{retained}}",
+    "undo_until": "可用至 {{date}}",
+    "already_imported": "此整理数据备份已处理。后续更改会保留。",
+    "error_auth": "无法验证备份。请检查口令和文件是否完整。",
+    "error_size": "此备份超出了支持的大小或记录数量限制。",
+    "error_reader": "此备份需要兼容的新版读取器。请更新应用，然后重新打开原始文件。",
+    "error_preview": "您的账号或整理信息已更改。请重新打开备份以查看新的预览。",
+    "error_destination": "该目标已包含数据。请选择新文件。",
+    "error_undo_expired": "此导入已无法撤销。",
+    "error_account": "此备份属于另一个账号。请登录该账号后打开。",
+    "default_local": "除非您另作选择，否则所有冲突都保留本地值，包括其他页面上的冲突。"
   }
 }

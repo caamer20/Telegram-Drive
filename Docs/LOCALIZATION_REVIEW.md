@@ -454,3 +454,7 @@ The working target has zero scanned literals in supporter, encryption and authen
 ## First-file guidance
 
 The 24 catalogs include the guided round trip, transfer recovery actions and sponsor disclosure. Structural checks cover keys and interpolation. Native-language review remains open in every catalog.
+
+## Organization backup
+
+The 24 catalogs cover authenticated previews, conflict choices, unknown files and undo. Native-language review remains open.

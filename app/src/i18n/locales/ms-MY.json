@@ -1654,5 +1654,32 @@
     "recovery_storage": "Storan penuh atau tidak tersedia. Kosongkan ruang atau pilih lokasi muat turun lain, kemudian cuba lagi.",
     "recovery_interrupted": "Telegram mungkin telah menerima muat naik ini sebelum pengesahan disimpan. Semak pustaka untuk fail yang sepadan sebelum mencuba lagi.",
     "recovery_verification": "Telegram masih mengesahkan muat naik ini. Tunggu status akhir dalam Pemindahan sebelum menambah fail sekali lagi."
+  },
+  "organization": {
+    "export": "Eksport susunan",
+    "import": "Import susunan",
+    "description": "Sulitkan koleksi, tag, kegemaran dan carian dengan frasa laluan. Fail kekal di Telegram. Simpan frasa laluan secara berasingan.",
+    "file": "Sandaran susunan",
+    "exported": "Susunan dieksport dan disahkan.",
+    "imported": "Susunan dipulihkan.",
+    "preview": "Koleksi/carian baharu {{added}} · Sama {{identical}} · Fail tidak tersedia {{unresolved}}",
+    "local": "Kekalkan setempat",
+    "backup": "Gunakan sandaran",
+    "both": "Kekalkan kedua-duanya",
+    "failed": "Sandaran tidak dapat diproses. Semak frasa laluan, akaun, fail dan ruang, kemudian buka semula.",
+    "result": "Ditambah {{added}} · Dikemas kini {{updated}} · Dikekalkan {{retained}} · Tidak tersedia {{unresolved}}",
+    "undo": "Buat asal import susunan terakhir",
+    "undo_description": "Buat asal {{changes}} perubahan sepadan. Kekalkan {{retained}} perubahan kemudian.",
+    "undo_result": "Dipulihkan {{restored}} · Dikekalkan {{retained}}",
+    "undo_until": "Tersedia hingga {{date}}",
+    "already_imported": "Sandaran susunan ini telah diproses. Perubahan kemudian dikekalkan.",
+    "error_auth": "Sandaran tidak dapat disahkan. Semak frasa laluan dan pastikan fail lengkap.",
+    "error_size": "Sandaran ini melebihi had saiz atau bilangan rekod yang disokong.",
+    "error_reader": "Sandaran ini memerlukan pembaca serasi yang lebih baharu. Kemas kini aplikasi dan buka semula fail asal.",
+    "error_preview": "Akaun atau pengaturan anda telah berubah. Buka semula sandaran untuk menyemak pratonton baharu.",
+    "error_destination": "Destinasi itu sudah mengandungi data. Pilih fail baharu.",
+    "error_undo_expired": "Import ini tidak lagi boleh dibuat asal.",
+    "error_account": "Sandaran ini milik akaun lain. Log masuk ke akaun itu untuk membukanya.",
+    "default_local": "Konflik mengekalkan nilai setempat melainkan anda memilih sebaliknya, termasuk pada halaman lain."
   }
 }

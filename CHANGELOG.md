@@ -1,3 +1,8 @@
+## [4.4.0] - Local candidate
+
+- Save an encrypted copy of collections, searches, tags, favorites and file references. Preview the backup and choose how to resolve conflicts before import.
+- Undo a completed import where local values still match, and retain changes made afterward. File contents stay in place.
+
 ## [4.3.0] - Local candidate
 
 - A dismissible guide walks a new account through uploading, downloading and opening its first file. It remembers progress separately for each signed-in account.

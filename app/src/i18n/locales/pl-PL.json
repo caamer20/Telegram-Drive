@@ -1668,5 +1668,32 @@
     "recovery_storage": "Pamięć jest pełna lub niedostępna. Zwolnij miejsce albo wybierz inną lokalizację pobierania i spróbuj ponownie.",
     "recovery_interrupted": "Telegram mógł przyjąć to przesyłanie, zanim zapisano potwierdzenie. Przed ponowną próbą sprawdź bibliotekę pod kątem pasującego pliku.",
     "recovery_verification": "Telegram nadal potwierdza to przesyłanie. Poczekaj na końcowy stan w Transferach, zanim dodasz plik ponownie."
+  },
+  "organization": {
+    "export": "Eksportuj organizację",
+    "import": "Importuj organizację",
+    "description": "Zaszyfruj kolekcje, tagi, ulubione i wyszukiwania hasłem. Pliki pozostają w Telegramie. Przechowuj hasło osobno.",
+    "file": "Kopia organizacji",
+    "exported": "Organizacja wyeksportowana i sprawdzona.",
+    "imported": "Organizacja przywrócona.",
+    "preview": "Nowe kolekcje/wyszukiwania {{added}} · Zgodne {{identical}} · Niedostępne pliki {{unresolved}}",
+    "local": "Zachowaj lokalne",
+    "backup": "Użyj kopii",
+    "both": "Zachowaj oba",
+    "failed": "Nie udało się przetworzyć kopii. Sprawdź hasło, konto, plik i miejsce, a następnie otwórz ponownie.",
+    "result": "Dodane {{added}} · Zaktualizowane {{updated}} · Zachowane {{retained}} · Niedostępne {{unresolved}}",
+    "undo": "Cofnij ostatni import organizacji",
+    "undo_description": "Cofnij {{changes}} pasujących zmian. Zachowaj {{retained}} późniejszych zmian.",
+    "undo_result": "Przywrócone {{restored}} · Zachowane {{retained}}",
+    "undo_until": "Dostępne do {{date}}",
+    "already_imported": "Ta kopia organizacji została już przetworzona. Późniejsze zmiany są zachowane.",
+    "error_auth": "Nie udało się uwierzytelnić kopii. Sprawdź hasło i kompletność pliku.",
+    "error_size": "Ta kopia przekracza obsługiwane limity rozmiaru lub liczby rekordów.",
+    "error_reader": "Ta kopia wymaga nowszego zgodnego czytnika. Zaktualizuj aplikację i ponownie otwórz oryginalny plik.",
+    "error_preview": "Konto lub organizacja uległy zmianie. Otwórz kopię ponownie, aby sprawdzić nowy podgląd.",
+    "error_destination": "To miejsce docelowe zawiera już dane. Wybierz nowy plik.",
+    "error_undo_expired": "Tego importu nie można już cofnąć.",
+    "error_account": "Ta kopia należy do innego konta. Zaloguj się na nie, aby ją otworzyć.",
+    "default_local": "Konflikty zachowują lokalne wartości, dopóki nie wybierzesz inaczej, także na innych stronach."
   }
 }

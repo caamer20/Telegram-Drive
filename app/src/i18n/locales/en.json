@@ -1654,5 +1654,32 @@
     "recovery_storage": "Storage is unavailable or full. Free space or choose another download location, then retry.",
     "recovery_interrupted": "Telegram may have accepted this upload before confirmation was saved. Check your library for a matching file before retrying.",
     "recovery_verification": "Telegram is still confirming this upload. Wait in Transfers for a final status before adding it again."
+  },
+  "organization": {
+    "export": "Export organization",
+    "import": "Import organization",
+    "description": "Encrypt collections, tags, favorites and saved searches with a passphrase. Files stay in Telegram. Keep the passphrase separately.",
+    "file": "Organization backup",
+    "exported": "Organization exported and verified.",
+    "imported": "Organization restored.",
+    "preview": "New collections/searches {{added}} · Matching {{identical}} · Unavailable files {{unresolved}}",
+    "local": "Keep local",
+    "backup": "Use backup",
+    "both": "Keep both",
+    "failed": "The backup could not be processed. Check the passphrase, account, file and storage, then open it again.",
+    "result": "Added {{added}} · Updated {{updated}} · Retained {{retained}} · Unavailable {{unresolved}}",
+    "undo": "Undo latest organization import",
+    "undo_description": "Undo matching changes ({{changes}}). Keep later changes ({{retained}}).",
+    "undo_result": "Restored {{restored}} · Kept {{retained}}",
+    "undo_until": "Available until {{date}}",
+    "already_imported": "This organization backup was already processed. Later changes are kept.",
+    "error_auth": "The backup could not be authenticated. Check its passphrase and that the file is complete.",
+    "error_size": "This backup exceeds the supported size or record limits.",
+    "error_reader": "This backup needs a compatible newer reader. Update the app and open the original file again.",
+    "error_preview": "Your account or organization changed. Open the backup again to review a fresh preview.",
+    "error_destination": "That destination already contains data. Choose a new file.",
+    "error_undo_expired": "Undo is no longer available for this import.",
+    "error_account": "This backup belongs to another account. Sign in to that account to open it.",
+    "default_local": "Conflicts keep local values unless you choose otherwise, including on other pages."
   }
 }

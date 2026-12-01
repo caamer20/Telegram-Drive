@@ -1654,5 +1654,32 @@
     "recovery_storage": "Penyimpanan penuh atau tidak tersedia. Kosongkan ruang atau pilih lokasi unduhan lain, lalu coba lagi.",
     "recovery_interrupted": "Telegram mungkin telah menerima unggahan ini sebelum konfirmasi tersimpan. Periksa pustaka Anda untuk file yang cocok sebelum mencoba lagi.",
     "recovery_verification": "Telegram masih mengonfirmasi unggahan ini. Tunggu status akhir di Transfer sebelum menambahkan file lagi."
+  },
+  "organization": {
+    "export": "Ekspor pengaturan koleksi",
+    "import": "Impor pengaturan koleksi",
+    "description": "Enkripsi koleksi, tag, favorit dan pencarian dengan frasa sandi. File tetap di Telegram. Simpan frasa sandi terpisah.",
+    "file": "Cadangan pengaturan koleksi",
+    "exported": "Pengaturan koleksi diekspor dan diverifikasi.",
+    "imported": "Pengaturan koleksi dipulihkan.",
+    "preview": "Koleksi/pencarian baru {{added}} · Sama {{identical}} · File tidak tersedia {{unresolved}}",
+    "local": "Simpan lokal",
+    "backup": "Gunakan cadangan",
+    "both": "Simpan keduanya",
+    "failed": "Cadangan gagal diproses. Periksa frasa sandi, akun, file dan ruang, lalu buka kembali.",
+    "result": "Ditambahkan {{added}} · Diperbarui {{updated}} · Dipertahankan {{retained}} · Tidak tersedia {{unresolved}}",
+    "undo": "Urungkan impor pengaturan terakhir",
+    "undo_description": "Urungkan {{changes}} perubahan yang cocok. Pertahankan {{retained}} perubahan berikutnya.",
+    "undo_result": "Dipulihkan {{restored}} · Dipertahankan {{retained}}",
+    "undo_until": "Tersedia hingga {{date}}",
+    "already_imported": "Cadangan pengaturan ini sudah diproses. Perubahan berikutnya dipertahankan.",
+    "error_auth": "Cadangan tidak dapat diautentikasi. Periksa frasa sandi dan pastikan berkas lengkap.",
+    "error_size": "Cadangan ini melebihi batas ukuran atau jumlah catatan yang didukung.",
+    "error_reader": "Cadangan ini memerlukan pembaca kompatibel yang lebih baru. Perbarui aplikasi dan buka lagi berkas aslinya.",
+    "error_preview": "Akun atau pengorganisasian Anda berubah. Buka lagi cadangan untuk meninjau pratinjau baru.",
+    "error_destination": "Tujuan itu sudah berisi data. Pilih berkas baru.",
+    "error_undo_expired": "Impor ini tidak dapat diurungkan lagi.",
+    "error_account": "Cadangan ini milik akun lain. Masuk ke akun tersebut untuk membukanya.",
+    "default_local": "Konflik mempertahankan nilai lokal kecuali Anda memilih yang lain, termasuk di halaman lain."
   }
 }

@@ -1661,5 +1661,32 @@
     "recovery_storage": "O armazenamento está cheio ou indisponível. Libere espaço ou escolha outro local de download e tente novamente.",
     "recovery_interrupted": "O Telegram pode ter aceitado este envio antes que a confirmação fosse salva. Verifique se há um arquivo correspondente na biblioteca antes de tentar novamente.",
     "recovery_verification": "O Telegram ainda está confirmando este envio. Aguarde um status final em Transferências antes de adicionar o arquivo novamente."
+  },
+  "organization": {
+    "export": "Exportar organização",
+    "import": "Importar organização",
+    "description": "Criptografe coleções, etiquetas, favoritos e buscas com uma senha. Os arquivos ficam no Telegram. Guarde a senha separadamente.",
+    "file": "Backup de organização",
+    "exported": "Organização exportada e verificada.",
+    "imported": "Organização restaurada.",
+    "preview": "Novas coleções/buscas {{added}} · Iguais {{identical}} · Arquivos indisponíveis {{unresolved}}",
+    "local": "Manter local",
+    "backup": "Usar backup",
+    "both": "Manter ambos",
+    "failed": "Não foi possível processar o backup. Confira senha, conta, arquivo e espaço e abra-o novamente.",
+    "result": "Adicionados {{added}} · Atualizados {{updated}} · Mantidos {{retained}} · Indisponíveis {{unresolved}}",
+    "undo": "Desfazer a última importação",
+    "undo_description": "Desfazer {{changes}} alterações correspondentes. Manter {{retained}} alterações posteriores.",
+    "undo_result": "Restauradas {{restored}} · Mantidas {{retained}}",
+    "undo_until": "Disponível até {{date}}",
+    "already_imported": "Este backup de organização já foi processado. As alterações posteriores são mantidas.",
+    "error_auth": "Não foi possível autenticar o backup. Confira a frase-senha e se o arquivo está completo.",
+    "error_size": "Este backup excede os limites de tamanho ou quantidade de registros suportados.",
+    "error_reader": "Este backup precisa de um leitor compatível mais recente. Atualize o aplicativo e abra o arquivo original novamente.",
+    "error_preview": "Sua conta ou organização mudou. Abra o backup novamente para revisar uma nova prévia.",
+    "error_destination": "Esse destino já contém dados. Escolha um novo arquivo.",
+    "error_undo_expired": "Não é mais possível desfazer esta importação.",
+    "error_account": "Este backup pertence a outra conta. Entre nessa conta para abri-lo.",
+    "default_local": "Os conflitos mantêm os valores locais, a menos que você escolha outra opção, inclusive em outras páginas."
   }
 }

@@ -1661,5 +1661,32 @@
     "recovery_storage": "El almacenamiento está lleno o no disponible. Libera espacio o elige otra ubicación de descarga y vuelve a intentarlo.",
     "recovery_interrupted": "Es posible que Telegram haya aceptado esta carga antes de confirmar que terminó. Busca un archivo coincidente en tu biblioteca antes de reintentar.",
     "recovery_verification": "Telegram aún está confirmando esta carga. Espera un estado final en Transferencias antes de añadir el archivo otra vez."
+  },
+  "organization": {
+    "export": "Exportar organización",
+    "import": "Importar organización",
+    "description": "Cifra colecciones, etiquetas, favoritos y búsquedas guardadas con una contraseña. Los archivos siguen en Telegram. Guarda la contraseña por separado.",
+    "file": "Copia de organización",
+    "exported": "Organización exportada y verificada.",
+    "imported": "Organización restaurada.",
+    "preview": "Colecciones/búsquedas nuevas {{added}} · Coincidentes {{identical}} · Archivos no disponibles {{unresolved}}",
+    "local": "Conservar local",
+    "backup": "Usar copia",
+    "both": "Conservar ambos",
+    "failed": "No se pudo procesar la copia. Revisa la contraseña, la cuenta, el archivo y el espacio, y ábrela de nuevo.",
+    "result": "Añadidos {{added}} · Actualizados {{updated}} · Conservados {{retained}} · No disponibles {{unresolved}}",
+    "undo": "Deshacer la última importación",
+    "undo_description": "Deshacer {{changes}} cambios coincidentes. Conservar {{retained}} cambios posteriores.",
+    "undo_result": "Restaurados {{restored}} · Conservados {{retained}}",
+    "undo_until": "Disponible hasta {{date}}",
+    "already_imported": "Esta copia de organización ya se procesó. Se conservan los cambios posteriores.",
+    "error_auth": "No se pudo autenticar la copia. Comprueba la frase de contraseña y que el archivo esté completo.",
+    "error_size": "Esta copia supera los límites de tamaño o registros admitidos.",
+    "error_reader": "Esta copia necesita un lector compatible más reciente. Actualiza la aplicación y abre de nuevo el archivo original.",
+    "error_preview": "Tu cuenta u organización ha cambiado. Abre de nuevo la copia para revisar una vista previa actualizada.",
+    "error_destination": "El destino ya contiene datos. Elige un archivo nuevo.",
+    "error_undo_expired": "Ya no se puede deshacer esta importación.",
+    "error_account": "Esta copia pertenece a otra cuenta. Inicia sesión en esa cuenta para abrirla.",
+    "default_local": "Los conflictos conservan los valores locales salvo que elijas otra opción, también en otras páginas."
   }
 }

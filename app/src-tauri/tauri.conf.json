@@ -13,7 +13,7 @@
     }
   },
   "productName": "Telegram Drive",
-  "version": "4.3.0",
+  "version": "4.4.0",
   "identifier": "com.cameronamer.telegramdrive",
   "build": {
     "beforeDevCommand": "npm run dev",

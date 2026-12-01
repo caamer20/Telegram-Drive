@@ -48,3 +48,21 @@ Supply independently retained, synthetic golden encrypted files and their logica
 | Active, grace and non-supporter installations | Each can export and restore. Entitlement, checkout and sponsor visibility follow the existing supporter state throughout. |
 
 Start with private disposable fixtures and a small opt-in pilot. Measure successful first restores, exact graph matches, unresolved counts and interruption recovery using aggregate test counts. Any optional product telemetry requires separate privacy review. Defer cloud delivery and cross-device live merging until local restores are reliable and users need them.
+
+## Local candidate behavior
+
+The local desktop candidate exposes Export organization and Import organization beside collections and saved searches. Export asks for a new passphrase twice, writes a new `.tdorg` file, reopens it through the authenticated reader, then publishes it without replacing an existing file. Keep the passphrase separately. File contents remain in Telegram.
+
+Import authenticates the complete file before showing its graph summary and conflict choices. Keep local is the default. Keep both assigns a stable import mapping and rewires the imported memberships and saved-search reference. Repeated processing of the same logical graph preserves later local edits, including removed tags, even when the source wrote another export ID. The preview identifies an already processed graph. Undoing the original import permits another deliberate import.
+
+Undo latest organization import remains available after reopening the app for seven days after that import. The confirmation gives the number of matching changes and later changes to retain. The native commit rechecks the preview revision. Undo restores a row only while it still matches the import's recorded result. It keeps later edits, additional collection memberships and searches, and exposes retained conflicts. A repeated undo recovers its stored result. Expired undo data is pruned on a subsequent import. Exported backup files retain their own lifetime under the user's control.
+
+Reader v1 accepts schema major 1, minor 0 and minimum reader up to 1, with no unknown required capability. It bounds plaintext to 64 MiB, records and edges to 100,000, each record to 64 KiB and nesting to 16 levels. Authenticated unsupported versions and size limits have distinct error classes from failed authentication. Known v1 records are canonicalized before logical replay identity is calculated. The retained synthetic format file, graph and public passphrase live under `app/src-tauri/test-support/organization-v1/`.
+
+Native E2E exercises real encrypted files, account lifecycle fencing, SQLite transactions, process exits before and after commit, storage exhaustion through SQLite's page limit, conflict remapping, replay and conditional undo. Telegram identity comes from synthetic sessions. Installed cross-platform exchange, Android document-provider behavior, language review and independent cryptographic review remain separate release acceptance.
+
+### Preview review and lifecycle fences
+
+The native preview exposes authenticated labels, full file reference keys, tags, collection associations, covers and saved-search filters. It returns at most 50 graph records and 50 conflict controls per request, and caps each serialized response at 8 MiB by reducing the record page when reference labels expand. Record and conflict totals remain global. Every page reauthenticates the original backup; the UI preserves choices across pages only while manifest digest, owner and local revision match. Unreviewed conflicts keep local values. Confirmation is disabled during page requests, and stale page responses are ignored.
+
+The import revision includes explicit scalar presence/value for referenced files, so an absent-to-false local edit also requires a fresh preview. Undo approval includes the current account generation. An explicit incoming false can replace an explicit conflicting local boolean only when the user chooses Use backup; absent local scalars remain absent and default behavior preserves local values. Conditional undo restores that previous boolean only while it still matches the imported value. Authentication, reader compatibility, supported limits, destination collision, account mismatch and stale previews have separate translated guidance.

@@ -1654,5 +1654,32 @@
     "recovery_storage": "Depolama alanı dolu veya kullanılamıyor. Yer açın ya da başka bir indirme konumu seçip yeniden deneyin.",
     "recovery_interrupted": "Telegram, onay kaydedilmeden önce bu yüklemeyi kabul etmiş olabilir. Yeniden denemeden önce kitaplığınızda eşleşen dosya olup olmadığını kontrol edin.",
     "recovery_verification": "Telegram bu yüklemeyi hâlâ onaylıyor. Dosyayı yeniden eklemeden önce Transferler bölümünde son durumun görünmesini bekleyin."
+  },
+  "organization": {
+    "export": "Düzeni dışa aktar",
+    "import": "Düzeni içe aktar",
+    "description": "Koleksiyonları, etiketleri, favorileri ve aramaları parolayla şifreleyin. Dosyalar Telegram’da kalır. Parolayı ayrı saklayın.",
+    "file": "Düzen yedeği",
+    "exported": "Düzen dışa aktarıldı ve doğrulandı.",
+    "imported": "Düzen geri yüklendi.",
+    "preview": "Yeni koleksiyon/arama {{added}} · Aynı {{identical}} · Kullanılamayan dosya {{unresolved}}",
+    "local": "Yereli koru",
+    "backup": "Yedeği kullan",
+    "both": "İkisini de koru",
+    "failed": "Yedek işlenemedi. Parolayı, hesabı, dosyayı ve alanı kontrol edip tekrar açın.",
+    "result": "Eklendi {{added}} · Güncellendi {{updated}} · Korundu {{retained}} · Kullanılamıyor {{unresolved}}",
+    "undo": "Son düzen içe aktarımını geri al",
+    "undo_description": "Eşleşen {{changes}} değişikliği geri alın. Sonraki {{retained}} değişikliği koruyun.",
+    "undo_result": "Geri yüklendi {{restored}} · Korundu {{retained}}",
+    "undo_until": "{{date}} tarihine kadar kullanılabilir",
+    "already_imported": "Bu düzen yedeği zaten işlendi. Sonraki değişiklikler korunur.",
+    "error_auth": "Yedek doğrulanamadı. Parolayı ve dosyanın eksiksiz olduğunu kontrol edin.",
+    "error_size": "Bu yedek, desteklenen boyut veya kayıt sınırlarını aşıyor.",
+    "error_reader": "Bu yedek daha yeni ve uyumlu bir okuyucu gerektiriyor. Uygulamayı güncelleyip özgün dosyayı yeniden açın.",
+    "error_preview": "Hesabınız veya düzenlemeniz değişti. Yeni bir önizlemeyi incelemek için yedeği yeniden açın.",
+    "error_destination": "Bu hedefte zaten veri var. Yeni bir dosya seçin.",
+    "error_undo_expired": "Bu içe aktarma artık geri alınamaz.",
+    "error_account": "Bu yedek başka bir hesaba ait. Açmak için o hesapta oturum açın.",
+    "default_local": "Diğer sayfalardakiler dâhil tüm çakışmalarda, başka bir seçim yapmadığınız sürece yerel değerler korunur."
   }
 }

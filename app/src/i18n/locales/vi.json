@@ -1654,5 +1654,32 @@
     "recovery_storage": "Bộ nhớ đầy hoặc không khả dụng. Hãy giải phóng dung lượng hoặc chọn vị trí tải xuống khác rồi thử lại.",
     "recovery_interrupted": "Telegram có thể đã nhận tệp tải lên trước khi lưu xác nhận. Hãy kiểm tra thư viện xem có tệp trùng khớp trước khi thử lại.",
     "recovery_verification": "Telegram vẫn đang xác nhận tệp tải lên này. Hãy đợi trạng thái cuối trong mục Chuyển trước khi thêm lại tệp."
+  },
+  "organization": {
+    "export": "Xuất cách sắp xếp",
+    "import": "Nhập cách sắp xếp",
+    "description": "Mã hóa bộ sưu tập, thẻ, mục yêu thích và tìm kiếm bằng mật khẩu. Tệp vẫn ở Telegram. Cất mật khẩu riêng.",
+    "file": "Bản sao cách sắp xếp",
+    "exported": "Đã xuất và xác minh cách sắp xếp.",
+    "imported": "Đã khôi phục cách sắp xếp.",
+    "preview": "Bộ sưu tập/tìm kiếm mới {{added}} · Trùng khớp {{identical}} · Tệp không có sẵn {{unresolved}}",
+    "local": "Giữ bản cục bộ",
+    "backup": "Dùng bản sao",
+    "both": "Giữ cả hai",
+    "failed": "Không xử lý được bản sao. Kiểm tra mật khẩu, tài khoản, tệp và dung lượng rồi mở lại.",
+    "result": "Đã thêm {{added}} · Đã cập nhật {{updated}} · Đã giữ {{retained}} · Không có sẵn {{unresolved}}",
+    "undo": "Hoàn tác lần nhập cách sắp xếp gần nhất",
+    "undo_description": "Hoàn tác {{changes}} thay đổi còn khớp. Giữ {{retained}} thay đổi về sau.",
+    "undo_result": "Đã khôi phục {{restored}} · Đã giữ {{retained}}",
+    "undo_until": "Có thể dùng đến {{date}}",
+    "already_imported": "Bản sao cách sắp xếp này đã được xử lý. Những thay đổi về sau được giữ lại.",
+    "error_auth": "Không thể xác thực bản sao lưu. Kiểm tra cụm mật khẩu và tệp có đầy đủ hay không.",
+    "error_size": "Bản sao lưu này vượt giới hạn kích thước hoặc số bản ghi được hỗ trợ.",
+    "error_reader": "Bản sao lưu này cần trình đọc tương thích mới hơn. Hãy cập nhật ứng dụng rồi mở lại tệp gốc.",
+    "error_preview": "Tài khoản hoặc dữ liệu tổ chức đã thay đổi. Mở lại bản sao lưu để xem bản xem trước mới.",
+    "error_destination": "Đích đó đã có dữ liệu. Hãy chọn tệp mới.",
+    "error_undo_expired": "Không còn có thể hoàn tác lần nhập này.",
+    "error_account": "Bản sao lưu này thuộc tài khoản khác. Đăng nhập tài khoản đó để mở.",
+    "default_local": "Các xung đột giữ giá trị cục bộ trừ khi bạn chọn khác, kể cả trên các trang khác."
   }
 }

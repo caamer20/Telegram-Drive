@@ -1654,5 +1654,32 @@
     "recovery_storage": "Puno o hindi available ang storage. Magbakante ng espasyo o pumili ng ibang lokasyon ng download, saka subukan muli.",
     "recovery_interrupted": "Maaaring tinanggap ng Telegram ang upload bago na-save ang kumpirmasyon. Tingnan muna ang library kung may kaparehong file bago mag-retry.",
     "recovery_verification": "Kino-confirm pa ng Telegram ang upload na ito. Hintayin ang pinal na status sa Transfers bago idagdag muli."
+  },
+  "organization": {
+    "export": "I-export ang pagkakaayos",
+    "import": "I-import ang pagkakaayos",
+    "description": "I-encrypt ang mga koleksiyon, tag, paborito at paghahanap gamit ang passphrase. Nananatili ang mga file sa Telegram. Itago ang passphrase nang hiwalay.",
+    "file": "Backup ng pagkakaayos",
+    "exported": "Na-export at nasuri ang pagkakaayos.",
+    "imported": "Naibalik ang pagkakaayos.",
+    "preview": "Bagong koleksiyon/paghahanap {{added}} · Pareho {{identical}} · Hindi makuhang file {{unresolved}}",
+    "local": "Panatilihin ang lokal",
+    "backup": "Gamitin ang backup",
+    "both": "Panatilihin pareho",
+    "failed": "Hindi naproseso ang backup. Suriin ang passphrase, account, file at espasyo at buksan muli.",
+    "result": "Naidagdag {{added}} · Na-update {{updated}} · Napanatili {{retained}} · Hindi makuha {{unresolved}}",
+    "undo": "I-undo ang huling import ng pagkakaayos",
+    "undo_description": "I-undo ang {{changes}} tumutugmang pagbabago. Panatilihin ang {{retained}} pagbabago pagkatapos nito.",
+    "undo_result": "Naibalik {{restored}} · Napanatili {{retained}}",
+    "undo_until": "Magagamit hanggang {{date}}",
+    "already_imported": "Naproseso na ang backup ng pagkakaayos na ito. Pinapanatili ang mga pagbabago pagkatapos nito.",
+    "error_auth": "Hindi mapatunayan ang backup. Suriin ang passphrase at kung kumpleto ang file.",
+    "error_size": "Lampas ang backup na ito sa suportadong laki o bilang ng mga tala.",
+    "error_reader": "Kailangan ng backup na ito ng mas bagong tugmang reader. I-update ang app at buksan muli ang orihinal na file.",
+    "error_preview": "Nagbago ang iyong account o organisasyon. Buksan muli ang backup para suriin ang bagong preview.",
+    "error_destination": "May data na sa destinasyong iyon. Pumili ng bagong file.",
+    "error_undo_expired": "Hindi na maaaring i-undo ang import na ito.",
+    "error_account": "Sa ibang account ang backup na ito. Mag-sign in sa account na iyon upang buksan ito.",
+    "default_local": "Pananatilihin ang lokal na halaga sa mga salungatan maliban kung pumili ka ng iba, pati sa ibang pahina."
   }
 }

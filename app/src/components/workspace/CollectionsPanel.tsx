@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Folder, Heart, Plane, Briefcase, Film, BookOpen, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { Collection, SavedSearch, WorkspaceFile, WorkspaceMutation } from '../../services/workspace';
 import { WorkspaceThumbnail } from './MediaTimeline';
+
+const OrganizationPortability = lazy(() => import('./OrganizationPortability'));
 
 export const collectionIcons = { folder: Folder, heart: Heart, plane: Plane, briefcase: Briefcase, film: Film, book: BookOpen };
 export const collectionColors = { blue: '#60a5fa', green: '#4ade80', amber: '#fbbf24', rose: '#fb7185', violet: '#a78bfa', slate: '#94a3b8' };
@@ -37,5 +39,6 @@ export function CollectionsPanel({ ownerId, files, collections, searches, active
             <p className="text-xs leading-relaxed text-telegram-subtext">{t('workspace.collection_local')}</p>
         </form>}
         <div><h2 className="mb-2 text-sm font-semibold">{t('workspace.saved_searches')}</h2><ul className="space-y-1">{searches.map(search => <li key={search.id} className="flex min-w-0 items-center gap-1"><button type="button" onClick={() => onSearch(search)} className="min-h-11 min-w-0 flex-1 truncate rounded-xl px-3 text-start text-sm hover:bg-telegram-hover">{search.name}</button><button type="button" onClick={() => onEditSearch(search)} aria-label={t('workspace.edit_search', { name: search.name })} className="min-h-11 min-w-11 rounded-xl text-telegram-subtext hover:bg-telegram-hover"><Pencil className="mx-auto h-3.5 w-3.5" /></button><button type="button" disabled={busy} onClick={() => void perform(() => mutate({ type: 'remove_search', id: search.id }))} aria-label={t('workspace.remove_search', { name: search.name })} className="min-h-11 min-w-11 rounded-xl text-telegram-subtext hover:bg-telegram-hover"><Trash2 className="mx-auto h-3.5 w-3.5" /></button></li>)}</ul></div>
+        <Suspense fallback={null}><OrganizationPortability ownerId={ownerId} /></Suspense>
     </aside>;
 }

@@ -1654,5 +1654,32 @@
     "recovery_storage": "Der Speicher ist voll oder nicht verfügbar. Geben Sie Speicherplatz frei oder wählen Sie einen anderen Downloadort und versuchen Sie es erneut.",
     "recovery_interrupted": "Telegram hat diesen Upload möglicherweise angenommen, bevor der Abschluss bestätigt wurde. Prüfen Sie Ihre Bibliothek auf eine passende Datei, bevor Sie es erneut versuchen.",
     "recovery_verification": "Telegram bestätigt diesen Upload noch. Warten Sie in Transfers auf einen endgültigen Status, bevor Sie die Datei erneut hinzufügen."
+  },
+  "organization": {
+    "export": "Organisation exportieren",
+    "import": "Organisation importieren",
+    "description": "Sammlungen, Tags, Favoriten und Suchen mit einer Passphrase verschlüsseln. Dateien bleiben in Telegram. Passphrase getrennt aufbewahren.",
+    "file": "Organisationssicherung",
+    "exported": "Organisation exportiert und geprüft.",
+    "imported": "Organisation wiederhergestellt.",
+    "preview": "Neue Sammlungen/Suchen {{added}} · Identisch {{identical}} · Fehlende Dateien {{unresolved}}",
+    "local": "Lokal behalten",
+    "backup": "Sicherung verwenden",
+    "both": "Beide behalten",
+    "failed": "Sicherung konnte nicht verarbeitet werden. Passphrase, Konto, Datei und Speicher prüfen und erneut öffnen.",
+    "result": "Hinzugefügt {{added}} · Aktualisiert {{updated}} · Beibehalten {{retained}} · Nicht verfügbar {{unresolved}}",
+    "undo": "Letzten Organisationsimport rückgängig machen",
+    "undo_description": "{{changes}} übereinstimmende Änderungen rückgängig machen. {{retained}} spätere Änderungen behalten.",
+    "undo_result": "Wiederhergestellt {{restored}} · Beibehalten {{retained}}",
+    "undo_until": "Verfügbar bis {{date}}",
+    "already_imported": "Diese Organisationssicherung wurde bereits verarbeitet. Spätere Änderungen bleiben erhalten.",
+    "error_auth": "Die Sicherung konnte nicht authentifiziert werden. Prüfe die Passphrase und ob die Datei vollständig ist.",
+    "error_size": "Diese Sicherung überschreitet die unterstützte Größe oder Datensatzanzahl.",
+    "error_reader": "Diese Sicherung benötigt einen neueren kompatiblen Leser. Aktualisiere die App und öffne die Originaldatei erneut.",
+    "error_preview": "Dein Konto oder deine Organisation hat sich geändert. Öffne die Sicherung für eine neue Vorschau erneut.",
+    "error_destination": "Dieses Ziel enthält bereits Daten. Wähle eine neue Datei.",
+    "error_undo_expired": "Dieser Import kann nicht mehr rückgängig gemacht werden.",
+    "error_account": "Diese Sicherung gehört zu einem anderen Konto. Melde dich bei diesem Konto an, um sie zu öffnen.",
+    "default_local": "Bei Konflikten bleiben lokale Werte erhalten, bis du etwas anderes wählst, auch auf anderen Seiten."
   }
 }

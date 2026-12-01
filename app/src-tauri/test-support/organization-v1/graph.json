@@ -1,0 +1,66 @@
+{
+  "collections": [
+    {
+      "id": "travel",
+      "name": "旅の写真",
+      "color": "blue",
+      "icon": "plane",
+      "coverKey": "7:42"
+    }
+  ],
+  "searches": [
+    {
+      "id": "saved-trip",
+      "name": "旅の検索",
+      "query": "photo",
+      "filters": {
+        "scope": "all",
+        "type": "image",
+        "size": "any",
+        "date": "any",
+        "protection": "any"
+      },
+      "tags": [
+        "旅行"
+      ],
+      "folderKey": null,
+      "collectionId": "travel",
+      "favoritesOnly": true
+    }
+  ],
+  "files": [
+    {
+      "key": "7:42",
+      "favorite": true,
+      "pinned": true,
+      "tags": [
+        "旅行"
+      ],
+      "collections": [
+        "travel"
+      ]
+    },
+    {
+      "key": "9:42",
+      "favorite": true,
+      "pinned": true,
+      "tags": [
+        "旅行"
+      ],
+      "collections": [
+        "travel"
+      ]
+    },
+    {
+      "key": "saved:99",
+      "favorite": true,
+      "pinned": true,
+      "tags": [
+        "旅行"
+      ],
+      "collections": [
+        "travel"
+      ]
+    }
+  ]
+}

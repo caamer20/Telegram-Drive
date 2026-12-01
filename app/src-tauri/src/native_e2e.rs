@@ -2,6 +2,7 @@
 //!
 //! The protocol drives production storage, crypto and loopback HTTP services.
 //! It does not simulate a Tauri window or claim authenticated Telegram coverage.
+mod organization;
 mod upload_order;
 
 use crate::commands::{download_destination, TelegramState};
@@ -1348,6 +1349,9 @@ impl Driver {
 
     async fn dispatch(&mut self, request: Value) -> Result<Value, String> {
         let command = text(&request, "command")?.to_owned();
+        if command.starts_with("organization_") {
+            return organization::dispatch(&self.root, &request).await;
+        }
         match command.as_str() {
             "fixture_settings_store" => {
                 use tauri_plugin_store::StoreExt;

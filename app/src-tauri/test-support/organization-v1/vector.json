@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "owner": "101",
+  "passphrase": "public organization-v1 fixture passphrase",
+  "ciphertextSha256": "d28cb9ec62f7698a24b41c0eb7362b0a69bff8732bd1a3475b68b5398d1bbb23",
+  "manifestSha256": "44d4770fe35448f75e097e722883783193091e7739ab2c8c36d11bd50d6f921e",
+  "writer": "local 4.4.0 candidate based on desktop v4.2.1",
+  "expectedPreview": {
+    "added": 2,
+    "identical": 0,
+    "unresolved": 3
+  }
+}

@@ -1654,5 +1654,32 @@
     "recovery_storage": "儲存空間已滿或無法使用。請釋出空間或選擇其他下載位置，再重試。",
     "recovery_interrupted": "Telegram 可能已在確認資訊儲存前收到此上傳。重試前請在資料庫中檢查是否已有相符檔案。",
     "recovery_verification": "Telegram 仍在確認此上傳。請在「傳輸」中等候最終狀態，再次加入檔案前不要重複上傳。"
+  },
+  "organization": {
+    "export": "匯出整理資料",
+    "import": "匯入整理資料",
+    "description": "使用通行片語加密收藏集、標籤、最愛和儲存的搜尋。檔案保留在 Telegram。請另外保存通行片語。",
+    "file": "整理資料備份",
+    "exported": "整理資料已匯出並驗證。",
+    "imported": "整理資料已還原。",
+    "preview": "新增收藏集/搜尋 {{added}} · 相同 {{identical}} · 無法使用的檔案 {{unresolved}}",
+    "local": "保留本機",
+    "backup": "使用備份",
+    "both": "保留兩者",
+    "failed": "無法處理備份。請檢查通行片語、帳號、檔案和儲存空間，然後重新開啟。",
+    "result": "新增 {{added}} · 更新 {{updated}} · 保留 {{retained}} · 無法使用 {{unresolved}}",
+    "undo": "復原最近的整理資料匯入",
+    "undo_description": "復原 {{changes}} 項仍然相符的變更。保留 {{retained}} 項後續變更。",
+    "undo_result": "已還原 {{restored}} · 已保留 {{retained}}",
+    "undo_until": "可用至 {{date}}",
+    "already_imported": "此整理資料備份已處理。後續變更會保留。",
+    "error_auth": "無法驗證備份。請檢查通關密語和檔案是否完整。",
+    "error_size": "此備份超出了支援的大小或記錄數量限制。",
+    "error_reader": "此備份需要相容的新版讀取器。請更新應用程式，然後重新開啟原始檔案。",
+    "error_preview": "您的帳號或整理資訊已變更。請重新開啟備份以查看新的預覽。",
+    "error_destination": "該目標已包含資料。請選擇新檔案。",
+    "error_undo_expired": "此匯入已無法復原。",
+    "error_account": "此備份屬於另一個帳號。請登入該帳號後開啟。",
+    "default_local": "除非您另做選擇，否則所有衝突都保留本機值，包括其他頁面上的衝突。"
   }
 }

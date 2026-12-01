@@ -1661,5 +1661,32 @@
     "recovery_storage": "Lo spazio di archiviazione è pieno o non disponibile. Libera spazio o scegli un’altra destinazione di download, poi riprova.",
     "recovery_interrupted": "Telegram potrebbe aver accettato questo caricamento prima che la conferma fosse salvata. Controlla la libreria per un file corrispondente prima di riprovare.",
     "recovery_verification": "Telegram sta ancora confermando questo caricamento. Attendi uno stato finale in Trasferimenti prima di aggiungere di nuovo il file."
+  },
+  "organization": {
+    "export": "Esporta organizzazione",
+    "import": "Importa organizzazione",
+    "description": "Cifra raccolte, tag, preferiti e ricerche con una passphrase. I file restano su Telegram. Conserva la passphrase separatamente.",
+    "file": "Backup organizzazione",
+    "exported": "Organizzazione esportata e verificata.",
+    "imported": "Organizzazione ripristinata.",
+    "preview": "Nuove raccolte/ricerche {{added}} · Identiche {{identical}} · File non disponibili {{unresolved}}",
+    "local": "Mantieni locale",
+    "backup": "Usa backup",
+    "both": "Mantieni entrambi",
+    "failed": "Impossibile elaborare il backup. Controlla passphrase, account, file e spazio, quindi riaprilo.",
+    "result": "Aggiunti {{added}} · Aggiornati {{updated}} · Mantenuti {{retained}} · Non disponibili {{unresolved}}",
+    "undo": "Annulla l’ultima importazione",
+    "undo_description": "Annulla {{changes}} modifiche corrispondenti. Mantieni {{retained}} modifiche successive.",
+    "undo_result": "Ripristinate {{restored}} · Mantenute {{retained}}",
+    "undo_until": "Disponibile fino al {{date}}",
+    "already_imported": "Questo backup dell’organizzazione è già stato elaborato. Le modifiche successive vengono mantenute.",
+    "error_auth": "Impossibile autenticare il backup. Controlla la passphrase e che il file sia completo.",
+    "error_size": "Questo backup supera i limiti di dimensione o numero di record supportati.",
+    "error_reader": "Questo backup richiede un lettore compatibile più recente. Aggiorna l’app e riapri il file originale.",
+    "error_preview": "Il tuo account o la tua organizzazione è cambiato. Riapri il backup per esaminare una nuova anteprima.",
+    "error_destination": "Questa destinazione contiene già dati. Scegli un nuovo file.",
+    "error_undo_expired": "Non è più possibile annullare questa importazione.",
+    "error_account": "Questo backup appartiene a un altro account. Accedi a quell’account per aprirlo.",
+    "default_local": "I conflitti mantengono i valori locali salvo una scelta diversa, anche nelle altre pagine."
   }
 }

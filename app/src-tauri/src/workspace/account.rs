@@ -13,6 +13,8 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+static COMMIT_FENCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Default)]
 struct WorkspaceLifecycle {
     signing_out: AtomicBool,
@@ -51,6 +53,9 @@ static LIVE_SESSIONS: LazyLock<Mutex<HashMap<PathBuf, RegisteredSession>>> =
     not(any(target_os = "android", target_os = "ios"))
 ))]
 pub(crate) fn with_fixture_session_file_replacement<T>(replace: impl FnOnce() -> T) -> T {
+    let _commit = COMMIT_FENCE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let _sessions = LIVE_SESSIONS
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -240,6 +245,9 @@ impl AuthenticationSession {
         peer: &PeerInfo,
         updates: Option<grammers_session::types::UpdatesState>,
     ) -> Result<(), String> {
+        let _commit = COMMIT_FENCE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let sessions = LIVE_SESSIONS
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -272,7 +280,25 @@ pub(crate) async fn with_operation_account<T>(
     result
 }
 
+#[cfg(feature = "native-e2e")]
+pub(crate) fn test_suspend_during_commit(root: &Path) -> Result<(), String> {
+    match COMMIT_FENCE.try_lock() {
+        Err(std::sync::TryLockError::WouldBlock) => {}
+        _ => return Err("Organization commit fence was not held".into()),
+    }
+    std::fs::write(
+        root.join(".organization-switch-requested"),
+        b"waiting at commit fence",
+    )
+    .map_err(|error| error.to_string())?;
+    suspend();
+    Ok(())
+}
+
 pub fn suspend() {
+    let _commit = COMMIT_FENCE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let _sessions = LIVE_SESSIONS
         .lock()
@@ -284,6 +310,9 @@ pub fn suspend() {
 }
 
 pub fn resume() {
+    let _commit = COMMIT_FENCE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let _sessions = LIVE_SESSIONS
         .lock()
@@ -451,6 +480,23 @@ impl AccountGuard {
             generation,
         })
     }
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Serialize the final synchronous transaction with account replacement.
+    /// Callers perform file IO and passphrase derivation before taking this fence.
+    pub(crate) fn commit<T>(
+        &self,
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _commit = COMMIT_FENCE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.validate()?;
+        action()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         #[cfg(feature = "native-e2e")]
         ACCOUNT_VALIDATIONS.fetch_add(1, Ordering::SeqCst);
