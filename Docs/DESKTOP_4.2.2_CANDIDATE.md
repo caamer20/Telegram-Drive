@@ -21,3 +21,9 @@ The supporter-service development emulator pinned ws 8.21.0. The December 1 regi
 | Field and installed acceptance | Windows 10 live-channel validation, signed installed updates on the supported desktop platforms and a physical Android upgrade remain open. No hosted CI or artifact attestation has been recorded for this local commit. |
 
 The account-isolation, package and hardware gates remain independent. The [release acceptance guide](RELEASE_ACCEPTANCE.md) describes the evidence required for a public release.
+
+## Field and updater preparation
+
+The field generator produced 18 inputs with identical timestamps and 33,767,069 bytes in total, including a 32 MiB interruption sample. Every source digest matched the evidence template. FFprobe identified the four-second synthetic clip as 640 × 360 VP9. Local FFmpeg decoded a frame while preserving the source digest. Windows decoding, a physical network interruption and channel post order remain unrun. [Field procedure](UPLOAD_ORDER_FIELD_TRIAL.md)
+
+The public 4.2.1 Intel updater archive matched both its release checksum and its GitHub asset digest, `758d1eda8db038794cd2d5bacf9be3378d845273901a1d3f864a49f214e6044b`. The candidate's configured Minisign public key verified the archive signature. GitHub verified a SLSA provenance statement containing the same digest. Inspection found an x86_64 executable, bundle version 4.2.1 and the stable application identifier. macOS code-signature verification reported an unsigned app in this archive. These checks establish the source artifact for an installed-upgrade trial. The trial itself requires an isolated OS user or VM, and purchaser continuity requires an already activated test installation. [Public release](https://github.com/caamer20/Telegram-Drive/releases/tag/v4.2.1)
