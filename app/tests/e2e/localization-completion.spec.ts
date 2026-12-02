@@ -41,6 +41,7 @@ test('onboarding, Help and shortcut data arrays follow the saved language throug
   await expect(tour).toContainText(es.drive_intro.protection_body);
   await tour.getByRole('button', { name: es.drive_intro.help, exact: true }).click();
   const help = page.getByRole('dialog');
+  await expect(page.getByRole('dialog', { name: es.first_file_guide.title, exact: true })).toHaveCount(0);
   await expect(help).toContainText(es.help_topics.storage_question);
   await expect(help).toContainText(es.help_topics.storage_answer);
   await help.getByText(es.help_topics.guest_question, { exact: true }).click();
