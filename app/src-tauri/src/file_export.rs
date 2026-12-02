@@ -317,6 +317,15 @@ impl ExportDirectory {
             return Err("CHOOSE_EXTERNAL_DESTINATION".into());
         }
         let journal = staging::Journal::start(root, &parent, owner)?;
+        #[cfg(feature = "native-e2e")]
+        if root.join("fail-export-space-admission").is_file() {
+            fs::write(
+                root.join("export-space-receipt-id"),
+                journal.id().to_string(),
+            )
+            .map_err(io_error)?;
+            return Err("INSUFFICIENT_SPACE".into());
+        }
         crate::workspace::device_cache::ensure_free_space(&parent, required)
             .map_err(|_| "INSUFFICIENT_SPACE")?;
         let uuid = journal.id();

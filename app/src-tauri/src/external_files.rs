@@ -203,11 +203,28 @@ pub(crate) fn opened_stable_id(file: &File) -> Result<StableId, String> {
         .ok_or_else(|| "STORAGE_UNAVAILABLE: stable file identity required".into())
 }
 
+pub(crate) fn opened_directory_id(directory: &File) -> Result<StableId, String> {
+    let metadata = directory.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_dir() {
+        return Err("STORAGE_UNAVAILABLE: expected an open directory".into());
+    }
+    identity_from_metadata(directory, metadata)?
+        .stable
+        .filter(StableId::usable)
+        .ok_or_else(|| "STORAGE_UNAVAILABLE: stable directory identity required".into())
+}
+
 fn file_identity(file: &File) -> Result<Identity, String> {
     let metadata = file.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() {
         return Err("FILE_OPEN_REFUSED: Opened file is not regular".into());
     }
+    identity_from_metadata(file, metadata)
+}
+
+fn identity_from_metadata(file: &File, metadata: std::fs::Metadata) -> Result<Identity, String> {
+    #[cfg(not(windows))]
+    let _ = file;
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let mut identity = Identity {
