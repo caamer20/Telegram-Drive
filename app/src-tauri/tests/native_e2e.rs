@@ -7808,10 +7808,15 @@ async fn webdav_inflight_folder_listing_cannot_publish_into_a_replacement_collec
     let old_url = url.clone();
     let pending = tokio::spawn(async move { dav_propfind(&old_client, &old_url).await });
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !fixture.path("webdav-publish-entered").exists() {
+    let marker = fixture.path("webdav-publish-entered");
+    loop {
+        let observed = std::fs::read_to_string(&marker);
+        if observed.as_deref().is_ok_and(|value| value == "10") {
+            break;
+        }
         assert!(
             Instant::now() < deadline,
-            "the original folder listing never reached publication"
+            "the original folder listing never reached publication (last marker {observed:?})"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
