@@ -458,3 +458,7 @@ The 24 catalogs include the guided round trip, transfer recovery actions and spo
 ## Organization backup
 
 The 24 catalogs cover authenticated previews, conflict choices, unknown files and undo. Native-language review remains open.
+
+## Verified personal exports
+
+The 24 catalogs include file selection, duplicate names, per-file results and offline recovery. Native-language review remains open.

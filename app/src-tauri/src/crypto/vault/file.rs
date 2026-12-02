@@ -389,6 +389,15 @@ impl FileVault {
         Ok(payload)
     }
 
+    /// Read isolated recovery material for a local file without replacing the installed vault.
+    pub(crate) fn offline_keys(bundle: &[u8], passphrase: &[u8]) -> CryptoResult<Vec<SecretKey>> {
+        let payload = zeroize::Zeroizing::new(import_recovery_bundle(bundle, passphrase)?);
+        let (_, master, profiles) = Self::parse_payload(&payload)?;
+        Ok(std::iter::once(master)
+            .chain(profiles.into_values())
+            .collect())
+    }
+
     fn parse_payload(payload: &[u8]) -> CryptoResult<(i64, SecretKey, HashMap<String, SecretKey>)> {
         if payload.len() < 48 || &payload[..6] != PAYLOAD_MAGIC {
             return Err(CryptoError::wrong_key_or_corrupt());

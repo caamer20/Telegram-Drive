@@ -1,5 +1,5 @@
 import { signInErrorKey } from './auth/signInError';
-import { useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "framer-motion";
 import { useMotionPolicy } from "../../context/MotionContext";
@@ -18,6 +18,8 @@ import {
 
 import { Trans, useTranslation } from "react-i18next";
 import i18n from '../../i18n';
+
+const OfflineFileRecovery = lazy(() => import('./OfflineFileRecovery'));
 
 function AuthThemeToggle() {
     useTranslation();
@@ -73,6 +75,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
     const [error, setError] = useState<string | null>(null);
     const [floodWait, setFloodWait] = useState<number | null>(null);
     const [showHelp, setShowHelp] = useState(false);
+    const [showRecovery, setShowRecovery] = useState(false);
     const [showDonate, setShowDonate] = useState(false);
     const isMobile = typeof navigator !== 'undefined' && /android|iphone|ipad|ipod/i.test(navigator.userAgent.toLowerCase());
     const [loginMethod, setLoginMethod] = useState<'phone' | 'qr'>(() => isMobile ? 'phone' : 'qr');
@@ -541,6 +544,8 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
                 )}
 
                 <div className="mt-6 border-t border-app-border-subtle pt-3 text-center">
+                    <button type="button" className="quiet-control auth-secondary-action mx-auto px-2" onClick={() => setShowRecovery(true)}>{t('common.offline_files')}</button>
+                    {showRecovery && <Suspense fallback={null}><OfflineFileRecovery onClose={() => setShowRecovery(false)} /></Suspense>}
                     <button
                         onClick={() => setShowDonate(true)}
                         className="quiet-control auth-secondary-action mx-auto px-2"

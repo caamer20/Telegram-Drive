@@ -387,3 +387,76 @@ test('vault locking clears protected names from pending pages and another accoun
     await expect(page.getByText('1 file selected',{exact:true})).toHaveCount(0);
     await expect(page.getByRole('button',{name:/Vault-only/})).toHaveCount(0);
 });
+
+test('export shows numbered selections, verifies the direct copy and cancels the chosen pack operation', async ({ page }) => {
+    await fixture(page, 'hub');
+    await page.getByRole('button', { name: 'Select Saved photo.jpg', exact: true }).click();
+    await page.evaluate(() => {
+        const host = window as any;
+        const original = host.__TAURI_INTERNALS__.invoke;
+        const state = host.__workspaceTest;
+        const source = state.snapshot.files[0];
+        const files = Array.from({ length: 52 }, (_, index) => ({
+            file: {
+                ...source, id: index + 1, key: 'saved:' + (index + 1),
+                name: index < 2 ? 'duplicate.jpg' : index === 51 ? 'private title sentinel' : 'photo ' + (index + 1),
+                encryption_state: index === 51 ? 'encrypted_unlocked' : 'plain',
+            },
+            status: index === 51 ? 'unsupported' : 'ready', downloadedBytes: index === 51 ? 0 : 1024, error: null,
+        }));
+        const pack = { id: 'review-pack', ownerId: '1', name: 'Saved travel copies', status: 'ready', files };
+        let stop: (() => void) | undefined;
+        state.exports = [];
+        host.__TAURI_INTERNALS__.invoke = async (command: string, args: any = {}) => {
+            if (command === 'cmd_offline_packs_list') return {ownerId: '1', packs: [pack], freeBytes: 1e9, reserveBytes: 0};
+            if (command === 'plugin:dialog|open') return '/chosen-directory';
+            if (command === 'cmd_export_selected_files') {
+                state.exports.push({ command, ...args });
+                return '/chosen-directory/copies/telegram-drive-export.json';
+            }
+            if (command === 'cmd_verify_file_export') return new Promise(resolve => {
+                state.finishCopyVerification = () => resolve([{ file: '00001-Saved photo.jpg', status: 'verified' }]);
+            });
+            if (command === 'cmd_export_offline_pack') {
+                state.exports.push({ command, ...args });
+                if (state.exports.filter((record: any) => record.command === command).length === 1) {
+                    return new Promise((_resolve, reject) => { stop = () => reject('CANCELLED'); });
+                }
+                throw new Error('INSUFFICIENT_SPACE');
+            }
+            if (command === 'cmd_cancel_file_export') { state.exports.push({ command, ...args }); stop?.(); return; }
+            return original(command, args);
+        };
+    });
+    await page.getByRole('button', { name: 'Prepare offline pack', exact: true }).click();
+    const panel = page.getByRole('region', { name: 'Offline trip packs' });
+    const selected = panel.getByRole('button', { name: /Export file copies/ }).first();
+    await selected.click();
+    await expect.poll(() => page.evaluate(() => typeof (window as any).__workspaceTest.finishCopyVerification)).toBe('function');
+    await expect(panel.getByRole('status')).toHaveText('Verifying file');
+    await expect(panel.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
+    await page.evaluate(() => (window as any).__workspaceTest.finishCopyVerification());
+    await expect(panel.getByRole('button', { name: 'Open 00001-Saved photo.jpg' })).toBeVisible();
+    const pack = panel.getByRole('article').filter({ hasText: 'Saved travel copies' });
+    await pack.getByText('52 files selected', { exact: true }).click();
+    const list = pack.locator('details ol');
+    await expect(list.getByRole('listitem')).toHaveCount(50);
+    await pack.getByRole('button', { name: 'Show more files' }).click();
+    await expect(list.getByRole('listitem')).toHaveCount(52);
+    await expect(list.getByRole('listitem').last()).toHaveText('Protected');
+    await expect(list).not.toContainText('private title sentinel');
+    await expect(pack.getByText('Copies with the same name will be numbered.')).toBeVisible();
+    const exportPack = pack.getByRole('button', { name: /Export file copies/ });
+    await exportPack.click();
+    await pack.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(exportPack).toBeEnabled();
+    await expect(pack.getByRole('alert')).toHaveCount(0);
+    const operations = await page.evaluate(() => (window as any).__workspaceTest.exports);
+    expect(operations).toEqual([
+        { command: 'cmd_export_selected_files', ownerId: '1', keys: ['saved:42'], id: expect.any(String), destination: '/chosen-directory' },
+        { command: 'cmd_export_offline_pack', ownerId: '1', packId: 'review-pack', id: expect.any(String), destination: '/chosen-directory' },
+        { command: 'cmd_cancel_file_export', ownerId: '1', id: operations[1].id },
+    ]);
+    await exportPack.click();
+    await expect(pack.getByRole('alert')).toBeVisible();
+});

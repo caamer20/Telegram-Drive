@@ -10,7 +10,7 @@ use std::{
 };
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-struct StableId {
+pub(crate) struct StableId {
     volume: u64,
     id: [u8; 16],
 }
@@ -196,6 +196,13 @@ fn verify_location(
     }
     Ok(())
 }
+pub(crate) fn opened_stable_id(file: &File) -> Result<StableId, String> {
+    file_identity(file)?
+        .stable
+        .filter(StableId::usable)
+        .ok_or_else(|| "STORAGE_UNAVAILABLE: stable file identity required".into())
+}
+
 fn file_identity(file: &File) -> Result<Identity, String> {
     let metadata = file.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() {
@@ -356,6 +363,50 @@ fn digest(file: &mut File) -> Result<String, String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+/// Read prior production evidence without adopting or re-registering current bytes.
+/// A legacy cache without evidence can still be copied, but gains no historical claim.
+pub(crate) fn export_digest(
+    account: &AccountGuard,
+    path: &Path,
+    file: &File,
+) -> Result<Option<String>, String> {
+    account.validate()?;
+    let store = Store::open(&account.root, account.owner)?;
+    let mut statement = store
+        .db
+        .prepare("SELECT value FROM workspace_records WHERE kind='external-produced-v1' AND id=?")
+        .map_err(|e| format!("LOCAL_IO: {e}"))?;
+    statement
+        .bind((1, key(path).as_str()))
+        .map_err(|e| format!("LOCAL_IO: {e}"))?;
+    if statement.next().map_err(|e| format!("LOCAL_IO: {e}"))? != sqlite::State::Row {
+        return Ok(None);
+    }
+    let raw = statement
+        .read::<String, _>(0)
+        .map_err(|e| format!("LOCAL_IO: {e}"))?;
+    let record: ProducedFile =
+        serde_json::from_str(&raw).map_err(|_| "EXPORT_SOURCE_UNVERIFIED")?;
+    if record.digest.len() != 64 || !record.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("EXPORT_SOURCE_UNVERIFIED".into());
+    }
+    let canonical = path.canonicalize().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            "FILE_NOT_FOUND".into()
+        } else {
+            format!("LOCAL_IO: {:?}", e.kind())
+        }
+    })?;
+    if record.canonical != canonical
+        || !record
+            .identity
+            .strict_matches(&file_identity(file).map_err(|e| format!("LOCAL_IO: {e}"))?)
+    {
+        return Err("FILE_CHANGED".into());
+    }
+    Ok(Some(record.digest))
+}
+
 /// Call only after successful production/publication and existing protection checks.
 pub(crate) fn register(account: &AccountGuard, path: &Path) -> Result<(), String> {
     register_checked(account, path, || Ok(()), false, None)

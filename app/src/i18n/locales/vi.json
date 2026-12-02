@@ -977,7 +977,7 @@
     "remaining": "Còn cần {{size}}",
     "no_packs": "Chưa có gói du lịch nào.",
     "ready_note": "Tệp sẵn sàng được mở từ thiết bị này mà không liên hệ Telegram.",
-    "resume_note": "Tệp hoàn tất được giữ khi khởi động lại ứng dụng. Tệp bị gián đoạn sẽ được thử lại từ đầu.",
+    "resume_note": "Các tệp đã tải xong vẫn dùng được sau khi khởi động lại. Những lượt tải được hỗ trợ sẽ tiếp tục từ phần đã xác minh gần nhất.",
     "low_space": "Không đủ dung lượng trống cho lựa chọn này. Bạn có thể tạo gói ngay và giải phóng dung lượng trước khi tải xuống.",
     "protected_note": "Tệp được bảo vệ vẫn hiển thị là không khả dụng; hãy xuất chúng từ kho bảo mật đã mở khóa trước khi đi.",
     "start": "Tải xuống",
@@ -1681,5 +1681,18 @@
     "error_undo_expired": "Không còn có thể hoàn tác lần nhập này.",
     "error_account": "Bản sao lưu này thuộc tài khoản khác. Đăng nhập tài khoản đó để mở.",
     "default_local": "Các xung đột giữ giá trị cục bộ trừ khi bạn chọn khác, kể cả trên các trang khác."
+  },
+  "file_export": {
+    "duplicate_names": "Các bản sao trùng tên sẽ được đánh số.",
+    "export": "Xuất bản sao tệp",
+    "verify": "Xác minh danh mục xuất",
+    "recover": "Khôi phục tệp được mã hóa",
+    "envelope": "Chọn tệp được mã hóa",
+    "bundle": "Chọn gói khôi phục (tùy chọn)",
+    "verified": "Đã xác minh",
+    "changed": "Đã thay đổi",
+    "missing": "Thiếu",
+    "unverified": "Không thể xác minh",
+    "skipped": "Đã bỏ qua"
   }
 }

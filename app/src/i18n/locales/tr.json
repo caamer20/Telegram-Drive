@@ -982,7 +982,7 @@
     "remaining": "{{size}} daha gerekli",
     "no_packs": "Henüz seyahat paketi yok.",
     "ready_note": "Hazır dosyalar Telegram'a bağlanmadan bu cihazdan açılır.",
-    "resume_note": "Tamamlanan dosyalar uygulama yeniden başlatıldığında korunur. Kesilen dosyalar baştan yeniden denenir.",
+    "resume_note": "Tamamlanan dosyalar yeniden başlatıldıktan sonra da kullanılabilir. Desteklenen indirmeler son doğrulanan bölümden devam eder.",
     "low_space": "Bu seçim için yeterli boş alan yok. Paketi şimdi oluşturup indirmeden önce alan açabilirsiniz.",
     "protected_note": "Korumalı dosyalar kullanılamaz olarak görünür; seyahatten önce kilidi açık kasanızdan dışa aktarın.",
     "cancel": "İndirmeleri iptal et",
@@ -1681,5 +1681,18 @@
     "error_undo_expired": "Bu içe aktarma artık geri alınamaz.",
     "error_account": "Bu yedek başka bir hesaba ait. Açmak için o hesapta oturum açın.",
     "default_local": "Diğer sayfalardakiler dâhil tüm çakışmalarda, başka bir seçim yapmadığınız sürece yerel değerler korunur."
+  },
+  "file_export": {
+    "duplicate_names": "Aynı adlı kopyalar numaralandırılır.",
+    "export": "Dosya kopyalarını dışa aktar",
+    "verify": "Dışa aktarma bildirimini doğrula",
+    "recover": "Şifreli dosyayı kurtar",
+    "envelope": "Şifreli dosyayı seç",
+    "bundle": "Kurtarma paketini seç (isteğe bağlı)",
+    "verified": "Doğrulandı",
+    "changed": "Değişti",
+    "missing": "Eksik",
+    "unverified": "Doğrulanamadı",
+    "skipped": "Atlandı"
   }
 }

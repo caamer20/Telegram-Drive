@@ -977,7 +977,7 @@
     "remaining": "還需要{{size}}",
     "no_packs": "尚無旅行包。",
     "ready_note": "已就緒的檔案直接從此裝置打開，無需連接 Telegram。",
-    "resume_note": "已完成的檔案在重啓應用程式後仍保留，中斷的檔案會從頭重試。",
+    "resume_note": "重新啟動後仍可使用已完成的檔案。支援的下載會從上次驗證的位置繼續。",
     "low_space": "可用空間不足。你可以現在建立離線包，並在下載前釋放空間。",
     "protected_note": "受保護的檔案仍會顯示為不可用，請在旅行前從已解鎖的保險庫導出。",
     "start": "下載",
@@ -1681,5 +1681,18 @@
     "error_undo_expired": "此匯入已無法復原。",
     "error_account": "此備份屬於另一個帳號。請登入該帳號後開啟。",
     "default_local": "除非您另做選擇，否則所有衝突都保留本機值，包括其他頁面上的衝突。"
+  },
+  "file_export": {
+    "duplicate_names": "同名副本將會加上編號。",
+    "export": "匯出檔案副本",
+    "verify": "驗證匯出清單",
+    "recover": "復原加密檔案",
+    "envelope": "選擇加密檔案",
+    "bundle": "選擇復原套件（選填）",
+    "verified": "已驗證",
+    "changed": "已變更",
+    "missing": "遺失",
+    "unverified": "無法驗證",
+    "skipped": "已略過"
   }
 }

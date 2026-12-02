@@ -991,7 +991,7 @@
     "remaining": "Nadal potrzeba {{size}}",
     "no_packs": "Nie ma jeszcze pakietów podróżnych.",
     "ready_note": "Gotowe pliki otwierają się z tego urządzenia bez kontaktowania się z Telegramem.",
-    "resume_note": "Ukończone pliki pozostają po ponownym uruchomieniu aplikacji. Przerwane pliki są pobierane od początku.",
+    "resume_note": "Ukończone pliki pozostają dostępne po ponownym uruchomieniu. Obsługiwane pobieranie zostanie wznowione od ostatniej zweryfikowanej części.",
     "low_space": "Brakuje wolnego miejsca dla tego wyboru. Możesz utworzyć pakiet teraz i zwolnić miejsce przed pobieraniem.",
     "protected_note": "Chronione pliki pozostają widoczne jako niedostępne; przed podróżą wyeksportuj je z odblokowanego sejfu.",
     "start": "Pobierz",
@@ -1695,5 +1695,18 @@
     "error_undo_expired": "Tego importu nie można już cofnąć.",
     "error_account": "Ta kopia należy do innego konta. Zaloguj się na nie, aby ją otworzyć.",
     "default_local": "Konflikty zachowują lokalne wartości, dopóki nie wybierzesz inaczej, także na innych stronach."
+  },
+  "file_export": {
+    "duplicate_names": "Kopie o tej samej nazwie zostaną ponumerowane.",
+    "export": "Eksportuj kopie plików",
+    "verify": "Sprawdź manifest eksportu",
+    "recover": "Odzyskaj zaszyfrowany plik",
+    "envelope": "Wybierz zaszyfrowany plik",
+    "bundle": "Wybierz pakiet odzyskiwania (opcjonalnie)",
+    "verified": "Zweryfikowano",
+    "changed": "Zmieniono",
+    "missing": "Brak",
+    "unverified": "Nie można zweryfikować",
+    "skipped": "Pominięto"
   }
 }

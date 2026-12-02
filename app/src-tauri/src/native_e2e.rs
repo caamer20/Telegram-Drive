@@ -2,6 +2,7 @@
 //!
 //! The protocol drives production storage, crypto and loopback HTTP services.
 //! It does not simulate a Tauri window or claim authenticated Telegram coverage.
+mod offline_resume;
 mod organization;
 mod upload_order;
 
@@ -1349,6 +1350,42 @@ impl Driver {
 
     async fn dispatch(&mut self, request: Value) -> Result<Value, String> {
         let command = text(&request, "command")?.to_owned();
+        if command == "offline_export_pack_fixture" {
+            return crate::file_export::fixture::pack(&self.root, &request);
+        }
+        if command == "offline_export_selection" {
+            return crate::file_export::fixture::run(&self.root, &request).await;
+        }
+        if command == "offline_resume_source" {
+            return offline_resume::run(&self.root, &request).await;
+        }
+        if command == "offline_open_item" {
+            return serde_json::to_value(crate::file_export::open_item(
+                &child(&self.root, text(&request, "source")?)?,
+                text(&request, "file")?,
+            )?)
+            .map_err(error);
+        }
+        if command == "offline_verify_manifest" {
+            return serde_json::to_value(crate::file_export::verify_manifest(&child(
+                &self.root,
+                text(&request, "source")?,
+            )?)?)
+            .map_err(error);
+        }
+        if command == "offline_recover_file" {
+            crate::file_export::recover_local(
+                &child(&self.root, text(&request, "source")?)?,
+                &child(&self.root, text(&request, "destination")?)?,
+                request["bundle"]
+                    .as_str()
+                    .map(|name| child(&self.root, name))
+                    .transpose()?
+                    .as_deref(),
+                text(&request, "passphrase")?.as_bytes(),
+            )?;
+            return Ok(json!(true));
+        }
         if command.starts_with("organization_") {
             return organization::dispatch(&self.root, &request).await;
         }

@@ -948,7 +948,7 @@
     "remaining": "Noch {{size}} benötigt",
     "no_packs": "Noch keine Reisepakete.",
     "ready_note": "Bereite Dateien werden von diesem Gerät ohne Verbindung zu Telegram geöffnet.",
-    "resume_note": "Fertige Dateien bleiben nach einem Neustart erhalten. Unterbrochene Dateien werden von Anfang an erneut geladen.",
+    "resume_note": "Fertige Dateien bleiben nach einem Neustart verfügbar. Unterstützte Downloads werden ab dem letzten geprüften Abschnitt fortgesetzt.",
     "low_space": "Für diese Auswahl ist nicht genug Speicher frei. Du kannst das Paket jetzt erstellen und vor dem Download Speicher freigeben.",
     "protected_note": "Geschützte Dateien bleiben als nicht verfügbar sichtbar; exportiere sie vor der Reise aus dem entsperrten Tresor.",
     "cancel": "Downloads abbrechen",
@@ -1681,5 +1681,18 @@
     "error_undo_expired": "Dieser Import kann nicht mehr rückgängig gemacht werden.",
     "error_account": "Diese Sicherung gehört zu einem anderen Konto. Melde dich bei diesem Konto an, um sie zu öffnen.",
     "default_local": "Bei Konflikten bleiben lokale Werte erhalten, bis du etwas anderes wählst, auch auf anderen Seiten."
+  },
+  "file_export": {
+    "duplicate_names": "Kopien mit demselben Namen werden nummeriert.",
+    "export": "Dateikopien exportieren",
+    "verify": "Exportverzeichnis prüfen",
+    "recover": "Verschlüsselte Datei wiederherstellen",
+    "envelope": "Verschlüsselte Datei auswählen",
+    "bundle": "Wiederherstellungspaket auswählen (optional)",
+    "verified": "Geprüft",
+    "changed": "Geändert",
+    "missing": "Fehlt",
+    "unverified": "Prüfung fehlgeschlagen",
+    "skipped": "Übersprungen"
   }
 }

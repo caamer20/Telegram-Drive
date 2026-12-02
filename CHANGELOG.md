@@ -1,3 +1,8 @@
+## [4.6.0] - Local candidate
+
+- Export selected files or a ready offline pack to a directory you own. Each copied file has a size and SHA-256 digest. Open the manifest from the sign-in screen to check and read local copies.
+- Recover a protected file from its original encrypted bytes with the appropriate passphrase or separate recovery bundle. Interrupted downloads resume from a verified prefix.
+
 ## [4.5.0] - Local candidate
 
 - Search large libraries one page at a time and review the exact files affected by a bulk action. Changing accounts or locking the vault discards pending results.

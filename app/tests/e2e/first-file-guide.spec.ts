@@ -4,6 +4,7 @@ import { desktopFixture, nativeCalls } from './desktop-fixture';
 test('first-file guide resumes after dismissal and completes only after the same upload is downloaded and opened', async ({ page }) => {
   const startedAt = Date.now() - 1000;
   await desktopFixture(page, {
+    supporterState: 'inactive',
     pickedUploadPaths: ['/synthetic/First file.jpg'],
     settings: { driveTourSeen: true, driveGuideByAccount: { '101': { startedAt, dismissed: false, downloaded: false, opened: false } } },
   });
@@ -53,6 +54,7 @@ test('first-file guide resumes after dismissal and completes only after the same
   await expect(page.getByRole('dialog', { name: 'First file.jpg', exact: true })).toBeVisible({ timeout: 30_000 });
   const calls = await page.evaluate(() => (window as any).__desktopTest.calls);
   expect(calls.some((call: any) => call.command === 'cmd_record_file_opened' && call.args.ownerId === '101' && call.args.messageId === 77)).toBe(true);
+  expect(await nativeCalls(page, 'cmd_begin_supporter_checkout')).toHaveLength(0);
 });
 
 test('first-file progress stays with its Telegram account and failed transfers get recovery guidance', async ({ page }) => {

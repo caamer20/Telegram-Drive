@@ -977,7 +977,7 @@
     "remaining": "Masih perlu {{size}}",
     "no_packs": "Belum ada paket perjalanan.",
     "ready_note": "File yang siap dibuka dari perangkat ini tanpa menghubungi Telegram.",
-    "resume_note": "File yang selesai tetap tersimpan setelah aplikasi dimulai ulang. File yang terputus diulang dari awal.",
+    "resume_note": "Berkas yang selesai tetap tersedia setelah aplikasi dimulai ulang. Unduhan yang didukung dilanjutkan dari bagian terakhir yang telah diverifikasi.",
     "low_space": "Ruang kosong tidak cukup untuk pilihan ini. Anda dapat membuat paket sekarang dan mengosongkan ruang sebelum mengunduh.",
     "protected_note": "File terlindungi tetap terlihat sebagai tidak tersedia; ekspor dari brankas yang telah dibuka kuncinya sebelum bepergian.",
     "start": "Unduh",
@@ -1681,5 +1681,18 @@
     "error_undo_expired": "Impor ini tidak dapat diurungkan lagi.",
     "error_account": "Cadangan ini milik akun lain. Masuk ke akun tersebut untuk membukanya.",
     "default_local": "Konflik mempertahankan nilai lokal kecuali Anda memilih yang lain, termasuk di halaman lain."
+  },
+  "file_export": {
+    "duplicate_names": "Salinan dengan nama yang sama akan diberi nomor.",
+    "export": "Ekspor salinan berkas",
+    "verify": "Verifikasi manifes ekspor",
+    "recover": "Pulihkan berkas terenkripsi",
+    "envelope": "Pilih berkas terenkripsi",
+    "bundle": "Pilih paket pemulihan (opsional)",
+    "verified": "Terverifikasi",
+    "changed": "Berubah",
+    "missing": "Hilang",
+    "unverified": "Gagal diverifikasi",
+    "skipped": "Dilewati"
   }
 }

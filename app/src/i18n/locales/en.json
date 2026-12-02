@@ -1013,7 +1013,7 @@
     "remaining": "{{size}} still needed",
     "no_packs": "No trip packs yet.",
     "ready_note": "Ready files open from this device without contacting Telegram.",
-    "resume_note": "Completed files survive restarting the app. Interrupted files retry from the beginning.",
+    "resume_note": "Completed files stay available after restart. Supported downloads resume from the last verified part.",
     "low_space": "There is not enough free space for this selection. You can create the pack now and free space before downloading.",
     "protected_note": "Protected files remain visible as unavailable; export them from your unlocked vault before travelling.",
     "start": "Download",
@@ -1681,5 +1681,18 @@
     "error_undo_expired": "Undo is no longer available for this import.",
     "error_account": "This backup belongs to another account. Sign in to that account to open it.",
     "default_local": "Conflicts keep local values unless you choose otherwise, including on other pages."
+  },
+  "file_export": {
+    "duplicate_names": "Copies with the same name will be numbered.",
+    "export": "Export file copies",
+    "verify": "Verify an export manifest",
+    "recover": "Recover an encrypted file",
+    "envelope": "Choose encrypted file",
+    "bundle": "Choose recovery bundle (optional)",
+    "verified": "Verified",
+    "changed": "Changed",
+    "missing": "Missing",
+    "unverified": "Could not verify",
+    "skipped": "Skipped"
   }
 }

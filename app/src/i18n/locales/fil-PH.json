@@ -977,7 +977,7 @@
     "remaining": "Kailangan pa ng {{size}}",
     "no_packs": "Wala pang mga pack para sa biyahe.",
     "ready_note": "Binubuksan ang mga handang file mula sa device na ito nang hindi kumokonekta sa Telegram.",
-    "resume_note": "Nananatili ang mga tapos nang file matapos i-restart ang app. Magsisimula muli sa umpisa ang mga naantalang file.",
+    "resume_note": "Makukuha pa rin ang mga nakumpletong file pagkatapos mag-restart. Magpapatuloy ang mga suportadong download mula sa huling bahaging nasuri.",
     "low_space": "Kulang ang bakanteng espasyo para sa napili. Maaari kang gumawa ng pack ngayon at magbakante ng espasyo bago mag-download.",
     "protected_note": "Makikita pa rin ang mga protektadong file bilang hindi available; i-export ang mga ito mula sa naka-unlock na vault bago bumiyahe.",
     "start": "I-download",
@@ -1681,5 +1681,18 @@
     "error_undo_expired": "Hindi na maaaring i-undo ang import na ito.",
     "error_account": "Sa ibang account ang backup na ito. Mag-sign in sa account na iyon upang buksan ito.",
     "default_local": "Pananatilihin ang lokal na halaga sa mga salungatan maliban kung pumili ka ng iba, pati sa ibang pahina."
+  },
+  "file_export": {
+    "duplicate_names": "Lalagyan ng numero ang mga kopyang may parehong pangalan.",
+    "export": "I-export ang mga kopya ng file",
+    "verify": "Suriin ang talaan ng export",
+    "recover": "I-recover ang naka-encrypt na file",
+    "envelope": "Pumili ng naka-encrypt na file",
+    "bundle": "Pumili ng recovery bundle (opsyonal)",
+    "verified": "Naberipika",
+    "changed": "Binago",
+    "missing": "Nawawala",
+    "unverified": "Hindi maberipika",
+    "skipped": "Nilaktawan"
   }
 }

@@ -11,3 +11,18 @@ Status: native fixture recovery journeys PASS locally; real-device drill UNRUN. 
 7. If recovery replacement was mistaken, quit the app and restore the saved original encrypted vault or the newest replacement archive in the private application-data directory. Restart and use its original passphrase. Expected: the original identity and files are recoverable. Do not delete archives until verified. Record the exact paths privately; do not publish secrets in acceptance evidence.
 
 Record OS, installed version, fixture file hashes, each result and any sanitized error in `RELEASE_ACCEPTANCE.md`. Loss of the vault keys and recovery bundle makes vault-only encrypted files unrecoverable. A separate file-passphrase slot still requires its file passphrase. Exporting a bundle is not proof until a restore and authenticated download succeed.
+
+## Independent review of local recovery
+
+Review the unchanged TDENC2 reader contract alongside the new signed-out desktop recovery entry point. Record the source revision, package hash, platform and reviewer for each result.
+
+| Review area | Evidence to collect |
+| --- | --- |
+| Recoverability | Recover the retained v3.9.8 envelope with the retained bundle on a clean profile with networking off. Match the known 1,048,593-byte plaintext and its SHA-256. Repeat using an independently prepared file with its own passphrase. |
+| Key handling | Trace both passphrase paths. Confirm recovery can read the required key material without installing a vault, replacing the current vault, or recording the passphrase in logs or preferences. |
+| Output integrity | Check authentication and output publication order. Verify wrong or unavailable recovery material leaves the original and any existing destination intact. Check that a protected export retains the original encrypted bytes and uses a neutral filename. |
+| Copies and manifests | Identify what each digest establishes for a direct copy, a previously fingerprinted offline pack and an older pack without a source digest. Verify that file results convey missing, changed and unverifiable input separately. |
+| Interrupted operations | Review owner and destination scoping, source-version and prefix validation, durable staging cleanup and preservation of foreign replacement files. Assess actual Windows, macOS and Linux filesystem behavior. |
+| Portable organization | Review the separate versioned organization format, authenticated owner and reference identities, reader bounds and transactional conflict and undo behavior. Compare the independent v1 fixture with a new writer output. |
+
+An independent reviewer should record findings, affected versions and release disposition. Local E2Es and fixture generation have their own evidence. [Frozen encrypted file format](TDENC2_FORMAT.md) · [Archive vectors](../app/src-tauri/test-support/crypto-vectors/manifest.json) · [Organization format](WORKSPACE_PORTABILITY.md) · [Independent organization fixture](../app/src-tauri/test-support/organization-v1/README.md)

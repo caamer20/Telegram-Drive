@@ -1721,17 +1721,17 @@ impl tokio::io::AsyncRead for ProgressReader {
     }
 }
 
-struct PartialFileGuard {
+pub(crate) struct PartialFileGuard {
     path: std::path::PathBuf,
     armed: bool,
 }
 
 impl PartialFileGuard {
-    fn new(path: std::path::PathBuf) -> Self {
+    pub(crate) fn new(path: std::path::PathBuf) -> Self {
         Self { path, armed: true }
     }
 
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.armed = false;
     }
 }
@@ -1744,7 +1744,7 @@ impl Drop for PartialFileGuard {
     }
 }
 
-fn create_private_partial_file(path: &std::path::Path) -> Result<std::fs::File, String> {
+pub(crate) fn create_private_partial_file(path: &std::path::Path) -> Result<std::fs::File, String> {
     let mut options = std::fs::OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -1823,7 +1823,7 @@ fn publish_verified_android_download(
 }
 
 /// Open one key slot with the credential of its kind, if that was supplied.
-fn unwrap_slot_dek(
+pub(crate) fn unwrap_slot_dek(
     header: &EnvelopeHeader,
     slot: &KeySlotEntry,
     vault_key: Option<&SecretKey>,

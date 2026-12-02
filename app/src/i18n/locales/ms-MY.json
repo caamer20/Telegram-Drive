@@ -977,7 +977,7 @@
     "remaining": "{{size}} masih diperlukan",
     "no_packs": "Belum ada pek perjalanan.",
     "ready_note": "Fail yang sedia dibuka daripada peranti ini tanpa menghubungi Telegram.",
-    "resume_note": "Fail yang selesai kekal selepas aplikasi dimulakan semula. Fail yang terganggu dicuba semula dari awal.",
+    "resume_note": "Fail yang selesai kekal tersedia selepas dimulakan semula. Muat turun yang disokong diteruskan dari bahagian terakhir yang disahkan.",
     "low_space": "Ruang kosong tidak mencukupi untuk pilihan ini. Anda boleh mencipta pek sekarang dan mengosongkan ruang sebelum memuat turun.",
     "protected_note": "Fail terlindung kekal kelihatan sebagai tidak tersedia; eksportnya daripada peti besi yang dibuka kuncinya sebelum mengembara.",
     "start": "Muat turun",
@@ -1681,5 +1681,18 @@
     "error_undo_expired": "Import ini tidak lagi boleh dibuat asal.",
     "error_account": "Sandaran ini milik akaun lain. Log masuk ke akaun itu untuk membukanya.",
     "default_local": "Konflik mengekalkan nilai setempat melainkan anda memilih sebaliknya, termasuk pada halaman lain."
+  },
+  "file_export": {
+    "duplicate_names": "Salinan dengan nama yang sama akan dinomborkan.",
+    "export": "Eksport salinan fail",
+    "verify": "Sahkan manifes eksport",
+    "recover": "Pulihkan fail yang disulitkan",
+    "envelope": "Pilih fail yang disulitkan",
+    "bundle": "Pilih berkas pemulihan (pilihan)",
+    "verified": "Disahkan",
+    "changed": "Berubah",
+    "missing": "Tiada",
+    "unverified": "Tidak dapat disahkan",
+    "skipped": "Dilangkau"
   }
 }

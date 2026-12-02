@@ -956,7 +956,7 @@
     "remaining": "Servono ancora {{size}}",
     "no_packs": "Nessun pacchetto per viaggi.",
     "ready_note": "I file pronti si aprono dal dispositivo senza contattare Telegram.",
-    "resume_note": "I file completati restano dopo il riavvio dell’app. Quelli interrotti ripartono dall’inizio.",
+    "resume_note": "I file completati restano disponibili dopo il riavvio. I download supportati riprendono dall’ultima parte verificata.",
     "low_space": "Lo spazio libero non basta per questa selezione. Puoi creare il pacchetto ora e liberare spazio prima del download.",
     "protected_note": "I file protetti restano visibili come non disponibili; esportali dalla cassaforte sbloccata prima di partire.",
     "cancel": "Annulla scaricamenti",
@@ -1688,5 +1688,18 @@
     "error_undo_expired": "Non è più possibile annullare questa importazione.",
     "error_account": "Questo backup appartiene a un altro account. Accedi a quell’account per aprirlo.",
     "default_local": "I conflitti mantengono i valori locali salvo una scelta diversa, anche nelle altre pagine."
+  },
+  "file_export": {
+    "duplicate_names": "Le copie con lo stesso nome verranno numerate.",
+    "export": "Esporta copie dei file",
+    "verify": "Verifica un manifesto di esportazione",
+    "recover": "Recupera un file cifrato",
+    "envelope": "Scegli un file cifrato",
+    "bundle": "Scegli il pacchetto di recupero (facoltativo)",
+    "verified": "Verificato",
+    "changed": "Modificato",
+    "missing": "Mancante",
+    "unverified": "Verifica non riuscita",
+    "skipped": "Saltato"
   }
 }

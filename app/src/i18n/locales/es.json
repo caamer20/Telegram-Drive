@@ -955,7 +955,7 @@
     "remaining": "Aún se necesitan {{size}}",
     "no_packs": "Aún no hay paquetes de viaje.",
     "ready_note": "Los archivos listos se abren desde este dispositivo sin contactar con Telegram.",
-    "resume_note": "Los archivos completados se conservan al reiniciar la app. Los interrumpidos se vuelven a descargar desde el principio.",
+    "resume_note": "Los archivos completados siguen disponibles tras reiniciar. Las descargas compatibles se reanudan desde la última parte verificada.",
     "low_space": "No hay suficiente espacio libre para esta selección. Puedes crear el paquete ahora y liberar espacio antes de descargarlo.",
     "protected_note": "Los archivos protegidos se muestran como no disponibles; expórtalos desde la bóveda desbloqueada antes de viajar.",
     "cancel": "Cancelar descargas",
@@ -1688,5 +1688,18 @@
     "error_undo_expired": "Ya no se puede deshacer esta importación.",
     "error_account": "Esta copia pertenece a otra cuenta. Inicia sesión en esa cuenta para abrirla.",
     "default_local": "Los conflictos conservan los valores locales salvo que elijas otra opción, también en otras páginas."
+  },
+  "file_export": {
+    "duplicate_names": "Las copias con el mismo nombre se numerarán.",
+    "export": "Exportar copias de archivos",
+    "verify": "Verificar un manifiesto de exportación",
+    "recover": "Recuperar un archivo cifrado",
+    "envelope": "Elegir archivo cifrado",
+    "bundle": "Elegir paquete de recuperación (opcional)",
+    "verified": "Verificado",
+    "changed": "Modificado",
+    "missing": "Falta",
+    "unverified": "No se pudo verificar",
+    "skipped": "Omitido"
   }
 }

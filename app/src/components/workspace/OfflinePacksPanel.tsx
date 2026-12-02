@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { Download, FolderOpen, Pause, Play, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { actOnOfflinePack, createOfflinePack, type OfflinePackMessageKey, offlinePackPath, offlinePackTotals, readOfflinePacks, type OfflinePack, type OfflinePackAction, type OfflinePackSnapshot } from '../../services/offlinePacks';
 import type { WorkspaceFile } from '../../services/workspace';
 import { formatBytes } from '../../utils';
+
+const ExportPackButton = lazy(() => import('./ExportPackButton'));
 
 export interface OfflinePacksPanelProps {
   ownerId: string;
@@ -81,6 +83,7 @@ export function OfflinePacksPanel({ ownerId, selectedFiles, collectionName, onOp
       <p className="text-xs text-telegram-subtext">{text('expiry_note')}</p>
       <button disabled={busy !== null || !files.length || !name.trim()} className={`${control} flex items-center gap-2 text-telegram-primary`}><Download className="h-4 w-4" />{text(busy === 'create' ? 'creating' : 'download')}</button>
     </form>
+    {files.length > 0 && <Suspense fallback={null}><ExportPackButton key={ownerId} ownerId={ownerId} selection={files} disabled={busy !== null} /></Suspense>}
     {error && <p role="alert" className="rounded-xl border border-amber-400/40 p-3 text-sm">{text('error')}</p>}
     <p className="text-xs text-telegram-subtext">{text('ready_note')} {text('resume_note')}</p>
     {data?.packs.length === 0 && <p className="py-6 text-center text-sm text-telegram-subtext">{text('no_packs')}</p>}
@@ -99,6 +102,7 @@ export function OfflinePacksPanel({ ownerId, selectedFiles, collectionName, onOp
           <button type="button" onClick={() => { setExpanded(expanded === pack.id ? null : pack.id); setLimit(100); }} className={control}>{text('files')}</button>
           <button disabled={busy !== null} type="button" onClick={() => setRemove(pack.id)} className={`${control} flex items-center gap-2`}><Trash2 className="h-4 w-4" />{text('remove')}</button>
         </div>
+        <Suspense fallback={null}><ExportPackButton key={ownerId + pack.id} ownerId={ownerId} pack={pack} disabled={busy !== null} /></Suspense>
         {remove === pack.id && <div role="group" aria-label={text('remove_title')} className="space-y-2 rounded-xl border border-amber-400/40 p-3"><p className="text-sm font-semibold">{text('remove_title')}</p><p className="text-xs text-telegram-subtext">{text('remove_description')}</p><div className="flex gap-2"><button type="button" disabled={busy !== null} onClick={() => { packAction(pack, 'remove'); setRemove(null); }} className={control}>{text('remove_confirm')}</button><button type="button" onClick={() => setRemove(null)} className={control}>{text('back')}</button></div></div>}
         {expanded === pack.id && <><ul className="space-y-2">{pack.files.slice(0, limit).map(item => <li key={item.file.key} className="rounded-xl bg-telegram-bg p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0 flex-1"><p className="break-words text-sm">{item.file.name}</p><p className="mt-1 text-xs text-telegram-subtext">{status(item.status)} · {formatBytes(item.downloadedBytes)} / {formatBytes(item.file.size)}</p></div><div className="flex shrink-0 flex-wrap gap-1">
           {item.status === 'ready' && <button type="button" disabled={busy !== null} aria-label={`${text('open')} ${item.file.name}`} onClick={() => void perform(pack.id, async isCurrent => { const path = await offlinePackPath(ownerId, pack.id, item.file.key); if (isCurrent()) await onOpen(item.file, path, isCurrent); })} className={`${control} flex items-center gap-2`}><FolderOpen className="h-4 w-4" />{text('open')}</button>}

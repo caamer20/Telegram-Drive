@@ -977,7 +977,7 @@
     "remaining": "还需要{{size}}",
     "no_packs": "尚无旅行包。",
     "ready_note": "已就绪的文件直接从此设备打开，无需连接 Telegram。",
-    "resume_note": "已完成的文件在重启应用后仍保留，中断的文件会从头重试。",
+    "resume_note": "重启后已完成的文件仍可使用。受支持的下载将从上次验证的位置继续。",
     "low_space": "可用空间不足。你可以现在创建离线包，并在下载前释放空间。",
     "protected_note": "受保护的文件仍会显示为不可用，请在旅行前从已解锁的保险库导出。",
     "start": "下载",
@@ -1681,5 +1681,18 @@
     "error_undo_expired": "此导入已无法撤销。",
     "error_account": "此备份属于另一个账号。请登录该账号后打开。",
     "default_local": "除非您另作选择，否则所有冲突都保留本地值，包括其他页面上的冲突。"
+  },
+  "file_export": {
+    "duplicate_names": "同名副本将添加编号。",
+    "export": "导出文件副本",
+    "verify": "验证导出清单",
+    "recover": "恢复加密文件",
+    "envelope": "选择加密文件",
+    "bundle": "选择恢复包（可选）",
+    "verified": "已验证",
+    "changed": "已更改",
+    "missing": "缺失",
+    "unverified": "无法验证",
+    "skipped": "已跳过"
   }
 }

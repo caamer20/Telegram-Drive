@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[path = "native_e2e/offline_export.rs"]
+mod offline_export;
 #[path = "native_e2e/organization.rs"]
 mod organization;
 #[path = "native_e2e/upload_order.rs"]

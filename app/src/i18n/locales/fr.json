@@ -955,7 +955,7 @@
     "remaining": "Encore {{size}} nécessaires",
     "no_packs": "Aucun lot de voyage pour le moment.",
     "ready_note": "Les fichiers prêts s’ouvrent depuis cet appareil sans contacter Telegram.",
-    "resume_note": "Les fichiers terminés sont conservés après redémarrage. Les fichiers interrompus sont retéléchargés depuis le début.",
+    "resume_note": "Les fichiers terminés restent disponibles après un redémarrage. Les téléchargements compatibles reprennent à partir de la dernière partie vérifiée.",
     "low_space": "L’espace libre est insuffisant pour cette sélection. Vous pouvez créer le lot maintenant et libérer de l’espace avant le téléchargement.",
     "protected_note": "Les fichiers protégés restent visibles comme indisponibles ; exportez-les depuis le coffre déverrouillé avant de partir.",
     "cancel": "Annuler les téléchargements",
@@ -1688,5 +1688,18 @@
     "error_undo_expired": "Cette importation ne peut plus être annulée.",
     "error_account": "Cette sauvegarde appartient à un autre compte. Connectez-vous à ce compte pour l’ouvrir.",
     "default_local": "Les conflits conservent les valeurs locales sauf choix contraire, y compris sur les autres pages."
+  },
+  "file_export": {
+    "duplicate_names": "Les copies portant le même nom seront numérotées.",
+    "export": "Exporter des copies de fichiers",
+    "verify": "Vérifier un manifeste d’exportation",
+    "recover": "Récupérer un fichier chiffré",
+    "envelope": "Choisir un fichier chiffré",
+    "bundle": "Choisir un jeu de récupération (facultatif)",
+    "verified": "Vérifié",
+    "changed": "Modifié",
+    "missing": "Manquant",
+    "unverified": "Vérification impossible",
+    "skipped": "Ignoré"
   }
 }

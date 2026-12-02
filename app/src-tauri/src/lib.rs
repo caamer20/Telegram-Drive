@@ -100,6 +100,7 @@ pub mod api_secret;
 pub mod crypto_commands;
 pub mod db;
 mod db_migrations;
+pub mod file_export;
 pub mod file_inventory;
 pub mod fmp4_remux;
 pub mod folder_layout;
@@ -1004,6 +1005,7 @@ pub fn run() {
     let app = builder
         .setup(move |app| {
             startup_smoke::validate_profile(app.handle())?;
+            app.manage(file_export::ExportJobs::default());
             // Attach the log file first so every later setup failure is
             // recorded where the startup dialog can point to it.
             match app.path().app_log_dir() {
@@ -1418,6 +1420,12 @@ pub fn run() {
             workspace::cleanup::cmd_cleanup_schedule,
             workspace::cleanup::cmd_cleanup_restore,
             workspace::cleanup::cmd_cleanup_process,
+            file_export::cmd_verify_file_export,
+            file_export::cmd_open_export_item,
+            file_export::cmd_recover_local_file,
+            file_export::cmd_export_offline_pack,
+            file_export::cmd_export_selected_files,
+            file_export::cmd_cancel_file_export,
             workspace::packs::cmd_offline_packs_list,
             workspace::packs::cmd_offline_pack_create,
             workspace::packs::cmd_offline_pack_action,

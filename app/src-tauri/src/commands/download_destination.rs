@@ -135,7 +135,7 @@ pub fn reserve_destination(
     target_os = "linux",
     target_os = "android"
 ))]
-fn rename_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn rename_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
     let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
@@ -190,7 +190,7 @@ fn move_file(source: &Path, destination: &Path, replace: bool) -> io::Result<()>
 }
 
 #[cfg(target_os = "windows")]
-fn rename_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn rename_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
     move_file(source, destination, false)
 }
 
@@ -201,7 +201,7 @@ fn rename_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
     target_os = "android",
     target_os = "windows"
 )))]
-fn rename_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn rename_without_replace(source: &Path, destination: &Path) -> io::Result<()> {
     std::fs::hard_link(source, destination)?;
     // Publication succeeded; a source cleanup error must not re-run the download.
     let _ = std::fs::remove_file(source);
