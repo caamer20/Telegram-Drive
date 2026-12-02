@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { desktopFixture, nativeCalls } from './desktop-fixture';
+import { desktopFixture, nativeCalls, openSettings } from './desktop-fixture';
 import { SPONSOR_AD_INTERVAL_MS } from '../../src/services/supporterVisibility';
 
 // The provider creative is replaced by a static loopback page, so these
@@ -153,3 +153,12 @@ for (const [language, expected] of [['en', 'Sponsored — View offer'], ['es', '
     expect(await nativeCalls(page, 'cmd_begin_supporter_checkout')).toHaveLength(0);
   });
 }
+
+test('privacy settings explain the fallback when a sponsor request is blocked', async ({ page }) => {
+  await desktopFixture(page, { supporterState: 'active' });
+  await page.goto('/');
+  await openSettings(page);
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click();
+  await expect(page.getByText(/If your network blocks the provider, a fallback offer appears/)).toContainText('You can keep using every feature.');
+  expect(await nativeCalls(page, 'plugin:opener|open_url')).toHaveLength(0);
+});

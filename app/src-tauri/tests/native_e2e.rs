@@ -17,6 +17,9 @@ mod organization;
 #[path = "native_e2e/upload_order.rs"]
 mod upload_order;
 
+#[path = "native_e2e/transfer_activity.rs"]
+mod transfer_activity;
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {

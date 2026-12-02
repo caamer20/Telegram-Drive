@@ -10,6 +10,7 @@
 
 ## [4.3.0] - Local candidate
 
+- Preview a transfer support report with app and OS versions, the number of transfers included, and any missing history. Copy it locally or open the transfer troubleshooting guide. Privacy settings also explain the fallback when a sponsor provider is blocked.
 - A dismissible guide walks a new account through uploading, downloading and opening its first file. It remembers progress separately for each signed-in account.
 - Settings searches translated control names and takes keyboard focus to the selected control. File shortcuts respect the focused form, menu or toolbar action.
 - The privacy panel explains which requests a sponsor provider receives. A locally previewed support report omits private file names, paths and account identifiers.
