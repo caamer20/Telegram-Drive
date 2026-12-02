@@ -70,6 +70,8 @@ Telegram remains the backing store, so Telegram service limits, account permissi
 
 ## Troubleshooting
 
+- **A link copied to another device fails.** Open the link in a client on the computer running Telegram Drive. The address `127.0.0.1` refers to whichever computer opens it.
+- **A mounted drive stopped responding after the app quit or signed out.** Reopen Telegram Drive on that computer, sign back in to the intended account, and check the WebDAV status in Settings. Reconnect the client with the current private link.
 - **The client cannot connect:** confirm Telegram Drive is open, signed in, the WebDAV toggle is on, and the status says it is running.
 - **The status shows a server error:** select another unused port and press Enter or leave the port field to apply it.
 - **A saved link stopped working:** the link was regenerated. Use the newly generated URL.

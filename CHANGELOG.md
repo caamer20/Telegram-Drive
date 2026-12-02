@@ -1,3 +1,8 @@
+## [4.5.0] - Local candidate
+
+- Search large libraries one page at a time and review the exact files affected by a bulk action. Changing accounts or locking the vault discards pending results.
+- Record first-visible latency and verified result counts for local search, REST and WebDAV.
+
 ## [4.4.0] - Local candidate
 
 - Save an encrypted copy of collections, searches, tags, favorites and file references. Preview the backup and choose how to resolve conflicts before import.

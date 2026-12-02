@@ -2,16 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { TelegramFile } from '../types';
 
-export interface SearchPage<Cursor> {
-    files: TelegramFile[];
+export interface SearchPage<Cursor, File extends TelegramFile = TelegramFile> {
+    files: File[];
     next: Cursor | null;
     complete: boolean;
     offline?: boolean;
     total?: number;
 }
-type SearchView = {
+type SearchView<File extends TelegramFile = TelegramFile> = {
     key: string | null;
-    results: TelegramFile[];
+    results: File[];
     busy: boolean;
     error: boolean;
     more: boolean;
@@ -21,11 +21,11 @@ type SearchView = {
 };
 const idle: SearchView = { key: null, results: [], busy: false, error: false, more: false, complete: false };
 
-export function usePagedFileSearch<Cursor>(
+export function usePagedFileSearch<Cursor, File extends TelegramFile = TelegramFile>(
     key: string | null,
-    readPage: (cursor: Cursor | null, current: () => boolean) => Promise<SearchPage<Cursor>>,
+    readPage: (cursor: Cursor | null, current: () => boolean) => Promise<SearchPage<Cursor, File>>,
 ) {
-    const [view, setView] = useState(idle);
+    const [view, setView] = useState<SearchView<File>>({ ...idle, results: [] });
     const read = useRef(readPage);
     read.current = readPage;
     const currentKey = useRef(key);
@@ -33,11 +33,11 @@ export function usePagedFileSearch<Cursor>(
     const action = useRef<() => void>(() => {});
 
     useEffect(() => {
-        if (!key) { setView(idle); return; }
+        if (!key) { setView({ key: null, results: [], busy: false, error: false, more: false, complete: false }); return; }
         let generation = 0;
         let pending = false;
         let next: Cursor | null = null;
-        const rows = new Map<string, TelegramFile>();
+        const rows = new Map<string, File>();
         const load = async () => {
             if (pending || currentKey.current !== key) return;
             const ticket = generation;
@@ -67,7 +67,7 @@ export function usePagedFileSearch<Cursor>(
             pending = false;
             next = null;
             rows.clear();
-            setView({ ...idle, key, busy: true });
+            setView({ key, results: [], busy: true, error: false, more: false, complete: false });
         };
         reset();
         action.current = () => { void load(); };
@@ -88,6 +88,6 @@ export function usePagedFileSearch<Cursor>(
             listeners.forEach(value => void value.then(dispose => dispose()).catch(() => undefined));
         };
     }, [key]);
-    const visible = key && view.key === key ? view : { ...idle, busy: Boolean(key) };
+    const visible: SearchView<File> = key && view.key === key ? view : { ...idle, results: [] as File[], busy: Boolean(key) };
     return { ...visible, enabled: key !== null, request: () => action.current() };
 }

@@ -3,7 +3,7 @@ import type { KeyboardEvent, MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
-import { Image, Play, Star, FolderOpen, Check, MoreHorizontal } from 'lucide-react';
+import { Image, Play, Star, FolderOpen, Check, MoreHorizontal, Loader2 } from 'lucide-react';
 import { groupTimeline, type WorkspaceFile } from '../../services/workspace';
 import { formatBytes, isImageFile, isVideoFile } from '../../utils';
 import { FileTypeIcon } from '../shared/FileTypeIcon';
@@ -38,10 +38,11 @@ export function WorkspaceThumbnail({ ownerId, file }: { ownerId: string; file: W
 
 type TimelineRow = { key: string; month: string; files?: WorkspaceFile[] };
 type FileMenu = { file: WorkspaceFile; x: number; y: number; trigger: HTMLElement | null };
-export function MediaTimeline({ ownerId, files, selected, onSelect, onOpen, onFolder, onFavorite, onOrganize, gallery }: {
+export function MediaTimeline({ ownerId, files, selected, onSelect, onOpen, onFolder, onFavorite, onOrganize, gallery, onLoadMore, loadingMore }: {
     ownerId: string; files: WorkspaceFile[]; selected: Set<string>; onSelect: (key: string) => void;
     onOpen: (file: WorkspaceFile, orderedFiles?: WorkspaceFile[]) => void; onFolder: (folder: number | null) => void;
     onFavorite: (file: WorkspaceFile) => void; onOrganize: (file: WorkspaceFile) => void; gallery: boolean;
+    onLoadMore?: () => void; loadingMore?: boolean;
 }) {
     const { t, i18n } = useTranslation();
     const container = useRef<HTMLDivElement>(null);
@@ -58,10 +59,11 @@ export function MediaTimeline({ ownerId, files, selected, onSelect, onOpen, onFo
             return { key: `files:${files[0].key}`, month: group.month, files };
         }),
     ]) : files.map(file => ({ key: file.key, month: '', files: [file] })), [months, files, columns, gallery]);
+    const itemCount = rows.length + (onLoadMore ? 1 : 0);
     const virtual = useVirtualizer({
-        count: rows.length, getScrollElement: () => container.current,
-        estimateSize: index => !rows[index].files ? 48 : gallery ? 225 : 88,
-        getItemKey: index => rows[index].key, overscan: 3,
+        count: itemCount, getScrollElement: () => container.current,
+        estimateSize: index => index >= rows.length ? 64 : !rows[index].files ? 48 : gallery ? 225 : 88,
+        getItemKey: index => rows[index]?.key ?? 'workspace-search-load-more', overscan: 3,
     });
     useEffect(() => {
         if (!container.current || typeof ResizeObserver === 'undefined') return;
@@ -136,7 +138,8 @@ export function MediaTimeline({ ownerId, files, selected, onSelect, onOpen, onFo
                 {virtual.getVirtualItems().map(item => {
                     const row = rows[item.index];
                     return <div key={item.key} data-index={item.index} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${item.start}px)`, height: item.size }}>
-                        {!row.files ? <h3 className="pt-4 text-sm font-semibold">{monthLabel(row.month)}</h3> : <div className={gallery ? 'grid gap-3 pb-3' : 'pb-2'} style={gallery ? { gridTemplateColumns: `repeat(${columns},minmax(0,1fr))` } : undefined}>{row.files.map(file => <article key={file.key} data-file-key={file.key} className={`group relative min-w-0 overflow-hidden rounded-2xl border ${selected.has(file.key) ? 'border-telegram-primary bg-telegram-primary/10' : 'border-telegram-border bg-telegram-surface/50'} ${gallery ? '' : 'flex h-20 items-center gap-3 p-2'}`} onContextMenu={event => openContext(event, file)}>
+                        {item.index >= rows.length ? <div className="flex justify-center py-2"><button type="button" data-testid="workspace-search-load-more" onClick={onLoadMore} disabled={loadingMore} aria-busy={loadingMore} className="flex min-h-11 items-center gap-2 rounded-xl border border-telegram-border px-4 text-sm hover:bg-telegram-hover disabled:opacity-60">{loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}{t(loadingMore ? 'common.loading' : 'workspace.show_more')}</button></div>
+                            : !row.files ? <h3 className="pt-4 text-sm font-semibold">{monthLabel(row.month)}</h3> : <div className={gallery ? 'grid gap-3 pb-3' : 'pb-2'} style={gallery ? { gridTemplateColumns: `repeat(${columns},minmax(0,1fr))` } : undefined}>{row.files.map(file => <article key={file.key} data-file-key={file.key} className={`group relative min-w-0 overflow-hidden rounded-2xl border ${selected.has(file.key) ? 'border-telegram-primary bg-telegram-primary/10' : 'border-telegram-border bg-telegram-surface/50'} ${gallery ? '' : 'flex h-20 items-center gap-3 p-2'}`} onContextMenu={event => openContext(event, file)}>
                             <button type="button" data-workspace-open={file.key} onClick={() => onOpen(file, orderedFiles)} onKeyDown={event => moveFocus(event, file)} aria-label={t('workspace.open_file', { name: file.name })} className={gallery ? 'relative block h-32 w-full' : 'h-14 w-14 shrink-0 overflow-hidden rounded-xl'}>
                                 {(isImageFile(file.name) || isVideoFile(file.name, file.mime_type)) ? <WorkspaceThumbnail ownerId={ownerId} file={file} /> : <FileTypeIcon filename={file.name} className="mx-auto h-8 w-8" />}
                                 {gallery && isVideoFile(file.name, file.mime_type) && <Play className="absolute bottom-2 right-2 h-6 w-6 rounded-full bg-black/60 p-1 text-white" />}
