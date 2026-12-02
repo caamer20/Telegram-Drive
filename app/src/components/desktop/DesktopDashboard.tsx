@@ -1216,6 +1216,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 <LazyFeatureBoundary>
                     <LazyDriveConceptTour
                         onFinish={() => updateSetting('driveTourSeen', true)}
+                        onSkip={dismissFirstFileGuide}
                         onOpenHelp={openHelpFromGuide}
                     />
                 </LazyFeatureBoundary>
