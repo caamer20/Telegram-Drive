@@ -640,6 +640,7 @@
     "legacy_removed": "Selected old queue entries were removed",
     "diagnostics": "Preview diagnostic report",
     "diagnostics_description": "This report includes transfer states and error categories. It excludes file names, paths, URLs, account identifiers and raw error messages.",
+    "troubleshooting_guide": "Transfer troubleshooting guide",
     "copy_report": "Copy diagnostic report",
     "report_copied": "Diagnostic report copied",
     "report_label": "Diagnostic report preview",
@@ -1576,7 +1577,7 @@
     "device_body": "Settings, queue state, thumbnails, and encrypted vault material stay local.",
     "telegram_body": "Folder channels and uploaded file messages go directly to your Telegram account.",
     "sponsors_title": "Sponsors",
-    "sponsors_body": "Sponsor ads load only in clearly labeled areas. The ad provider may receive your IP address and browser request details. Telegram Drive does not include your Telegram account ID, file names, or file activity in ad requests.",
+    "sponsors_body": "Sponsor ads load only in clearly labeled areas. The ad provider may receive your IP address and browser request details. Telegram Drive does not include your Telegram account ID, file names, or file activity in ad requests. If your network blocks the provider, a fallback offer appears. You can keep using every feature.",
     "crash_title": "Crash reports",
     "crash_body": "Only after consent: app version, platform, error type, and sanitized function names."
   },

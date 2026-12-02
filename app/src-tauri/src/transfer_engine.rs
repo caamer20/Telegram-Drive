@@ -2218,6 +2218,7 @@ pub struct LegacyTransfer {
 #[serde(rename_all = "camelCase")]
 pub struct TransferActivitySnapshot {
     owner_id: String,
+    total_jobs: usize,
     jobs: Vec<TransferJob>,
     legacy: Vec<LegacyTransfer>,
 }
@@ -2252,12 +2253,21 @@ pub async fn cmd_transfer_activity(
 ) -> Result<TransferActivitySnapshot, String> {
     let account = engine.account(Some(&owner_id))?;
     let records = engine.jobs.read().await;
+    activity_for_account(&account, &records)
+}
+
+pub(crate) fn activity_for_account(
+    account: &AccountGuard,
+    records: &HashMap<String, TransferJob>,
+) -> Result<TransferActivitySnapshot, String> {
+    let owner_id = account.owner.to_string();
     let mut jobs: Vec<_> = records
         .values()
         .filter(|job| job.owner_id.as_deref() == Some(&owner_id))
         .map(activity_projection)
         .collect();
     jobs.sort_by_key(|job| std::cmp::Reverse((job.updated_at, job.queue_position)));
+    let total_jobs = jobs.len();
     jobs.truncate(500);
     let legacy = records
         .values()
@@ -2285,6 +2295,7 @@ pub async fn cmd_transfer_activity(
     account.validate()?;
     Ok(TransferActivitySnapshot {
         owner_id,
+        total_jobs,
         jobs,
         legacy,
     })

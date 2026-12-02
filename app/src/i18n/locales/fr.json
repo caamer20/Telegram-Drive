@@ -1082,6 +1082,7 @@
     "legacy_removed": "Les anciennes entrées sélectionnées ont été supprimées",
     "diagnostics": "Aperçu du rapport de diagnostic",
     "diagnostics_description": "Ce rapport comprend les états des transferts et catégories d’erreur. Il exclut les noms de fichiers, chemins, URL, identifiants de compte et messages d’erreur bruts.",
+    "troubleshooting_guide": "Guide de dépannage des transferts",
     "copy_report": "Copier le rapport de diagnostic",
     "report_copied": "Rapport de diagnostic copié",
     "report_label": "Aperçu du diagnostic",
@@ -1583,7 +1584,7 @@
     "device_body": "Les paramètres, l’état des files, les miniatures et les données chiffrées du coffre restent locaux.",
     "telegram_body": "Les canaux de dossiers et les messages contenant les fichiers envoyés vont directement sur votre compte Telegram.",
     "sponsors_title": "Partenaires publicitaires",
-    "sponsors_body": "Les annonces sponsorisées ne se chargent que dans des zones clairement signalées. Le fournisseur publicitaire peut recevoir votre adresse IP et les détails des requêtes du navigateur. Telegram Drive n’inclut pas votre identifiant de compte Telegram, vos noms de fichiers ni votre activité sur les fichiers dans les requêtes publicitaires.",
+    "sponsors_body": "Les annonces sponsorisées ne se chargent que dans des zones clairement signalées. Le fournisseur publicitaire peut recevoir votre adresse IP et les détails des requêtes du navigateur. Telegram Drive n’inclut pas votre identifiant de compte Telegram, vos noms de fichiers ni votre activité sur les fichiers dans les requêtes publicitaires. Si votre réseau bloque le fournisseur, une offre de remplacement apparaît. Vous pouvez continuer à utiliser toutes les fonctionnalités.",
     "crash_title": "Rapports de plantage",
     "crash_body": "Uniquement après consentement : version de l’application, plateforme, type d’erreur et noms de fonctions assainis."
   },

@@ -1075,6 +1075,7 @@
     "legacy_removed": "Entri antrean lama yang dipilih dihapus",
     "diagnostics": "Pratinjau laporan diagnostik",
     "diagnostics_description": "Laporan ini berisi status transfer dan kategori kesalahan. Laporan tidak menyertakan nama file, jalur, URL, pengenal akun, atau pesan kesalahan mentah.",
+    "troubleshooting_guide": "Panduan pemecahan masalah transfer",
     "copy_report": "Salin laporan diagnostik",
     "report_copied": "Laporan diagnostik disalin",
     "report_label": "Pratinjau laporan diagnostik",
@@ -1576,7 +1577,7 @@
     "device_body": "Pengaturan, status antrean, gambar mini, dan materi brankas terenkripsi tetap lokal.",
     "telegram_body": "Kanal folder dan pesan berkas yang diunggah langsung menuju akun Telegram Anda.",
     "sponsors_title": "Sponsor",
-    "sponsors_body": "Iklan sponsor hanya dimuat di area yang diberi label dengan jelas. Penyedia iklan dapat menerima alamat IP dan detail permintaan browser Anda. Telegram Drive tidak menyertakan ID akun Telegram, nama file, atau aktivitas file Anda dalam permintaan iklan.",
+    "sponsors_body": "Iklan sponsor hanya dimuat di area yang diberi label dengan jelas. Penyedia iklan dapat menerima alamat IP dan detail permintaan browser Anda. Telegram Drive tidak menyertakan ID akun Telegram, nama file, atau aktivitas file Anda dalam permintaan iklan. Jika jaringan Anda memblokir penyedia iklan, penawaran alternatif akan muncul. Anda tetap dapat menggunakan semua fitur.",
     "crash_title": "Laporan kerusakan",
     "crash_body": "Hanya setelah persetujuan: versi aplikasi, platform, jenis kesalahan, dan nama fungsi yang telah dibersihkan."
   },

@@ -1075,6 +1075,7 @@
     "legacy_removed": "Đã xóa các mục hàng đợi cũ đã chọn",
     "diagnostics": "Xem trước báo cáo chẩn đoán",
     "diagnostics_description": "Báo cáo gồm trạng thái truyền và nhóm lỗi, không bao gồm tên tệp, đường dẫn, URL, mã định danh tài khoản hay thông báo lỗi gốc.",
+    "troubleshooting_guide": "Hướng dẫn khắc phục sự cố truyền tệp",
     "copy_report": "Sao chép báo cáo chẩn đoán",
     "report_copied": "Đã sao chép báo cáo chẩn đoán",
     "report_label": "Bản xem trước báo cáo chẩn đoán",
@@ -1576,7 +1577,7 @@
     "device_body": "Cài đặt, trạng thái hàng đợi, hình thu nhỏ và dữ liệu kho mã hóa được giữ cục bộ.",
     "telegram_body": "Kênh thư mục và tin nhắn tệp đã tải lên đi thẳng tới tài khoản Telegram của bạn.",
     "sponsors_title": "Nhà tài trợ",
-    "sponsors_body": "Quảng cáo tài trợ chỉ tải trong các khu vực được gắn nhãn rõ ràng. Nhà cung cấp quảng cáo có thể nhận địa chỉ IP và chi tiết yêu cầu từ trình duyệt của bạn. Telegram Drive không đưa ID tài khoản Telegram, tên tệp hoặc hoạt động tệp vào yêu cầu quảng cáo.",
+    "sponsors_body": "Quảng cáo tài trợ chỉ tải trong các khu vực được gắn nhãn rõ ràng. Nhà cung cấp quảng cáo có thể nhận địa chỉ IP và chi tiết yêu cầu từ trình duyệt của bạn. Telegram Drive không đưa ID tài khoản Telegram, tên tệp hoặc hoạt động tệp vào yêu cầu quảng cáo. Nếu mạng của bạn chặn nhà cung cấp quảng cáo, một ưu đãi thay thế sẽ xuất hiện. Bạn vẫn có thể sử dụng mọi tính năng.",
     "crash_title": "Báo cáo sự cố",
     "crash_body": "Chỉ sau khi đồng ý: phiên bản ứng dụng, nền tảng, loại lỗi và tên hàm đã loại bỏ thông tin nhạy cảm."
   },

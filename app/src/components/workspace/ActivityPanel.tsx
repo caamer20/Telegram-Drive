@@ -24,18 +24,18 @@ export function ActivityPanel({ ownerId }: { ownerId: string }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [failed, setFailed] = useState(false);
-  const [showReport, setShowReport] = useState(false);
+  const [preview, setPreview] = useState<{ ownerId: string; text: string } | null>(null);
   const [showLegacy, setShowLegacy] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const owner = useRef(ownerId);
   owner.current = ownerId;
-  useEffect(() => { setSelected([]); setConfirmed(false); setShowLegacy(false); setShowReport(false); setMessage(''); setBusy(false); setFilter('all'); }, [ownerId]);
+  useEffect(() => { setSelected([]); setConfirmed(false); setShowLegacy(false); setPreview(null); setMessage(''); setBusy(false); setFilter('all'); }, [ownerId]);
   const accountRejected = query.isError && String(query.error).includes('ACCOUNT_');
   const data = !accountRejected && query.data?.ownerId === ownerId ? query.data : undefined;
   const jobs = (data?.jobs ?? []).filter(job => filter === 'all' || (filter === 'uploads' && job.direction === 'upload') || (filter === 'downloads' && job.direction === 'download') || (filter === 'completed' && job.status === 'completed') || (filter === 'attention' && attention(job)));
   const selectedLegacy = (data?.legacy ?? []).filter(job => selected.includes(job.id));
-  const report = redactedTransferReport(data?.jobs ?? []);
+  const report = preview?.ownerId === ownerId ? preview.text : null;
   const perform = async (operation: () => Promise<unknown>, success?: string) => {
     setBusy(true); setMessage(''); setFailed(false);
     try {
@@ -88,12 +88,16 @@ export function ActivityPanel({ ownerId }: { ownerId: string }) {
         {job.persistencePending ? <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => retry(job, 'retry'))}><RotateCcw className="h-4 w-4" />{t('activity.retry_save')}</button> : job.status === 'paused' ? <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => retry(job, 'resume'))}><Play className="h-4 w-4" />{t('activity.resume')}</button> : ['failed', 'cancelled', 'waiting_for_unlock', 'waiting_for_network', 'cooldown'].includes(job.status) ? <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => retry(job, 'retry'))}><RotateCcw className="h-4 w-4" />{t('activity.retry')}</button> : job.status !== 'completed' && <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => transferItemAction('pause', job.id, ownerId))}><Pause className="h-4 w-4" />{t('activity.pause')}</button>}
       </div></div>
     </article>)}</div>
-    {data && data.jobs.length >= 500 && <p className="text-xs text-telegram-subtext">{t('activity.recent_limit')}</p>}
+    {data && (data.totalJobs !== undefined ? data.totalJobs > data.jobs.length : data.jobs.length >= 500) && <p className="text-xs text-telegram-subtext">{t('activity.recent_limit')}</p>}
     {Boolean(data?.legacy.length) && <section className="space-y-3 rounded-2xl border border-amber-500/30 p-4"><h3 className="font-semibold">{t('activity.legacy_title')}</h3><p className="text-sm leading-relaxed text-telegram-subtext">{t('activity.legacy_description')}</p><button type="button" className={button} onClick={() => setShowLegacy(value => !value)}>{t('activity.legacy_show', { count: data?.legacy.length })}</button>{showLegacy && <>
       <p className="text-sm text-telegram-subtext">{t('activity.legacy_download')}</p>
       <div className="max-h-72 space-y-2 overflow-auto">{data?.legacy.map(job => <label key={job.id} className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" disabled={busy} aria-label={t('activity.legacy_select', { filename: job.filename || t('settings.protected') })} checked={selected.includes(job.id)} onChange={event => setSelected(current => event.target.checked ? [...current, job.id] : current.filter(id => id !== job.id))} /><span className="min-w-0 break-all">{job.filename || t('settings.protected')}<span className="ms-2 text-xs text-telegram-subtext">{t(job.direction === 'upload' ? 'activity.uploads' : 'activity.downloads')}</span></span></label>)}</div>
       <label className="flex items-start gap-3 text-sm leading-relaxed"><input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmed(event.target.checked)} className="mt-1" />{t('activity.legacy_confirm')}</label><div className="flex flex-wrap gap-3"><button type="button" className={button} disabled={busy || !confirmed || selectedLegacy.length === 0 || selectedLegacy.some(job => !job.canAdopt)} onClick={() => void perform(() => adoptLegacyTransfers(ownerId, selected, confirmed), t('activity.legacy_saved'))}>{t('activity.legacy_adopt')}</button><button type="button" className={button} disabled={busy || selectedLegacy.length === 0} onClick={() => void perform(() => discardLegacyTransfers(ownerId, selected), t('activity.legacy_removed'))}>{t('activity.legacy_discard')}</button></div><p className="text-xs text-telegram-subtext">{t('activity.legacy_files_preserved')}</p>
     </>}</section>}
-    {data && <section className="space-y-3"><button type="button" className={button} onClick={() => setShowReport(value => !value)}>{t('activity.diagnostics')}</button>{showReport && <><p className="max-w-3xl text-sm leading-relaxed text-telegram-subtext">{t('activity.diagnostics_description')}</p><textarea readOnly rows={8} value={report} aria-label={t('activity.report_label')} className="w-full rounded-xl border border-telegram-border bg-telegram-surface p-3 font-mono text-xs" /><button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => writeText(report), t('activity.report_copied'))}><Copy className="h-4 w-4" />{t('activity.copy_report')}</button></>}</section>}
+    {data && <section className="space-y-3"><button type="button" className={button} onClick={() => setPreview(report ? null : { ownerId, text: redactedTransferReport(data, !query.isError) })}>{t('activity.diagnostics')}</button>{report && <><p className="max-w-3xl text-sm leading-relaxed text-telegram-subtext">{t('activity.diagnostics_description')}</p><textarea readOnly rows={8} value={report} aria-label={t('activity.report_label')} className="w-full rounded-xl border border-telegram-border bg-telegram-surface p-3 font-mono text-xs" /><button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => writeText(report), t('activity.report_copied'))}><Copy className="h-4 w-4" />{t('activity.copy_report')}</button>
+      <button type="button" className={button} disabled={busy} onClick={() => void perform(async () => {
+        const { openUrl } = await import('@tauri-apps/plugin-opener');
+        await openUrl('https://github.com/caamer20/Telegram-Drive/blob/main/Docs/INCIDENT_AND_RELEASE_RECOVERY.md#interrupted-transfers-sync-conflicts-or-unexpected-deletions');
+      })}>{t('activity.troubleshooting_guide')}</button></>}</section>}
   </section>;
 }
