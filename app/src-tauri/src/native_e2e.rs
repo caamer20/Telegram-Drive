@@ -1173,6 +1173,10 @@ impl Driver {
     fn sync_app(&mut self) -> Result<&tauri::App, String> {
         if self.sync_app.is_none() {
             let mut context = crate::application_context();
+            if self.root.join(".integration-home").is_file() {
+                context.config_mut().identifier =
+                    format!("org.telegramdrive.fixture.{}", uuid::Uuid::new_v4());
+            }
             context.config_mut().app.windows.clear();
             context.config_mut().app.tray_icon = None;
             let app = tauri::Builder::default()
@@ -1555,6 +1559,10 @@ impl Driver {
             | "start_webdav"
             | "webdav_expire_root_index"
             | "release_retained_sessions"
+            | "integration_prepare"
+            | "integration_rotate"
+            | "integration_enable"
+            | "integration_revoke"
             | "start_api"
             | "start_http" => self.dispatch_servers(request).await,
             "peer_queued_clear" | "peer_scan_seed" | "peer_scan_start" | "peer_scan_read"
@@ -4287,6 +4295,80 @@ impl Driver {
                 text(&request, "servicePublicKey")?,
                 request["now"].as_i64().ok_or("Missing now")?,
             ),
+            "integration_prepare"
+            | "integration_rotate"
+            | "integration_enable"
+            | "integration_revoke" => {
+                use crate::commands::{api_settings, webdav_settings};
+                let root = self.root.clone();
+                if !root.join(".integration-home").is_file() {
+                    return Err("Disposable integration profile required".into());
+                }
+                let network = self.network.clone();
+                let bandwidth = self.bandwidth.clone();
+                let app = self.sync_app()?.handle().clone();
+                let data = app.path().app_data_dir().map_err(error)?;
+                let cache = app.path().app_cache_dir().map_err(error)?;
+                if !data.starts_with(&root) || !cache.starts_with(&root) {
+                    return Err("Integration profile must resolve inside the fixture".into());
+                }
+                match text(&request, "command")? {
+                    "integration_prepare" => {
+                        std::fs::create_dir_all(&data).map_err(error)?;
+                        std::fs::copy(root.join("telegram.session"), data.join("telegram.session"))
+                            .map_err(error)?;
+                        app.manage(network);
+                        app.manage(bandwidth);
+                        app.manage(crate::ApiServerLifecycle(
+                            crate::server_lifecycle::LocalServerLifecycle::new(),
+                        ));
+                        app.manage(crate::WebDavServerLifecycle(
+                            crate::server_lifecycle::LocalServerLifecycle::new(),
+                        ));
+                        Ok(json!(true))
+                    }
+                    "integration_revoke" => {
+                        crate::commands::sharing::cmd_revoke_share(
+                            app.clone(),
+                            Some(text(&request, "owner")?.to_owned()),
+                            text(&request, "id")?.to_owned(),
+                            app.state::<crate::db::DbConnection>(),
+                        )
+                        .await?;
+                        Ok(json!(true))
+                    }
+                    "integration_rotate" => match text(&request, "service")? {
+                        "rest" => Ok(json!(api_settings::cmd_regenerate_api_key(app).await?)),
+                        "dav" => Ok(json!(
+                            webdav_settings::cmd_regenerate_webdav_token(app)
+                                .await?
+                                .token
+                        )),
+                        _ => Err("Unknown service".into()),
+                    },
+                    _ => {
+                        let enabled = request["enabled"]
+                            .as_bool()
+                            .ok_or("Expected enabled flag")?;
+                        let port = request["port"]
+                            .as_u64()
+                            .and_then(|n| u16::try_from(n).ok())
+                            .ok_or("Invalid port")?;
+                        match text(&request, "service")? {
+                            "rest" => Ok(json!(
+                                api_settings::cmd_update_api_settings(enabled, port, app).await?
+                            )),
+                            "dav" => Ok(json!(
+                                webdav_settings::cmd_update_webdav_settings(
+                                    enabled, port, false, app
+                                )
+                                .await?
+                            )),
+                            _ => Err("Unknown service".into()),
+                        }
+                    }
+                }
+            }
             "start_webdav" => {
                 // The WebDAV server exactly as the application serves it;
                 // only the Telegram connection is absent.

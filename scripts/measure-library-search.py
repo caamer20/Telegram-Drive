@@ -230,6 +230,9 @@ def main():
         peak = [t["peakRssBytes"] for t in trials if t["peakRssBytes"] is not None]
         report["results"].append({"files":count,"coldFirstPage":distribution([t["cold"] for t in trials]),
             "warmFirstPage":distribution([n for t in trials for n in t["warm"]]), "maxRssBytes":max(peak,default=None),
+            "peakRssBytes":{"samples":peak,"n":len(peak),
+                "p50":statistics.median(peak) if peak else None,
+                "p95":sorted(peak)[math.ceil(len(peak)*.95)-1] if peak else None},
             **{key:trials[0][key] for key in ("complete","total","historyCalls","lookups")}})
     print(json.dumps(report, indent=2))
 

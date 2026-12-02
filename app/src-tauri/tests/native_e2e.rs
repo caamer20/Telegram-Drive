@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[cfg(unix)]
+#[path = "native_e2e/integrations.rs"]
+mod integrations;
 #[path = "native_e2e/organization.rs"]
 mod organization;
 #[path = "native_e2e/upload_order.rs"]
@@ -60,6 +63,14 @@ const NATIVE_FIXTURE_STARTUP: Duration = Duration::from_secs(120);
 impl Backend {
     fn start(root: &Path) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_native-e2e-driver"));
+        if root.join(".integration-home").exists() {
+            let root = root.canonicalize().unwrap();
+            command
+                .env("HOME", &root)
+                .env("XDG_DATA_HOME", root.join("data"))
+                .env("XDG_CACHE_HOME", root.join("cache"))
+                .env("XDG_CONFIG_HOME", root.join("config"));
+        }
         if root.join(".native-e2e-timezone").exists() {
             command.env(
                 "TZ",
