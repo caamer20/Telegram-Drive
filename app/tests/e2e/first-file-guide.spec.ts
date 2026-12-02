@@ -1,6 +1,29 @@
 import { expect, test } from '@playwright/test';
 import { desktopFixture, nativeCalls } from './desktop-fixture';
 
+for (const exit of ['Escape', 'Finish'] as const) {
+  test(`leaving the introduction with ${exit} respects the first-file choice`, async ({ page }) => {
+    await desktopFixture(page, { settings: { driveTourSeen: false } });
+    await page.goto('/');
+    const tour = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Skip drive introduction' }) });
+    await expect(tour).toBeVisible();
+    if (exit === 'Escape') {
+      await page.keyboard.press('Escape');
+      await expect(tour).toHaveCount(0);
+      await expect(page.getByRole('dialog', { name: 'Start with your first file' })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Preferences', exact: true }).first().click();
+      await page.getByRole('button', { name: 'Help & FAQ', exact: true }).click();
+      await page.getByRole('button', { name: 'Resume first-file guide', exact: true }).click();
+    } else {
+      await tour.getByRole('button', { name: 'Next', exact: true }).click();
+      await tour.getByRole('button', { name: 'Next', exact: true }).click();
+      await tour.getByRole('button', { name: 'Finish', exact: true }).click();
+    }
+    await expect(page.getByRole('dialog', { name: 'Start with your first file' })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(1);
+  });
+}
+
 test('first-file guide resumes after dismissal and completes only after the same upload is downloaded and opened', async ({ page }) => {
   const startedAt = Date.now() - 1000;
   await desktopFixture(page, {
