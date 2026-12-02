@@ -703,9 +703,13 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
     }, [accountId, guideProgress?.startedAt, uploadQueue, downloadQueue]);
 
     const dismissFirstFileGuide = () => {
-        if (!accountId) return;
-        updateDriveGuide(accountId, progress => ({ ...progress, dismissed: true }));
+        if (accountId) updateDriveGuide(accountId, progress => ({ ...progress, dismissed: true }));
         updateSetting('driveTourSeen', true);
+    };
+
+    const openHelpFromGuide = () => {
+        dismissFirstFileGuide();
+        setShowHelp(true);
     };
 
     const openGuideSettings = (tab: SettingsTab) => {
@@ -1212,7 +1216,8 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 <LazyFeatureBoundary>
                     <LazyDriveConceptTour
                         onFinish={() => updateSetting('driveTourSeen', true)}
-                        onOpenHelp={() => { updateSetting('driveTourSeen', true); setShowHelp(true); }}
+                        onSkip={dismissFirstFileGuide}
+                        onOpenHelp={openHelpFromGuide}
                     />
                 </LazyFeatureBoundary>
             )}
@@ -1228,7 +1233,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                         onDownload={() => runFirstFileGuideAction('download')}
                         onOpen={() => runFirstFileGuideAction('open')}
                         onDismiss={dismissFirstFileGuide}
-                        onHelp={() => { dismissFirstFileGuide(); setShowHelp(true); }}
+                        onHelp={openHelpFromGuide}
                         onOpenProxySettings={() => openGuideSettings('proxy')}
                         onOpenEncryptionSettings={() => openGuideSettings('encryption')}
                         onOpenDeviceStorage={() => openGuideWorkspace('storage')}

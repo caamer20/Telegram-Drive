@@ -12,14 +12,15 @@ const introductionSteps = [
 
 interface DriveConceptTourProps {
   onFinish: () => void;
+  onSkip?: () => void;
   onOpenHelp: () => void;
 }
 
-export function DriveConceptTour({ onFinish, onOpenHelp }: DriveConceptTourProps) {
+export function DriveConceptTour({ onFinish, onSkip = onFinish, onOpenHelp }: DriveConceptTourProps) {
   const { t } = useTranslation();
   const [index, setIndex] = useState(0);
   const panelRef = useRef<HTMLDivElement>(null);
-  useModalFocus(panelRef, onFinish);
+  useModalFocus(panelRef, onSkip);
   const steps = introductionSteps;
   const step = steps[index];
   const Icon = step.icon;
@@ -28,7 +29,7 @@ export function DriveConceptTour({ onFinish, onOpenHelp }: DriveConceptTourProps
   return (
     <div className="fixed inset-0 z-[260] flex items-center justify-center bg-app-overlay p-4 backdrop-blur-sm">
       <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="drive-tour-title" tabIndex={-1} className="quiet-raised w-[min(500px,calc(100vw-2rem))] overflow-hidden">
-        <header className="flex items-center justify-between border-b border-app-border-subtle px-5 py-4"><span className="text-xs font-semibold uppercase tracking-wider text-app-accent">{t('drive_intro.progress', { current: index + 1, total: steps.length })}</span><button type="button" onClick={onFinish} className="quiet-control p-2 text-app-text-secondary" aria-label={t('drive_intro.skip')}><X className="h-4 w-4" /></button></header>
+        <header className="flex items-center justify-between border-b border-app-border-subtle px-5 py-4"><span className="text-xs font-semibold uppercase tracking-wider text-app-accent">{t('drive_intro.progress', { current: index + 1, total: steps.length })}</span><button type="button" onClick={onSkip} className="quiet-control p-2 text-app-text-secondary" aria-label={t('drive_intro.skip')}><X className="h-4 w-4" /></button></header>
         <div className="p-6 text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-container bg-app-selected text-app-accent"><Icon className="h-7 w-7" /></div>
           <h2 id="drive-tour-title" className="mt-5 text-xl font-semibold text-app-text">{t(step.titleKey)}</h2>
