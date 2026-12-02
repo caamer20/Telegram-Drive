@@ -393,6 +393,51 @@ pub fn available_bytes(directory: &Path) -> Result<u64> {
     u64::try_from(available).map_err(|_| "Unable to read available device storage".into())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn available_bytes(directory: &Path) -> Result<u64> {
+    use std::{mem::MaybeUninit, os::fd::AsRawFd};
+
+    let directory = fs::File::open(directory).map_err(|e| e.to_string())?;
+    let mut stats = MaybeUninit::<libc::statvfs>::uninit();
+    // Ask the filesystem behind this directory, including volumes hidden from disk lists.
+    // The descriptor stays open and fstatvfs initializes the output on success.
+    if unsafe { libc::fstatvfs(directory.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let stats = unsafe { stats.assume_init() };
+    let bytes = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
+    Ok(u64::try_from(bytes).unwrap_or(u64::MAX))
+}
+
+#[cfg(windows)]
+pub fn available_bytes(directory: &Path) -> Result<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let canonical = directory.canonicalize().map_err(|e| e.to_string())?;
+    let mut path: Vec<u16> = canonical.as_os_str().encode_wide().collect();
+    // UNC share roots require a trailing backslash.
+    if path.last() != Some(&u16::from(b'\\')) {
+        path.push(u16::from(b'\\'));
+    }
+    path.push(0);
+    let mut available = 0;
+    // The terminated directory path and the caller-available output stay live for the call.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(available)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[cfg(not(target_os = "android"))]
 pub fn available_bytes(directory: &Path) -> Result<u64> {
     let path = directory.canonicalize().map_err(|e| e.to_string())?;

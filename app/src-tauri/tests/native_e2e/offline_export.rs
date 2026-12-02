@@ -1,6 +1,102 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+#[cfg(target_os = "macos")]
+#[test]
+fn export_respects_the_reserve_on_the_selected_mounted_volume() {
+    struct MountedImage(PathBuf);
+    impl Drop for MountedImage {
+        fn drop(&mut self) {
+            for attempt in 1..=3 {
+                let result = Command::new("/usr/bin/hdiutil")
+                    .arg("detach")
+                    .arg(&self.0)
+                    .status();
+                if result.is_ok_and(|status| status.success()) {
+                    return;
+                }
+                if attempt < 3 {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+            if std::thread::panicking() {
+                eprintln!("Could not detach the test volume at {}", self.0.display());
+            } else {
+                panic!("Could not detach the test volume at {}", self.0.display());
+            }
+        }
+    }
+
+    let outer = Fixture::new();
+    let image = outer.path("volume.sparseimage");
+    let mount = outer.path("exports");
+    let profile = outer.path("profile");
+    std::fs::create_dir(&profile).unwrap();
+    std::fs::create_dir(&mount).unwrap();
+    std::fs::write(
+        profile.join(".native-e2e-fixture"),
+        "telegram-drive-synthetic-e2e\n",
+    )
+    .unwrap();
+    std::fs::write(profile.join("input-1.bin"), b"local source").unwrap();
+
+    // The entire image is smaller than the application's 128 MiB reserve.
+    let create = Command::new("/usr/bin/hdiutil")
+        .args([
+            "create",
+            "-size",
+            "96m",
+            "-type",
+            "SPARSE",
+            "-fs",
+            "Journaled HFS+",
+            "-volname",
+            "ExportFixture",
+        ])
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "{}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let attach = Command::new("/usr/bin/hdiutil")
+        .args(["attach", "-nobrowse", "-mountpoint"])
+        .arg(&mount)
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert!(
+        attach.status.success(),
+        "{}",
+        String::from_utf8_lossy(&attach.stderr)
+    );
+    let volume = MountedImage(mount.clone());
+    std::fs::write(mount.join("note.txt"), b"keep this note").unwrap();
+    let mut app = Backend::start(&profile);
+    app.ok(json!({"command": "seed_account", "owner": 101}));
+    let response = app.request(
+        json!({"command": "offline_export_selection", "files": [{"id": 1, "name": "one.txt"}]}),
+    );
+    drop(app);
+    let saved_note = std::fs::read(mount.join("note.txt")).unwrap();
+    let published = std::fs::read_dir(&mount)
+        .unwrap()
+        .map(Result::unwrap)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("Telegram Drive Export ")
+        });
+    drop(volume);
+    assert_eq!(response["ok"], false, "{response}");
+    assert_eq!(response["error"], "INSUFFICIENT_SPACE", "{response}");
+    assert_eq!(saved_note, b"keep this note");
+    assert!(!published);
+}
+
 #[test]
 fn retry_after_export_process_death_removes_only_its_own_unpublished_bytes() {
     let outer = Fixture::new();
