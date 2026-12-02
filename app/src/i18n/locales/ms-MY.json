@@ -1075,6 +1075,7 @@
     "legacy_removed": "Entri baris gilir lama yang dipilih telah dialih keluar",
     "diagnostics": "Pratonton laporan diagnostik",
     "diagnostics_description": "Laporan ini merangkumi keadaan pemindahan dan kategori ralat. Ia tidak menyertakan nama fail, laluan, URL, pengecam akaun atau mesej ralat mentah.",
+    "troubleshooting_guide": "Panduan menyelesaikan masalah pemindahan",
     "copy_report": "Salin laporan diagnostik",
     "report_copied": "Laporan diagnostik disalin",
     "report_label": "Pratonton laporan diagnostik",
@@ -1576,7 +1577,7 @@
     "device_body": "Tetapan, keadaan giliran, lakaran kecil dan bahan peti besi disulitkan kekal setempat.",
     "telegram_body": "Saluran folder dan mesej fail dimuat naik terus ke akaun Telegram anda.",
     "sponsors_title": "Penaja",
-    "sponsors_body": "Iklan penaja hanya dimuatkan di kawasan yang dilabel dengan jelas. Penyedia iklan mungkin menerima alamat IP dan butiran permintaan pelayar anda. Telegram Drive tidak menyertakan ID akaun Telegram, nama fail atau aktiviti fail dalam permintaan iklan.",
+    "sponsors_body": "Iklan penaja hanya dimuatkan di kawasan yang dilabel dengan jelas. Penyedia iklan mungkin menerima alamat IP dan butiran permintaan pelayar anda. Telegram Drive tidak menyertakan ID akaun Telegram, nama fail atau aktiviti fail dalam permintaan iklan. Jika rangkaian anda menyekat penyedia iklan, tawaran alternatif akan dipaparkan. Anda masih boleh menggunakan semua ciri.",
     "crash_title": "Laporan ranap",
     "crash_body": "Hanya selepas persetujuan: versi aplikasi, platform, jenis ralat dan nama fungsi yang dibersihkan."
   },

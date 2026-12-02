@@ -341,7 +341,10 @@ export async function desktopFixture(page: Page, options: {
           if (command === 'cmd_get_encryption_settings' || command === 'cmd_update_encryption_settings') return args.settings ?? { default_mode: 'none' };
           if (command === 'cmd_get_file_encryption_info') return { state: 'plain', protection_mode: 'none' };
           if (command === 'cmd_transfer_list') return state.jobs;
-          if (command === 'cmd_transfer_activity') return { ownerId: args.ownerId, jobs: options.activityJobs ?? [], legacy: [] };
+          if (command === 'cmd_transfer_activity') {
+            const jobs = (options.activityJobs ?? []).filter(job => job.ownerId === args.ownerId);
+            return { ownerId: args.ownerId, totalJobs: jobs.length, jobs: jobs.slice(0, 500), legacy: [] };
+          }
           if (command === 'cmd_transfer_enqueue_many') {
             const jobs = args.requests.map((request: any, index: number) => ({
               ...request, status: 'paused', progress: 0, transferredBytes: 0, totalBytes: request.totalBytes ?? 0,

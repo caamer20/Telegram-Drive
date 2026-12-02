@@ -1075,6 +1075,7 @@
     "legacy_removed": "Ausgewählte alte Warteschlangeneinträge wurden entfernt",
     "diagnostics": "Diagnosebericht vorab ansehen",
     "diagnostics_description": "Dieser Bericht enthält Übertragungszustände und Fehlerkategorien. Dateinamen, Pfade, URLs, Kontokennungen und rohe Fehlermeldungen sind ausgeschlossen.",
+    "troubleshooting_guide": "Hilfe bei Übertragungsproblemen",
     "copy_report": "Diagnosebericht kopieren",
     "report_copied": "Diagnosebericht kopiert",
     "report_label": "Diagnosevorschau",
@@ -1576,7 +1577,7 @@
     "device_body": "Einstellungen, Warteschlangen, Vorschaubilder und verschlüsseltes Tresormaterial bleiben lokal.",
     "telegram_body": "Ordnerkanäle und hochgeladene Dateinachrichten gehen direkt an Ihr Telegram-Konto.",
     "sponsors_title": "Sponsoren",
-    "sponsors_body": "Sponsor-Anzeigen werden nur in gekennzeichneten Bereichen geladen. Der Anbieter kann Ihre IP-Adresse und Browser-Anfragedaten erhalten. Telegram Drive fügt Werbeanfragen weder Ihre Telegram-Konto-ID noch Dateinamen oder Dateiaktivitäten hinzu.",
+    "sponsors_body": "Sponsor-Anzeigen werden nur in gekennzeichneten Bereichen geladen. Der Anbieter kann Ihre IP-Adresse und Browser-Anfragedaten erhalten. Telegram Drive fügt Werbeanfragen weder Ihre Telegram-Konto-ID noch Dateinamen oder Dateiaktivitäten hinzu. Wenn dein Netzwerk den Anbieter blockiert, erscheint ein Ersatzangebot. Du kannst alle Funktionen weiter nutzen.",
     "crash_title": "Absturzberichte",
     "crash_body": "Nur mit Einwilligung: App-Version, Plattform, Fehlertyp und bereinigte Funktionsnamen."
   },

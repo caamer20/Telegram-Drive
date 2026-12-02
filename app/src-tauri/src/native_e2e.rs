@@ -1603,6 +1603,7 @@ impl Driver {
             | "transfers"
             | "retry_failed_upload"
             | "transfer_retry_snapshot"
+            | "transfer_activity"
             | "claim_transfer_jobs"
             | "fixture_transfer_limits"
             | "fixture_publish_upload"
@@ -5405,6 +5406,15 @@ impl Driver {
                     request["strict"].as_bool(),
                 );
                 Ok(json!(true))
+            }
+            "transfer_activity" => {
+                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
+                let state = self.transfer_retry()?;
+                serde_json::to_value(crate::transfer_engine::activity_for_account(
+                    &account,
+                    &state.jobs,
+                )?)
+                .map_err(error)
             }
             "transfer_retry_snapshot" => {
                 let id = text(&request, "id")?;

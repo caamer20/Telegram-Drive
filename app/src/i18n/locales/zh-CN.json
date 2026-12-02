@@ -1075,6 +1075,7 @@
     "legacy_removed": "所选旧队列条目已移除",
     "diagnostics": "预览诊断报告",
     "diagnostics_description": "此报告包含传输状态和错误类别，不包含文件名、路径、网址、账号标识符和原始错误消息。",
+    "troubleshooting_guide": "传输故障排查指南",
     "copy_report": "复制诊断报告",
     "report_copied": "诊断报告已复制",
     "report_label": "诊断报告预览",
@@ -1576,7 +1577,7 @@
     "device_body": "设置、队列状态、缩略图和加密保险库资料保留在本地。",
     "telegram_body": "文件夹频道和上传文件消息直接发送到您的 Telegram 账户。",
     "sponsors_title": "赞助商",
-    "sponsors_body": "赞助广告仅在明确标注的区域加载。广告提供商可能会收到你的 IP 地址和浏览器请求详情。Telegram Drive 不会在广告请求中包含你的 Telegram 账号 ID、文件名或文件活动。",
+    "sponsors_body": "赞助广告仅在明确标注的区域加载。广告提供商可能会收到你的 IP 地址和浏览器请求详情。Telegram Drive 不会在广告请求中包含你的 Telegram 账号 ID、文件名或文件活动。 如果网络屏蔽了广告提供商，应用会显示备用推广内容。你仍然可以使用所有功能。",
     "crash_title": "崩溃报告",
     "crash_body": "仅在同意后：应用版本、平台、错误类型和清理后的函数名称。"
   },

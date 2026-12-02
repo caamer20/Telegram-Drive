@@ -1075,6 +1075,7 @@
     "legacy_removed": "Naalis ang mga napiling lumang entry sa pila",
     "diagnostics": "I-preview ang ulat ng diagnostic",
     "diagnostics_description": "Kasama sa ulat ang mga estado ng transfer at kategorya ng error. Hindi kasama ang mga pangalan ng file, path, URL, identifier ng account, o orihinal na mensahe ng error.",
+    "troubleshooting_guide": "Gabay sa paglutas ng problema sa paglilipat",
     "copy_report": "Kopyahin ang ulat ng diagnostic",
     "report_copied": "Nakopya ang ulat ng diagnostic",
     "report_label": "Preview ng ulat ng diagnostic",
@@ -1576,7 +1577,7 @@
     "device_body": "Nananatiling lokal ang settings, estado ng pila, thumbnail, at naka-encrypt na vault material.",
     "telegram_body": "Direktang pumupunta sa Telegram account mo ang mga folder channel at mensahe ng na-upload na file.",
     "sponsors_title": "Mga sponsor",
-    "sponsors_body": "Naglo-load lang ang mga sponsor ad sa malinaw na may label na bahagi. Maaaring matanggap ng ad provider ang iyong IP address at mga detalye ng request ng browser. Hindi isinasama ng Telegram Drive sa mga ad request ang Telegram account ID mo, mga pangalan ng file, o aktibidad sa file.",
+    "sponsors_body": "Naglo-load lang ang mga sponsor ad sa malinaw na may label na bahagi. Maaaring matanggap ng ad provider ang iyong IP address at mga detalye ng request ng browser. Hindi isinasama ng Telegram Drive sa mga ad request ang Telegram account ID mo, mga pangalan ng file, o aktibidad sa file. Kung haharangin ng iyong network ang provider, may lalabas na alternatibong alok. Magagamit mo pa rin ang lahat ng tampok.",
     "crash_title": "Mga ulat ng pag-crash",
     "crash_body": "Pagkatapos lamang ng pahintulot: bersiyon ng app, platform, uri ng error, at mga pangalan ng function na nilinis."
   },

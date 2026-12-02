@@ -1075,6 +1075,7 @@
     "legacy_removed": "Seçilen eski sıra kayıtları kaldırıldı",
     "diagnostics": "Tanılama raporunu önizle",
     "diagnostics_description": "Bu rapor aktarım durumlarını ve hata kategorilerini içerir. Dosya adları, yollar, URL'ler, hesap kimlikleri ve ham hata iletileri dahil değildir.",
+    "troubleshooting_guide": "Aktarım sorunlarını giderme kılavuzu",
     "copy_report": "Tanılama raporunu kopyala",
     "report_copied": "Tanılama raporu kopyalandı",
     "report_label": "Tanılama raporu önizlemesi",
@@ -1576,7 +1577,7 @@
     "device_body": "Ayarlar, kuyruk durumu, küçük resimler ve şifreli kasa verileri yerelde kalır.",
     "telegram_body": "Klasör kanalları ve yüklenen dosya mesajları doğrudan Telegram hesabınıza gider.",
     "sponsors_title": "Sponsorlar",
-    "sponsors_body": "Sponsor reklamları yalnızca açıkça etiketlenmiş alanlarda yüklenir. Reklam sağlayıcısı IP adresinizi ve tarayıcı istek ayrıntılarını alabilir. Telegram Drive, reklam isteklerine Telegram hesap kimliğinizi, dosya adlarını veya dosya etkinliğini eklemez.",
+    "sponsors_body": "Sponsor reklamları yalnızca açıkça etiketlenmiş alanlarda yüklenir. Reklam sağlayıcısı IP adresinizi ve tarayıcı istek ayrıntılarını alabilir. Telegram Drive, reklam isteklerine Telegram hesap kimliğinizi, dosya adlarını veya dosya etkinliğini eklemez. Ağınız reklam sağlayıcısını engellerse alternatif bir teklif gösterilir. Tüm özellikleri kullanmaya devam edebilirsiniz.",
     "crash_title": "Çökme raporları",
     "crash_body": "Yalnızca onaydan sonra: uygulama sürümü, platform, hata türü ve temizlenmiş işlev adları."
   },
