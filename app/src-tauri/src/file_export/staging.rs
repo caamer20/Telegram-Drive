@@ -348,8 +348,8 @@ fn quarantine_remove(
     let moved = quarantine;
     rename_without_replace(path, moved).map_err(io_error)?;
     after_quarantine(gate, path, quarantine)?;
-    if !registered_file(&moved, identity) {
-        let _ = rename_without_replace(&moved, path);
+    if !registered_file(moved, identity) {
+        let _ = rename_without_replace(moved, path);
         return Ok(false);
     }
     fs::remove_file(moved).map_err(io_error)?;
@@ -500,6 +500,7 @@ fn rollback_directory(
     }
     #[cfg(unix)]
     parent.sync_all().map_err(io_error)?;
+    drop(parent);
     let _ = receipt;
     Ok(())
 }
@@ -669,15 +670,13 @@ fn cleanup(receipt: &Path, parent: &Path, destination: &str, owner: i64) -> Resu
     if let Some(marker_id) = marker_id {
         // A copied nonce or a replaced known marker name is not proof. Preserve it
         // and retain the terminal receipt, unless this was payload-free preparation.
-        if payload_registered || terminal == Some(Terminal::Published) {
-            if directory(dir)? {
-                for entry in fs::read_dir(dir).map_err(io_error)? {
-                    let entry = entry.map_err(io_error)?;
-                    if created.get(&name_hash(&entry.file_name())) == Some(marker_id)
-                        && !markers.contains(&entry.path())
-                    {
-                        return Err("EXPORT_CLEANUP_INCOMPLETE".into());
-                    }
+        if (payload_registered || terminal == Some(Terminal::Published)) && directory(dir)? {
+            for entry in fs::read_dir(dir).map_err(io_error)? {
+                let entry = entry.map_err(io_error)?;
+                if created.get(&name_hash(&entry.file_name())) == Some(marker_id)
+                    && !markers.contains(&entry.path())
+                {
+                    return Err("EXPORT_CLEANUP_INCOMPLETE".into());
                 }
             }
         }

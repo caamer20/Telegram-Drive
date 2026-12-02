@@ -331,12 +331,14 @@ impl ExportDirectory {
         let uuid = journal.id();
         let final_dir = parent.join(format!("Telegram Drive Export {uuid}"));
         let staging = parent.join(format!(".{uuid}.exporting"));
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         builder.create(&staging).map_err(io_error)?;
         journal.mark(&staging)?;
         Ok(Self {
