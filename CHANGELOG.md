@@ -20,6 +20,7 @@
 ### Desktop release candidate
 
 - Correct local bandwidth accounting when a newly queued upload has already been charged and its final recovery checkpoint cannot be saved. Recovery identifies the original publication across retries and restarts. Older interrupted uploads retain their existing destination-check guidance.
+- Keep saved API setup available after an offline restart or an unsuccessful session check. The sign-in screen restores the saved API ID and hash while requiring a valid Telegram session to open the library.
 - Update the 7z reader to address RUSTSEC-2026-0624. Selected members of solid archives still use bounded, account-scoped extraction. Desktop builds now use Rust 1.93.1.
 - Updated the local Worker emulator dependency ws to 8.23.0. The Worker service and payment flow are unchanged.
 - Follow the APK SHA-256 in the separate Android release notes when verifying a sideload. The Android release still carries one signed universal APK.
