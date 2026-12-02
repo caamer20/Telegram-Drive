@@ -4,25 +4,162 @@ use sha2::{Digest, Sha256};
 #[cfg(target_os = "macos")]
 #[test]
 fn export_respects_the_reserve_on_the_selected_mounted_volume() {
-    struct MountedImage(PathBuf);
-    impl Drop for MountedImage {
-        fn drop(&mut self) {
-            for attempt in 1..=3 {
-                let result = Command::new("/usr/bin/hdiutil")
-                    .arg("detach")
-                    .arg(&self.0)
-                    .status();
-                if result.is_ok_and(|status| status.success()) {
-                    return;
+    use std::{
+        io,
+        mem::ManuallyDrop,
+        os::unix::{fs::MetadataExt, process::CommandExt},
+    };
+
+    fn wait(child: &mut Child, timeout: Duration) -> io::Result<Option<std::process::ExitStatus>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Some(status));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn run(command: &mut Command, seconds: u64) -> io::Result<()> {
+        let mut child = command.stdin(Stdio::null()).process_group(0).spawn()?;
+        let failure = match wait(&mut child, Duration::from_secs(seconds)) {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                return Err(io::Error::other(format!(
+                    "{command:?} exited with {status}"
+                )))
+            }
+            Ok(None) => io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{command:?} exceeded {seconds}s"),
+            ),
+            Err(error) => error,
+        };
+        // The child has not been reaped. Only signal its dedicated process group.
+        unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+        if wait(&mut child, Duration::from_secs(3))?.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("Could not reap {command:?} after {failure}"),
+            ));
+        }
+        Err(failure)
+    }
+
+    struct MountedImage {
+        fixture: Option<Fixture>,
+        image: PathBuf,
+        mount: PathBuf,
+        setup_uncertain: bool,
+    }
+
+    impl MountedImage {
+        // Inspect the system's structured disk-image records, including attached images
+        // without a mountpoint. Only detach a device belonging to our exact backing file.
+        fn device(&self, root: &Path) -> io::Result<Option<String>> {
+            let listing = root.join("images.plist");
+            run(
+                Command::new("/usr/bin/hdiutil")
+                    .args(["info", "-plist"])
+                    .stdout(std::fs::File::create(&listing)?),
+                15,
+            )?;
+            let field = root.join("image-field");
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let property = |key: &str, kind: &str| -> io::Result<String> {
+                let seconds = deadline.saturating_duration_since(Instant::now()).as_secs();
+                if seconds == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Disk image inspection timed out",
+                    ));
                 }
-                if attempt < 3 {
-                    std::thread::sleep(Duration::from_secs(1));
+                run(
+                    Command::new("/usr/bin/plutil")
+                        .args(["-extract", key, "raw", "-expect", kind, "-n", "-o"])
+                        .arg(&field)
+                        .arg(&listing),
+                    seconds,
+                )?;
+                std::fs::read_to_string(&field)
+            };
+            let count = property("images", "array")?
+                .parse::<usize>()
+                .map_err(io::Error::other)?;
+            for index in 0..count {
+                let path =
+                    PathBuf::from(property(&format!("images.{index}.image-path"), "string")?);
+                // Resolve aliases only within this UUID-named fixture. Other images can
+                // have backing files on remote or unavailable filesystems.
+                let same_fixture = path.parent().and_then(Path::file_name) == root.file_name();
+                if path == self.image || (same_fixture && path.canonicalize()? == self.image) {
+                    return property(
+                        &format!("images.{index}.system-entities.0.dev-entry"),
+                        "string",
+                    )
+                    .map(Some);
                 }
             }
-            if std::thread::panicking() {
-                eprintln!("Could not detach the test volume at {}", self.0.display());
-            } else {
-                panic!("Could not detach the test volume at {}", self.0.display());
+            Ok(None)
+        }
+
+        fn detach(&self, root: &Path) -> io::Result<()> {
+            for attempt in 0..=3 {
+                let device = self.device(root)?;
+                let mounted = match std::fs::metadata(&self.mount) {
+                    Ok(mount) => mount.dev() != std::fs::metadata(root)?.dev(),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error),
+                };
+                let Some(device) = device else {
+                    if mounted || self.setup_uncertain {
+                        return Err(io::Error::other(
+                            "Could not confirm the fixture is safe to remove",
+                        ));
+                    }
+                    return Ok(());
+                };
+                if attempt == 3 {
+                    return Err(io::Error::other(format!("{device} is still attached")));
+                }
+                // A failed detach can still dismount the volume. Always check again.
+                let _ = run(
+                    Command::new("/usr/bin/hdiutil").arg("detach").arg(device),
+                    25,
+                );
+            }
+            Err(io::Error::other("Detach retries exhausted"))
+        }
+
+        fn finish(&mut self) -> io::Result<()> {
+            let Some(fixture) = self.fixture.take() else {
+                return Ok(());
+            };
+            // Fixture::drop recursively removes its root. Enable it only after independently
+            // confirming that our image is detached and the mountpoint is on its parent device.
+            let fixture = ManuallyDrop::new(fixture);
+            let result = self.detach(&fixture.0);
+            // The inventory may include other mounted images on this host.
+            for name in ["images.plist", "image-field"] {
+                let _ = std::fs::remove_file(fixture.path(name));
+            }
+            result.map_err(|error| {
+                io::Error::other(format!("Retained {}: {error}", fixture.0.display()))
+            })?;
+            drop(ManuallyDrop::into_inner(fixture));
+            Ok(())
+        }
+    }
+
+    impl Drop for MountedImage {
+        fn drop(&mut self) {
+            // The successful path checks finish() explicitly. Preserve the original
+            // panic and leave all bytes in place when cleanup fails during unwinding.
+            if let Err(error) = self.finish() {
+                let _ = writeln!(std::io::stderr().lock(), "{error}");
             }
         }
     }
@@ -40,39 +177,45 @@ fn export_respects_the_reserve_on_the_selected_mounted_volume() {
     .unwrap();
     std::fs::write(profile.join("input-1.bin"), b"local source").unwrap();
 
+    let mut volume = MountedImage {
+        image: outer.0.canonicalize().unwrap().join("volume.sparseimage"),
+        mount: mount.clone(),
+        fixture: Some(outer),
+        setup_uncertain: true,
+    };
     // The entire image is smaller than the application's 128 MiB reserve.
-    let create = Command::new("/usr/bin/hdiutil")
-        .args([
-            "create",
-            "-size",
-            "96m",
-            "-type",
-            "SPARSE",
-            "-fs",
-            "Journaled HFS+",
-            "-volname",
-            "ExportFixture",
-        ])
-        .arg(&image)
-        .output()
-        .unwrap();
-    assert!(
-        create.status.success(),
-        "{}",
-        String::from_utf8_lossy(&create.stderr)
+    run(
+        Command::new("/usr/bin/hdiutil")
+            .args([
+                "create",
+                "-size",
+                "96m",
+                "-type",
+                "SPARSE",
+                "-fs",
+                "Journaled HFS+",
+                "-volname",
+                "ExportFixture",
+            ])
+            .arg(&image),
+        90,
+    )
+    .unwrap();
+    let attach = run(
+        Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-nobrowse", "-mountpoint"])
+            .arg(&mount)
+            .arg(&image),
+        60,
     );
-    let attach = Command::new("/usr/bin/hdiutil")
-        .args(["attach", "-nobrowse", "-mountpoint"])
-        .arg(&mount)
-        .arg(&image)
-        .output()
-        .unwrap();
-    assert!(
-        attach.status.success(),
-        "{}",
-        String::from_utf8_lossy(&attach.stderr)
+    // An unsuccessful setup may have handed work to a disk-image service. Keep its
+    // backing file even if the service has not yet reported the attachment.
+    volume.setup_uncertain = attach.is_err();
+    attach.unwrap();
+    assert_ne!(
+        std::fs::metadata(&mount).unwrap().dev(),
+        std::fs::metadata(&profile).unwrap().dev()
     );
-    let volume = MountedImage(mount.clone());
     std::fs::write(mount.join("note.txt"), b"keep this note").unwrap();
     let mut app = Backend::start(&profile);
     app.ok(json!({"command": "seed_account", "owner": 101}));
@@ -90,7 +233,7 @@ fn export_respects_the_reserve_on_the_selected_mounted_volume() {
                 .to_string_lossy()
                 .starts_with("Telegram Drive Export ")
         });
-    drop(volume);
+    volume.finish().unwrap();
     assert_eq!(response["ok"], false, "{response}");
     assert_eq!(response["error"], "INSUFFICIENT_SPACE", "{response}");
     assert_eq!(saved_note, b"keep this note");
