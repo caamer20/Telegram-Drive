@@ -1082,6 +1082,7 @@
     "legacy_removed": "As entradas antigas selecionadas foram removidas da fila",
     "diagnostics": "Prévia do relatório de diagnóstico",
     "diagnostics_description": "O relatório inclui estados de transferência e categorias de erro. Não inclui nomes de arquivos, caminhos, URLs, identificadores de conta nem mensagens de erro brutas.",
+    "troubleshooting_guide": "Guia de solução de problemas de transferência",
     "copy_report": "Copiar relatório de diagnóstico",
     "report_copied": "Relatório de diagnóstico copiado",
     "report_label": "Prévia do diagnóstico",
@@ -1583,7 +1584,7 @@
     "device_body": "Configurações, estado das filas, miniaturas e material criptografado do cofre ficam locais.",
     "telegram_body": "Canais de pastas e mensagens de arquivos enviados vão diretamente para sua conta do Telegram.",
     "sponsors_title": "Patrocinadores",
-    "sponsors_body": "Anúncios de patrocinadores são carregados somente em áreas claramente identificadas. O provedor de anúncios pode receber seu endereço IP e detalhes das solicitações do navegador. O Telegram Drive não inclui seu ID de conta do Telegram, nomes de arquivos ou atividade de arquivos nas solicitações de anúncios.",
+    "sponsors_body": "Anúncios de patrocinadores são carregados somente em áreas claramente identificadas. O provedor de anúncios pode receber seu endereço IP e detalhes das solicitações do navegador. O Telegram Drive não inclui seu ID de conta do Telegram, nomes de arquivos ou atividade de arquivos nas solicitações de anúncios. Se a sua rede bloquear o provedor de anúncios, aparecerá uma oferta alternativa. Você poderá continuar usando todos os recursos.",
     "crash_title": "Relatórios de falhas",
     "crash_body": "Somente após consentimento: versão do aplicativo, plataforma, tipo de erro e nomes de funções sanitizados."
   },

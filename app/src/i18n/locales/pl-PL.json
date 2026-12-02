@@ -1089,6 +1089,7 @@
     "legacy_removed": "Usunięto wybrane stare wpisy kolejki",
     "diagnostics": "Podgląd raportu diagnostycznego",
     "diagnostics_description": "Raport zawiera stany transferów i kategorie błędów. Nie zawiera nazw plików, ścieżek, adresów URL, identyfikatorów kont ani surowych komunikatów błędów.",
+    "troubleshooting_guide": "Rozwiązywanie problemów z transferem",
     "copy_report": "Kopiuj raport diagnostyczny",
     "report_copied": "Skopiowano raport diagnostyczny",
     "report_label": "Podgląd raportu diagnostycznego",
@@ -1590,7 +1591,7 @@
     "device_body": "Ustawienia, stan kolejek, miniatury i zaszyfrowane dane sejfu pozostają lokalne.",
     "telegram_body": "Kanały folderów i wiadomości wysłanych plików trafiają bezpośrednio na Twoje konto Telegram.",
     "sponsors_title": "Sponsorzy",
-    "sponsors_body": "Reklamy sponsorów są ładowane wyłącznie w wyraźnie oznaczonych miejscach. Dostawca reklam może otrzymać Twój adres IP i szczegóły żądań przeglądarki. Telegram Drive nie umieszcza w żądaniach reklamowych identyfikatora konta Telegram, nazw plików ani informacji o aktywności plików.",
+    "sponsors_body": "Reklamy sponsorów są ładowane wyłącznie w wyraźnie oznaczonych miejscach. Dostawca reklam może otrzymać Twój adres IP i szczegóły żądań przeglądarki. Telegram Drive nie umieszcza w żądaniach reklamowych identyfikatora konta Telegram, nazw plików ani informacji o aktywności plików. Jeśli sieć blokuje dostawcę reklam, pojawi się oferta zastępcza. Nadal możesz korzystać ze wszystkich funkcji.",
     "crash_title": "Raporty awarii",
     "crash_body": "Tylko po zgodzie: wersja aplikacji, platforma, typ błędu i oczyszczone nazwy funkcji."
   },

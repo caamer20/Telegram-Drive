@@ -1082,6 +1082,7 @@
     "legacy_removed": "Le vecchie voci selezionate sono state rimosse dalla coda",
     "diagnostics": "Anteprima del rapporto diagnostico",
     "diagnostics_description": "Il rapporto include stati dei trasferimenti e categorie di errore. Esclude nomi di file, percorsi, URL, identificatori degli account e messaggi di errore grezzi.",
+    "troubleshooting_guide": "Guida alla risoluzione dei problemi di trasferimento",
     "copy_report": "Copia rapporto diagnostico",
     "report_copied": "Rapporto diagnostico copiato",
     "report_label": "Anteprima diagnostica",
@@ -1583,7 +1584,7 @@
     "device_body": "Impostazioni, stato delle code, miniature e materiale cifrato della cassaforte restano locali.",
     "telegram_body": "Canali delle cartelle e messaggi dei file caricati vanno direttamente al tuo account Telegram.",
     "sponsors_title": "Sponsor",
-    "sponsors_body": "Gli annunci degli sponsor vengono caricati solo in aree chiaramente contrassegnate. Il fornitore pubblicitario può ricevere il tuo indirizzo IP e i dettagli delle richieste del browser. Telegram Drive non include ID dell’account Telegram, nomi dei file o attività sui file nelle richieste pubblicitarie.",
+    "sponsors_body": "Gli annunci degli sponsor vengono caricati solo in aree chiaramente contrassegnate. Il fornitore pubblicitario può ricevere il tuo indirizzo IP e i dettagli delle richieste del browser. Telegram Drive non include ID dell’account Telegram, nomi dei file o attività sui file nelle richieste pubblicitarie. Se la rete blocca il fornitore di annunci, compare un’offerta alternativa. Puoi continuare a usare tutte le funzioni.",
     "crash_title": "Rapporti di arresto anomalo",
     "crash_body": "Solo dopo il consenso: versione dell’app, piattaforma, tipo di errore e nomi delle funzioni ripuliti."
   },

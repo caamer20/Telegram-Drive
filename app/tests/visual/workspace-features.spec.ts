@@ -1,5 +1,51 @@
 import { expect, test, type Page } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+async function measureSearchRss(page: Page) {
+    const browser = page.context().browser();
+    if (!browser || browser.browserType().name() !== 'chromium' || process.platform !== 'darwin') {
+        throw new Error('Search RSS measurement requires local Chromium on macOS');
+    }
+    const session = await browser.newBrowserCDPSession();
+    const run = promisify(execFile);
+    const samples: {elapsedMs: number, bytes: number, processes: number}[] = [];
+    const started = performance.now();
+    async function sample() {
+        const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+        const ids = [...new Set(processInfo.map(entry => entry.id))];
+        const { stdout } = await run('/bin/ps', ['-o', 'rss=', '-p', ids.join(',')]);
+        const sizes = stdout.trim().split(/\s+/).map(Number);
+        if (!sizes.length || sizes.some(size => !Number.isSafeInteger(size) || size <= 0)) {
+            throw new Error('Chromium RSS unavailable');
+        }
+        samples.push({elapsedMs: Math.round(performance.now() - started),
+            bytes: sizes.reduce((total, kib) => total + kib, 0) * 1024, processes: sizes.length});
+    }
+    await sample();
+    let active = true;
+    let samplingError: unknown;
+    const periodic = (async () => {
+        while (active) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            if (active) await sample();
+        }
+    })().catch(error => { samplingError = error; });
+    return async () => {
+        active = false;
+        try {
+            await periodic;
+            if (samplingError) throw samplingError;
+            await sample();
+        } finally {
+            await session.detach();
+        }
+        return {browserVersion: browser.version(), samples,
+            sampledPeakBytes: Math.max(...samples.map(entry => entry.bytes))};
+    };
+}
+
 
 async function fixture(page: Page, mode: 'hub' | 'gallery', pageSize = 256, searchPageSize = 256) {
     await page.addInitScript(({ pageSize, searchPageSize }) => {
@@ -343,16 +389,23 @@ test('the first matching library item becomes visible in a controlled large sear
         }));
         state.searchLatencyMs = 20;
     }, files);
-    const started = await page.evaluate(() => performance.now());
-    await page.getByRole('searchbox').fill('Measure');
-    await expect(page.getByRole('button', {name:'Open Measure 000001.jpg', exact:true})).toBeVisible({timeout:45_000});
-    const evidence = await page.evaluate(start => {
-        const state = (window as any).__workspaceTest;
-        return {visibleMs:performance.now() - start,
-            searchCalls:state.calls.filter((c: any) => c.command === 'cmd_search_local' && c.args.query.query === 'Measure').length};
-    }, started);
+    const finishRss = process.env.TD_WORKSPACE_MEASURE_RSS === '1' ? await measureSearchRss(page) : null;
+    let evidence;
+    let rss;
+    try {
+        const started = await page.evaluate(() => performance.now());
+        await page.getByRole('searchbox').fill('Measure');
+        await expect(page.getByRole('button', {name:'Open Measure 000001.jpg', exact:true})).toBeVisible({timeout:45_000});
+        evidence = await page.evaluate(start => {
+            const state = (window as any).__workspaceTest;
+            return {visibleMs:performance.now() - start,
+                searchCalls:state.calls.filter((c: any) => c.command === 'cmd_search_local' && c.args.query.query === 'Measure').length};
+        }, started);
+    } finally {
+        rss = finishRss ? await finishRss() : undefined;
+    }
     const path = testInfo.outputPath('workspace-first-visible.json');
-    await writeFile(path, JSON.stringify({files, fixturePageLatencyMs:20, ...evidence}, null, 2));
+    await writeFile(path, JSON.stringify({files, fixturePageLatencyMs:20, ...evidence, rss}, null, 2));
     await testInfo.attach('workspace-first-visible', {path, contentType:'application/json'});
 });
 

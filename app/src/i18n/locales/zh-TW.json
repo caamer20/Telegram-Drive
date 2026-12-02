@@ -1075,6 +1075,7 @@
     "legacy_removed": "所選舊佇列條目已移除",
     "diagnostics": "預覽診斷報告",
     "diagnostics_description": "此報告包含傳輸狀態和錯誤類別，不包含檔案名、路徑、網址、帳號標識符和原始錯誤訊息。",
+    "troubleshooting_guide": "傳輸疑難排解指南",
     "copy_report": "複製診斷報告",
     "report_copied": "診斷報告已複製",
     "report_label": "診斷報告預覽",
@@ -1576,7 +1577,7 @@
     "device_body": "設定、佇列狀態、縮圖和加密保險庫資料保留在本機。",
     "telegram_body": "資料夾頻道和上傳檔案訊息直接傳送到您的 Telegram 帳戶。",
     "sponsors_title": "贊助商",
-    "sponsors_body": "贊助廣告僅在清楚標示的區域載入。廣告供應商可能會收到你的 IP 位址和瀏覽器請求詳細資料。Telegram Drive 不會在廣告請求中加入你的 Telegram 帳號 ID、檔案名稱或檔案活動。",
+    "sponsors_body": "贊助廣告僅在清楚標示的區域載入。廣告供應商可能會收到你的 IP 位址和瀏覽器請求詳細資料。Telegram Drive 不會在廣告請求中加入你的 Telegram 帳號 ID、檔案名稱或檔案活動。 如果網路封鎖廣告供應商，應用程式會顯示備用優惠。你仍可使用所有功能。",
     "crash_title": "當機報告",
     "crash_body": "僅在同意後：應用程式版本、平台、錯誤類型和清理過的函式名稱。"
   },

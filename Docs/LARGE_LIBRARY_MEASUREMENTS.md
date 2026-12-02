@@ -17,6 +17,25 @@ The native driver SHA-256 digests for the first comparison were `131b452192f5b92
 
 Each profile used one synthetic history request and zero lookup batches. Repeating the search preserved its generation, observed total, coverage and request counts. To reproduce, build the native E2E driver for each revision and run the same [measurement script](../scripts/measure-library-search.py) against each driver on the same host.
 
+## Library search memory by run
+
+The earlier native reports kept the largest of three runs and the earlier browser reports kept event-to-visible time. A separate comparison measured fresh profiles on the same Intel Mac. The table gives MiB (1,048,576 bytes) in execution order. Each median and nearest-rank p95 uses three independent runs. With that sample size, p95 is the largest observed value.
+
+| Source files | Build | Native peaks, MiB | Native p50 / p95 | Chromium sampled peaks, MiB | Chromium p50 / p95 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 10,000 | 4.2.1 | 41.6, 43.6, 42.1 | 42.1 / 43.6 | 299.1, 296.0, 300.1 | 299.1 / 300.1 |
+| 10,000 | 4.5.0 | 39.1, 44.9, 43.8 | 43.8 / 44.9 | 256.8, 292.4, 286.8 | 286.8 / 292.4 |
+| 50,000 | 4.2.1 | 123.7, 108.5, 118.9 | 118.9 / 123.7 | 350.6, 326.2, 357.2 | 350.6 / 357.2 |
+| 50,000 | 4.5.0 | 87.3, 91.1, 117.0 | 91.1 / 117.0 | 302.4, 303.1, 305.0 | 303.1 / 305.0 |
+| 50,001 | 4.2.1 | 120.8, 88.1, 96.6 | 96.6 / 120.8 | 312.1, 317.5, 287.7 | 312.1 / 317.5 |
+| 50,001 | 4.5.0 | 87.3, 84.3, 86.7 | 86.7 / 87.3 | 304.9, 303.4, 302.5 | 303.4 / 304.9 |
+
+For each native trial, `/usr/bin/time -l` reported the driver's maximum resident set through one cold search and 20 warm searches. Each trial used one synthetic history request and zero lookups. The 50,001-file source returned 50,000 records with partial coverage. Both drivers used Rust 1.93.1 and the same debug profile with debug information disabled. Their SHA-256 digests were `4afa7412ecd68ab5e53a03f6ba74cb089f413440f23a6d577f9c26a674cf67ff` for v4.2.1 (`4d2bc55a`) and `bbccc627b88842af74fd11b760e09a1e92fd6c46759b21ac47788feaeed8b989` for v4.5.0 (`5f1bddd1`). The native source, Cargo manifest and lockfile were identical between the measured v4.5.0 driver revision and candidate `80227f62`. Run `python3 scripts/measure-library-search.py --driver PATH --cold-runs 3 --warm-runs 20` for each revision. The JSON retains the individual RSS values.
+
+The browser runs served the v4.2.1 and v4.5.0 frontends from `4d2bc55a` and `80227f62`. Each repetition started fresh Chromium 151.0.7922.34, seeded up to 50,000 rows, applied a 20 ms fixture delay per search page, and waited for the first named result. v4.2.1 requested 40 pages at 10,000 files and 196 at the larger sizes. v4.5.0 requested one page at every size. The probe obtained the browser's process IDs from the Chromium DevTools Protocol and summed their macOS `ps` RSS before input, during the search at 100 ms intervals plus sampling time, and once after the first result became visible. The browser process sum can count shared pages more than once and polling can miss short peaks. Browser and native measurements used separate processes. Other local builds ran during this comparison.
+
+Reproduce on macOS by pointing the current [browser journey](../app/tests/visual/workspace-features.spec.ts) at each frontend's loopback development server with a single-worker Playwright configuration. Set `TD_WORKSPACE_MEASURE_RSS=1` and `TD_WORKSPACE_MEASURE_FILES` to each source count. Run `npm test -- --grep "the first matching library item becomes visible" --workers=1 --repeat-each=3` from `app` with the corresponding configuration. Each attachment contains its browser version, sample timestamps, RSS totals and observed process counts.
+
 ## Idle sync
 
 A separate 65-second full-scanner run used 256 files totaling 16 MiB per revision. Both drivers made two passive tree requests, made two readiness probes and finished with all 256 files synchronized. The v4.2.1 passive cycles took 1,489 and 1,300 ms. The roadmap cycles took 1,454 and 2,817 ms. Median wake time across five extra triggers rose from 1,258 ms to 3,499 ms in these runs. Repeat on an idle reference host with matched compiler profiles before making a performance claim or accepting the latency gate.
@@ -37,6 +56,12 @@ Each corpus was read through the real local HTTP listeners. These first runs use
 The first macOS mounted-client smoke mounted the synthetic folder read-only but stalled enumerating 100 files. The fixture processes were stopped, detachment was verified in the OS mount table and the temporary profile was removed. A bounded retry against the documented root URL also exceeded the 45-second enumeration deadline. The separate temporary volume was detached. The HTTP timings above exclude the mounted filesystem client.
 
 An independent WebDAV client, rclone 1.76.0 on Intel macOS, returned every expected filename and five-byte size in a controlled read-only catalog. One trial per corpus through the app’s retained-session WebDAV listener returned 100 files in 224 ms, 10,000 in 9,695 ms and 50,000 in 33,713 ms. At 50,001 source files it returned the expected 50,000 retained rows in 32,914 ms. The REST statistics marked that last corpus partial. The native driver supplied Telegram inventory and the client used an isolated configuration. Reproduce with `--clients --rclone PATH_TO_RCLONE` in the measurement script. [Client and WebDAV configuration](https://rclone.org/webdav/)
+
+## Local credential rotation and share lifetime
+
+On Intel macOS, a native E2E child started the application's normal REST and WebDAV settings commands with a disposable home directory, synthetic account and loopback-only clients. A protected REST file listing returned the expected fixture file with HTTP 200. After rotation at the same port the original key returned 401 and the replacement returned the same file with 200. A read-only WebDAV root `PROPFIND` returned a 207 multistatus document. After regenerating its connection link, the old URL returned 404 and the replacement returned 207.
+
+The client also opened two synthetic password-protected share links and verified the correct password on each, receiving the normal 302 redirect and authorization cookie. The owner's revoke command caused the first link selected for revocation to return 404. The independent link with a three-second TTL returned 410 after the server's wall clock passed its expiry. These journeys supplied synthetic Telegram inventory and persisted share records. File streaming from Telegram and installed client acceptance require their own evidence. [Native integration journey](../app/src-tauri/tests/native_e2e/integrations.rs)
 
 ## PDF discovery
 
