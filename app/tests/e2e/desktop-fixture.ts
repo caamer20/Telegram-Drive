@@ -19,6 +19,7 @@ export async function desktopFixture(page: Page, options: {
   update?: boolean;
   packageManaged?: boolean;
   signedOut?: boolean;
+  credentialRestart?: 'cmd_get_startup_health' | 'cmd_connect' | 'cmd_check_connection' | 'unauthorized';
   gatewaySeen?: boolean;
   /** Loopback port reported by the native startup check; defaults to the preferred port. */
   streamingPort?: number;
@@ -133,6 +134,17 @@ export async function desktopFixture(page: Page, options: {
           if (command === 'plugin:store|save') { if (state.saveFails) throw new Error('Storage unavailable'); persist(); return; }
           if (command === 'cmd_get_settings_sync_status') return {available:true,updated_at:1_790_000_000,device_id:'other-fixture-device',current_device:false};
           if (command === 'cmd_upload_settings_sync') return {available:true,updated_at:1_790_000_001,device_id:'this-fixture-device',current_device:true};
+          if (options.credentialRestart) {
+            if (command === 'cmd_store_api_hash') {
+              sessionStorage.setItem('fixture-secure-api-hash', args.apiHash);
+              return;
+            }
+            if (command === 'cmd_load_api_hash') return sessionStorage.getItem('fixture-secure-api-hash');
+            if (sessionStorage.getItem('fixture-interrupt-restore') === 'true') {
+              if (command === options.credentialRestart) throw new Error('Session restore is unavailable');
+              if (command === 'cmd_check_connection' && options.credentialRestart === 'unauthorized') return false;
+            }
+          }
           if (command === 'cmd_get_startup_health') {if(state.holdStartupHealth)await startupHealthGate;return { ready: true, sponsor_port: state.sponsorPort, streaming_port: options.streamingPort ?? 14201, streaming_port_is_fallback: (options.streamingPort ?? 14201) !== 14201 };}
           if (command === 'cmd_auth_qr_login') return 'tg://login?token=browser-fixture-only';
           if (command === 'cmd_auth_qr_poll') return { success: false };
