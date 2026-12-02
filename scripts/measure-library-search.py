@@ -89,7 +89,7 @@ def client_trial(call, root, count, repetitions, mount, retain_session, rclone):
         timings[name] = distribution(samples)
     if rclone:
         # Use an isolated config and pass the temporary URL only in the child environment.
-        env = {"PATH":os.defpath, "HOME":str(root), "RCLONE_CONFIG_FIXTURE_TYPE":"webdav",
+        env = {"PATH":os.defpath, "RCLONE_CACHE_DIR":str(root / "rclone-cache"), "RCLONE_CONFIG_FIXTURE_TYPE":"webdav",
                "RCLONE_CONFIG_FIXTURE_URL":dav_root, "RCLONE_CONFIG_FIXTURE_VENDOR":"other"}
         start = time.perf_counter()
         command = [str(rclone), "--config", os.devnull, "--retries", "1", "--low-level-retries", "1",
