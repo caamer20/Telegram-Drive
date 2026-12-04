@@ -26,6 +26,13 @@ export class PayPalSandbox {
   verificationUnavailable = false;
   verificationBodies = [];
   expectedRawEvent;
+  nextOrderRead;
+  holdNextOrderRead(orderId) {
+    const started = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    this.nextOrderRead = { orderId, started, reply };
+    return { started: started.promise, release: (ok = true) => reply.resolve(ok) };
+  }
   reset() {
     this.orders.clear();
     this.calls.length = 0;
@@ -84,6 +91,12 @@ export class PayPalSandbox {
         return Response.json({ id: order.id, status: 'COMPLETED' });
       }
       assert.equal(request.method, 'GET');
+      if (this.nextOrderRead?.orderId === order.id) {
+        const gate = this.nextOrderRead;
+        this.nextOrderRead = undefined;
+        gate.started.resolve();
+        if (!await gate.reply.promise) return Response.json({ error: 'interrupted provider read' }, { status: 503 });
+      }
       return Response.json(order);
     }
     if (url.pathname === '/v1/notifications/verify-webhook-signature') {
@@ -97,7 +110,7 @@ export class PayPalSandbox {
   }
 }
 
-export async function startService({ escrow, restoredSql, paypal = new PayPalSandbox() } = {}) {
+export async function startService({ escrow, restoredSql, ratelimits, paypal = new PayPalSandbox() } = {}) {
   const project = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
   const directory = await mkdtemp(join(tmpdir(), 'td-supporter-http-e2e-'));
   const privateKey = escrow ? createPrivateKey({ key: JSON.parse(escrow.signing), format: 'jwk' }) : generateKeyPairSync('ed25519').privateKey;
@@ -120,7 +133,7 @@ export async function startService({ escrow, restoredSql, paypal = new PayPalSan
   async function boot() {
     runtime = new Miniflare(convertV4MiniflareOptions({
       name: 'supporter-http-e2e', modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-08-10',
-      host: '127.0.0.1', port: 0, bindings: env, d1Databases: { DB: 'supporter-http-e2e-local' },
+      host: '127.0.0.1', port: 0, bindings: env, ratelimits, d1Databases: { DB: 'supporter-http-e2e-local' },
       rootPath: directory, resourcePersistencePath: join(directory, 'state'), resourceTmpPath: join(directory, 'runtime'),
       unsafeDevRegistryPath: join(directory, 'registry'), unsafeRegisterWorker: false, unsafeTriggerHandlers: true, cf: false, telemetry: { enabled: false },
       log: new Log(LogLevel.NONE), handleStructuredLogs: entry => logs.push(JSON.stringify(entry)),
@@ -140,8 +153,7 @@ export async function startService({ escrow, restoredSql, paypal = new PayPalSan
       await db.batch(statements.map(statement => db.prepare(statement)));
     } else {
       for (const migration of (await readdir(join(project, 'migrations'))).filter(name => name.endsWith('.sql')).sort()) {
-        // Migrations currently contain no triggers or quoted semicolons.
-        const statements = (await readFile(join(project, 'migrations', migration), 'utf8')).split(';').map(value => value.trim()).filter(Boolean);
+        const statements = unstable_splitSqlQuery(await readFile(join(project, 'migrations', migration), 'utf8'));
         await db.batch(statements.map(statement => db.prepare(statement)));
       }
     }
@@ -160,11 +172,12 @@ export async function startService({ escrow, restoredSql, paypal = new PayPalSan
     async request(path, { method = 'GET', body, raw, bearer, headers = {} } = {}) {
       return fetch(new URL(path, origin), {
         method, headers: { ...(body !== undefined || raw !== undefined ? { 'content-type': 'application/json' } : {}), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...headers },
+        ...(raw instanceof ReadableStream ? { duplex: 'half' } : {}),
         body: raw ?? (body === undefined ? undefined : JSON.stringify(body)), signal: AbortSignal.timeout(15_000), redirect: 'manual',
       });
     },
     async reset() {
-      await db.batch(['activation_challenges', 'entitlement_devices', 'checkout_claims', 'entitlements', 'webhook_events'].map(table => db.prepare(`DELETE FROM ${table}`)));
+      await db.batch(['activation_challenges', 'entitlement_devices', 'checkout_claims', 'entitlements', 'webhook_events', 'payment_revocations'].map(table => db.prepare(`DELETE FROM ${table}`)));
       paypal.reset();
       logs.length = 0;
     },

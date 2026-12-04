@@ -370,6 +370,80 @@ test('a capture-completed webhook verifies the original order through GET and ne
   assert.equal(creations().length, 1);
 });
 
+test('verified redelivery resumes an unfinished v1 event after restart and fences overlapping attempts', async () => {
+  const claim = await checkout();
+  service.paypal.complete(claim.orderId);
+  const event = { id: 'WH-INTERRUPTED', event_type: 'PAYMENT.CAPTURE.COMPLETED', resource: { supplementary_data: { related_ids: { order_id: claim.orderId } } } };
+  await service.sql('INSERT INTO webhook_events (id, event_type, received_at) VALUES (?,?,?)', [event.id, event.event_type, 1]);
+  await service.restart();
+  assert.deepEqual(await json(await webhook(event)), { status: 'activated' });
+  assert.deepEqual(await json(await webhook(event)), { status: 'duplicate' });
+  service.verifyToken((await json(await poll(claim))).entitlement_token, claim.owner);
+
+  for (const staleProviderSucceeded of [true, false]) {
+    const next = await checkout();
+    service.paypal.complete(next.orderId);
+    const delivery = { ...event, id: `WH-OVERLAP-${next.orderId}`, resource: { supplementary_data: { related_ids: { order_id: next.orderId } } } };
+    const oldRead = service.paypal.holdNextOrderRead(next.orderId);
+    const oldAttempt = webhook(delivery);
+    await oldRead.started;
+    let newRead;
+    try {
+      await error(await webhook(delivery), 503, 'WEBHOOK_PROCESSING_IN_PROGRESS');
+      await service.sql('UPDATE webhook_events SET lease_expires_at = 1 WHERE id = ?', [delivery.id]);
+      newRead = service.paypal.holdNextOrderRead(next.orderId);
+      const newAttempt = webhook(delivery);
+      await newRead.started;
+      oldRead.release(staleProviderSucceeded);
+      assert.ok((await oldAttempt).status >= 500);
+      await error(await webhook(delivery), 503, 'WEBHOOK_PROCESSING_IN_PROGRESS');
+      assert.equal((await row(next)).entitlement_id, null);
+      newRead.release();
+      assert.deepEqual(await json(await newAttempt), { status: 'activated' });
+      assert.deepEqual(await json(await webhook(delivery)), { status: 'duplicate' });
+      service.verifyToken((await json(await poll(next))).entitlement_token, next.owner);
+    } finally {
+      oldRead.release();
+      newRead?.release();
+    }
+  }
+  assert.equal(creations().length, 3);
+  assert.equal(captures().length, 0);
+});
+
+test('early and historical reversals survive restart and block only the matching receipt at first completion', async () => {
+  const other = await purchase();
+  for (const kind of ['capture', 'order', 'dispute']) {
+    const claim = await checkout();
+    const captureId = `CAPTURE${claim.orderId}`;
+    const references = kind === 'order' ? { order_id: claim.orderId } : { capture_id: captureId };
+    const event = kind === 'dispute'
+      ? { id: `WH-EARLY-${kind}`, event_type: 'CUSTOMER.DISPUTE.RESOLVED', resource: { dispute_outcome: { outcome_code: 'RESOLVED_BUYER_FAVOUR' }, disputed_transactions: [{ seller_transaction_id: captureId }] } }
+      : { id: `WH-EARLY-${kind}`, event_type: 'PAYMENT.CAPTURE.REFUNDED', resource: { id: 'REFUNDRESOURCE', status: 'COMPLETED', supplementary_data: { related_ids: references } } };
+    if (kind === 'order') {
+      // Deployed v1 finalized an unmatched reversal without storing its payment reference.
+      await service.sql("INSERT INTO webhook_events (id,event_type,received_at,processed_at,result) VALUES (?,?,1,1,'not_found')", [event.id,event.event_type]);
+    }
+    assert.deepEqual(await json(await webhook(event)), { status: 'recorded' });
+    assert.deepEqual(await json(await webhook(event)), { status: 'duplicate' });
+    await service.restart();
+    service.paypal.complete(claim.orderId);
+    const paid = { id: `WH-COMPLETES-${kind}`, event_type: 'PAYMENT.CAPTURE.COMPLETED', resource: { supplementary_data: { related_ids: { order_id: claim.orderId } } } };
+    const [completion, receipt] = await Promise.all([webhook(paid), poll(claim)]);
+    assert.deepEqual(await json(completion), { status: 'revoked' });
+    await error(receipt, 403, 'ENTITLEMENT_NOT_ACTIVE');
+    const returned = await service.request(`/checkout/return?claim=${claim.claim_id}&token=${claim.orderId}`);
+    assert.equal(returned.status, 403);
+    const [entitlement] = await service.sql('SELECT * FROM entitlements WHERE paypal_order_id = ?', [claim.orderId]);
+    assert.equal(entitlement.status, 'revoked');
+    assert.equal(entitlement.paypal_capture_id, captureId);
+    await error(await poll(claim), 403, 'ENTITLEMENT_NOT_ACTIVE');
+    await json(await refresh(await refreshBody(other)));
+  }
+  assert.equal(creations().length, 4);
+  assert.equal(captures().length, 0);
+});
+
 for (const eventType of ['PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED', 'CUSTOMER.DISPUTE.RESOLVED']) {
   test(`${eventType} revokes only the matching purchase and blocks refresh and recovery`, async () => {
     const receipt = await purchase();
@@ -403,7 +477,7 @@ test('seller-favour disputes preserve activation and private payment/client data
   await service.request('/v1/challenge', { method: 'POST', bearer: 'invalid-token-for-privacy-test' });
   assert.ok(service.logs.length > 0, 'The local runtime must capture actual Worker logs');
   const rows = [];
-  for (const table of ['checkout_claims', 'entitlements', 'entitlement_devices', 'activation_challenges', 'webhook_events']) rows.push(await service.sql(`SELECT * FROM ${table}`));
+  for (const table of ['checkout_claims', 'entitlements', 'entitlement_devices', 'activation_challenges', 'webhook_events', 'payment_revocations']) rows.push(await service.sql(`SELECT * FROM ${table}`));
   const persisted = JSON.stringify(rows);
   const logs = service.logs.join('\n');
   for (const secret of ['payer-private@example.invalid', 'webhook-private@example.invalid', 'private-telegram-987654321', 'private-family-photo.jpg', '192.0.2.123', receipt.claim_secret, receipt.recovery_code, receipt.entitlement_token, service.env.RECOVERY_LOOKUP_KEY, service.env.RECOVERY_ENCRYPTION_KEY, JSON.parse(service.env.ENTITLEMENT_SIGNING_JWK).d]) {
@@ -411,4 +485,49 @@ test('seller-favour disputes preserve activation and private payment/client data
     assert.ok(!logs.includes(secret), 'Worker logs must not expose private provider or client material');
   }
   assert.ok(persisted.includes(hash(receipt.owner.encoded)), 'Only the public device identity should be retained');
+});
+
+for (const [route, maxBytes] of [
+  ['checkout', 16384], ['activate', 16384], ['refresh', 16384], ['paypal/webhook', 262144],
+]) {
+  test(`request limits count streamed UTF-8 bytes on ${route} before any external side effect`, async () => {
+    const api = '/v1/' + route;
+    const json = '{"note":"é"}';
+    const atLimit = json + ' '.repeat(maxBytes - Buffer.byteLength(json));
+    const send = raw => service.request(api, { method: 'POST', raw });
+    const exact = await send(atLimit);
+    assert.equal(exact.status, 400); // Within the cap, fails ordinary field validation.
+    await error(await send(atLimit + ' '), 413, 'PAYLOAD_TOO_LARGE');
+    const bytes = Buffer.from(atLimit + ' ');
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, maxBytes));
+        controller.enqueue(bytes.subarray(maxBytes));
+        controller.close();
+      },
+    });
+    await error(await send(stream), 413, 'PAYLOAD_TOO_LARGE');
+    assert.equal(service.paypal.calls.length, 0);
+    assert.deepEqual(await service.sql('SELECT id FROM checkout_claims'), []);
+    assert.deepEqual(await service.sql('SELECT * FROM webhook_events'), []);
+  });
+}
+
+test('request limits isolate client addresses and cover activation, checkout and both refresh routes', async t => {
+  const ratelimits = Object.fromEntries(['CHECKOUT_LIMITER', 'ACTIVATE_LIMITER', 'REFRESH_LIMITER']
+    .map((name, i) => [name, { namespace_id: String(i + 1), simple: { limit: 1, period: 60 } }]));
+  const limited = await startService({ ratelimits });
+  t.after(() => limited.close());
+  for (const [i, route] of ['activate', 'checkout', 'challenge', 'refresh'].entries()) {
+    const send = ip => limited.request('/v1/' + route, {
+      method: 'POST', body: {}, headers: { 'cf-connecting-ip': ip },
+    });
+    const ip = '192.0.2.' + (i + 1);
+    const ordinary = route === 'challenge' ? 401 : 400;
+    assert.equal((await send(ip)).status, ordinary);
+    await error(await send(ip), 429, 'RATE_LIMITED');
+    assert.equal((await send('198.51.100.' + (i + 1))).status, ordinary);
+  }
+  assert.equal(limited.paypal.calls.length, 0);
+  assert.deepEqual(await limited.sql('SELECT id FROM checkout_claims'), []);
 });

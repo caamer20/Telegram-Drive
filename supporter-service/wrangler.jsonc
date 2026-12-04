@@ -4,6 +4,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-08-10",
   "workers_dev": true,
+  "ratelimits": [
+    { "name": "CHECKOUT_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "ACTIVATE_LIMITER", "namespace_id": "1002", "simple": { "limit": 10, "period": 60 } },
+    { "name": "REFRESH_LIMITER", "namespace_id": "1003", "simple": { "limit": 30, "period": 60 } }
+  ],
   "triggers": {
     "crons": ["17 3 * * *"]
   },

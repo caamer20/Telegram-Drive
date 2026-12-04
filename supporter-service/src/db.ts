@@ -43,25 +43,6 @@ export async function markCheckoutCancelled(env: Env, claimId: string): Promise<
   `).bind(claimId).run();
 }
 
-export async function beginCheckoutCompletion(env: Env, claimId: string, now: number, verifiedCompletedCapture = false): Promise<boolean> {
-  const result = await env.DB.prepare(`
-    UPDATE checkout_claims SET status = 'processing', processing_started_at = ?
-    WHERE id = ? AND (
-      status IN ('creating', 'pending')
-      OR (status = 'processing' AND processing_started_at < ?)
-      OR (? = 1 AND status IN ('expired', 'cancelled', 'failed'))
-    )
-  `).bind(now, claimId, now - 60, verifiedCompletedCapture ? 1 : 0).run();
-  return (result.meta.changes ?? 0) === 1;
-}
-
-export async function releaseCheckoutCompletion(env: Env, claimId: string): Promise<void> {
-  await env.DB.prepare(`
-    UPDATE checkout_claims SET status = 'pending', processing_started_at = NULL
-    WHERE id = ? AND status = 'processing'
-  `).bind(claimId).run();
-}
-
 /** Explicit durable-client acknowledgement; a status GET is never proof of storage. */
 export async function acknowledgeCheckoutReceipt(env: Env, claimId: string, acknowledgedAt: number): Promise<void> {
   await env.DB.prepare(`
@@ -93,43 +74,53 @@ export async function completeCheckout(
     recoveryNonce: string;
     completedAt: number;
   },
+  lease?: WebhookLease,
 ): Promise<void> {
-  const existing = await getCheckoutClaim(env, details.claim.id);
-  if (existing?.status === 'completed') return;
   if (!details.claim.paypal_order_id) throw new Error('Checkout order is missing');
-
+  // Concurrent status, return, and webhook requests can all observe a paid
+  // order. Only one batch can insert its new entitlement and commit its receipt.
   await env.DB.batch([
     env.DB.prepare(`
-      INSERT OR IGNORE INTO entitlements (
+      INSERT INTO entitlements (
         id, paypal_order_id, paypal_capture_id, status, amount, currency,
         recovery_lookup_hash, terms_version, created_at
-      ) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?)
+      ) SELECT ?, paypal_order_id, ?, 'active', ?, ?, ?, terms_version, ?
+      FROM checkout_claims WHERE id = ? AND paypal_order_id = ? AND status <> 'completed'
+        AND (? IS NULL OR EXISTS (
+          SELECT 1 FROM webhook_events WHERE id = ? AND lease_token = ? AND processed_at IS NULL
+        ))
     `).bind(
       details.entitlementId,
-      details.claim.paypal_order_id,
       details.captureId,
       details.amount,
       details.currency,
       details.recoveryLookupHash,
-      details.claim.terms_version,
       details.completedAt,
+      details.claim.id,
+      details.claim.paypal_order_id,
+      lease?.id ?? null,
+      lease?.id ?? null,
+      lease?.token ?? null,
     ),
     env.DB.prepare(`
-      INSERT OR IGNORE INTO entitlement_devices (
+      INSERT INTO entitlement_devices (
         entitlement_id, device_key_hash, device_public_key, activated_at, last_refreshed_at
-      ) VALUES (?, ?, ?, ?, ?)
+      ) SELECT id, ?, ?, ?, ? FROM entitlements WHERE id = ? AND status = 'active'
     `).bind(
-      details.entitlementId,
       details.claim.device_key_hash,
       details.claim.device_public_key,
       details.completedAt,
       details.completedAt,
+      details.entitlementId,
     ),
     env.DB.prepare(`
       UPDATE checkout_claims
-      SET status = 'completed', completed_at = ?, entitlement_id = ?,
-          recovery_ciphertext = ?, recovery_nonce = ?, error_code = NULL
-      WHERE id = ? AND status = 'processing'
+      SET status = 'completed', completed_at = ?1, entitlement_id = ?2,
+          recovery_ciphertext = CASE WHEN entitlements.status = 'active' THEN ?3 END,
+          recovery_nonce = CASE WHEN entitlements.status = 'active' THEN ?4 END,
+          error_code = NULL, processing_started_at = NULL
+      FROM entitlements WHERE checkout_claims.id = ?5 AND entitlements.id = ?2
+        AND checkout_claims.status <> 'completed' AND entitlements.paypal_order_id = checkout_claims.paypal_order_id
     `).bind(
       details.completedAt,
       details.entitlementId,
@@ -152,6 +143,13 @@ export async function getDevice(env: Env, entitlementId: string, deviceKeyHash: 
   return env.DB.prepare(`
     SELECT * FROM entitlement_devices WHERE entitlement_id = ? AND device_key_hash = ?
   `).bind(entitlementId, deviceKeyHash).first<DeviceRow>();
+}
+
+export async function deviceHasActiveEntitlement(env: Env, entitlementId: string, deviceKeyHash: string): Promise<boolean> {
+  return Boolean(await env.DB.prepare(`
+    SELECT 1 FROM entitlement_devices d JOIN entitlements e ON d.entitlement_id = e.id
+    WHERE e.id = ? AND e.status = 'active' AND d.device_key_hash = ? AND d.revoked_at IS NULL
+  `).bind(entitlementId, deviceKeyHash).first());
 }
 
 export type DeviceAdmission = 'admitted' | 'limit_reached' | 'entitlement_inactive';
@@ -229,39 +227,72 @@ export async function consumeChallenge(
   return (result.meta.changes ?? 0) === 1;
 }
 
-export async function recordWebhook(env: Env, eventId: string, eventType: string, now: number): Promise<boolean> {
-  const result = await env.DB.prepare(`
-    INSERT OR IGNORE INTO webhook_events (id, event_type, received_at)
-    VALUES (?, ?, ?)
-  `).bind(eventId, eventType, now).run();
-  return (result.meta.changes ?? 0) === 1;
+export interface WebhookLease { id: string; token: string }
+export interface RevokedPayments { kind: 'capture' | 'order'; ids: string[] }
+
+const WEBHOOK_LEASE_SECONDS = 120;
+
+export async function reserveWebhook(
+  env: Env, id: string, eventType: string, now: number, repairUnmatched: boolean,
+): Promise<WebhookLease | 'duplicate' | 'busy'> {
+  const token = crypto.randomUUID();
+  const [acquired, current] = await env.DB.batch<{ processed_at: number | null }>([
+    env.DB.prepare(`
+      INSERT INTO webhook_events (id, event_type, received_at, lease_token, lease_expires_at)
+      VALUES (?1, ?2, ?3, ?4, ?5)
+      ON CONFLICT(id) DO UPDATE SET lease_token = excluded.lease_token,
+        lease_expires_at = excluded.lease_expires_at, processed_at = NULL, result = NULL
+      WHERE event_type = excluded.event_type AND (
+        (processed_at IS NULL AND COALESCE(lease_expires_at, received_at + ?6) <= ?3)
+        OR (?7 = 1 AND result = 'not_found')
+      )
+    `).bind(id, eventType, now, token, now + WEBHOOK_LEASE_SECONDS, WEBHOOK_LEASE_SECONDS, repairUnmatched ? 1 : 0),
+    env.DB.prepare('SELECT processed_at FROM webhook_events WHERE id = ?').bind(id),
+  ]);
+  if (acquired?.meta.changes === 1) return { id, token };
+  return current?.results[0]?.processed_at != null ? 'duplicate' : 'busy';
 }
 
-export async function finishWebhook(env: Env, eventId: string, result: string, now: number): Promise<void> {
-  await env.DB.prepare(`
-    UPDATE webhook_events SET processed_at = ?, result = ? WHERE id = ?
-  `).bind(now, result, eventId).run();
+export async function finishWebhook(env: Env, lease: WebhookLease, result: string, now: number): Promise<void> {
+  const written = await env.DB.prepare(`
+    UPDATE webhook_events SET processed_at = ?, result = ?, lease_token = NULL, lease_expires_at = NULL
+    WHERE id = ? AND lease_token = ? AND processed_at IS NULL
+  `).bind(now, result, lease.id, lease.token).run();
+  if (written.meta.changes !== 1) throw new Error('WEBHOOK_LEASE_LOST');
 }
 
-export async function discardWebhook(env: Env, eventId: string): Promise<void> {
-  await env.DB.prepare('DELETE FROM webhook_events WHERE id = ? AND processed_at IS NULL').bind(eventId).run();
+export async function discardWebhook(env: Env, lease: WebhookLease): Promise<void> {
+  await env.DB.prepare('DELETE FROM webhook_events WHERE id = ? AND lease_token = ? AND processed_at IS NULL')
+    .bind(lease.id, lease.token).run();
 }
 
-export async function revokeEntitlementByCapture(env: Env, captureId: string, reason: string, now: number): Promise<boolean> {
-  const result = await env.DB.prepare(`
-    UPDATE entitlements SET status = 'revoked', revoked_at = ?, revocation_reason = ?
-    WHERE paypal_capture_id = ? AND status = 'active'
-  `).bind(now, reason, captureId).run();
-  return (result.meta.changes ?? 0) === 1;
-}
-
-
-export async function revokeEntitlementByOrder(env: Env, orderId: string, reason: string, now: number): Promise<boolean> {
-  const result = await env.DB.prepare(`
-    UPDATE entitlements SET status = 'revoked', revoked_at = ?, revocation_reason = ?
-    WHERE paypal_order_id = ? AND status = 'active'
-  `).bind(now, reason, orderId).run();
-  return (result.meta.changes ?? 0) === 1;
+export async function recordPaymentReversal(
+  env: Env, lease: WebhookLease, payments: RevokedPayments, reason: string, now: number,
+): Promise<string> {
+  const ids = JSON.stringify(payments.ids);
+  // Both statements are fenced by the same lease. The ledger triggers reconcile
+  // either arrival order inside the purchase or reversal write transaction.
+  const [, finished] = await env.DB.batch<{ result: string }>([
+    env.DB.prepare(`
+      INSERT OR IGNORE INTO payment_revocations (reference_type, payment_id, reason, recorded_at)
+      SELECT ?, value, ?, ? FROM json_each(?) WHERE EXISTS (
+        SELECT 1 FROM webhook_events WHERE id = ? AND lease_token = ? AND processed_at IS NULL
+      )
+    `).bind(payments.kind, reason, now, ids, lease.id, lease.token),
+    env.DB.prepare(`
+      UPDATE webhook_events SET processed_at = ?1, lease_token = NULL, lease_expires_at = NULL,
+        result = CASE WHEN EXISTS (
+          SELECT 1 FROM entitlements WHERE status = 'revoked' AND (
+            (?2 = 'capture' AND paypal_capture_id IN (SELECT value FROM json_each(?3)))
+            OR (?2 = 'order' AND paypal_order_id IN (SELECT value FROM json_each(?3)))
+          )
+        ) THEN 'revoked' ELSE 'recorded' END
+      WHERE id = ?4 AND lease_token = ?5 AND processed_at IS NULL RETURNING result
+    `).bind(now, payments.kind, ids, lease.id, lease.token),
+  ]);
+  const result = finished?.results[0]?.result;
+  if (!result) throw new Error('WEBHOOK_LEASE_LOST');
+  return result;
 }
 
 export async function cleanupExpiredRecords(env: Env, now: number): Promise<void> {

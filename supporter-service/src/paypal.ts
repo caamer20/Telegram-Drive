@@ -120,6 +120,8 @@ export async function getPayPalOrder(env: Env, orderId: string): Promise<PayPalO
 }
 
 export async function captureAndGetPayPalOrder(env: Env, orderId: string): Promise<PayPalOrder> {
+  const existing = await getPayPalOrder(env, orderId);
+  if (existing.status === 'COMPLETED') return existing;
   try {
     await capturePayPalOrder(env, orderId);
   } catch {

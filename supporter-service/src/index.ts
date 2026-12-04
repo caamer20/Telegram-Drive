@@ -1,11 +1,11 @@
 import {
   acknowledgeCheckoutReceipt,
   activateDevice,
-  beginCheckoutCompletion,
   cleanupExpiredRecords,
   completeCheckout,
   consumeChallenge,
   createChallenge,
+  deviceHasActiveEntitlement,
   discardWebhook,
   findEntitlementByRecoveryHash,
   finishWebhook,
@@ -17,11 +17,11 @@ import {
   markCheckoutCancelled,
   markCheckoutFailed,
   markCheckoutPending,
-  recordWebhook,
-  releaseCheckoutCompletion,
-  revokeEntitlementByCapture,
-  revokeEntitlementByOrder,
+  recordPaymentReversal,
+  reserveWebhook,
   touchDevice,
+  type RevokedPayments,
+  type WebhookLease,
 } from './db';
 import {
   decodeBase64Url,
@@ -83,6 +83,7 @@ interface RefreshRequest {
 interface PayPalWebhookEvent {
   id?: unknown;
   event_type?: unknown;
+  resource_type?: unknown;
   resource?: Record<string, unknown>;
 }
 
@@ -105,18 +106,42 @@ function errorResponse(code: string, status: number, message: string): Response 
   return json({ error: { code, message } }, status);
 }
 
-async function readJson<T>(request: Request): Promise<T> {
+const MAX_API_BODY_BYTES = 16_384;
+const MAX_WEBHOOK_BODY_BYTES = 262_144;
+
+async function readBoundedText(request: Request, maxBytes: number): Promise<string> {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
     throw new Error('CONTENT_TYPE_REQUIRED');
   }
-  return request.json() as Promise<T>;
+  if (Number(request.headers.get('content-length')) > maxBytes) throw new Error('PAYLOAD_TOO_LARGE');
+  const reader = request.body?.getReader();
+  if (!reader) return '';
+  const bytes = new Uint8Array(maxBytes);
+  let length = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value.byteLength > maxBytes - length) {
+        void reader.cancel().catch(() => {});
+        throw new Error('PAYLOAD_TOO_LARGE');
+      }
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  // Decode once so split UTF-8 code points and raw webhook JSON survive intact.
+  return new TextDecoder().decode(bytes.subarray(0, length));
+}
+
+async function readJson<T>(request: Request): Promise<T> {
+  return JSON.parse(await readBoundedText(request, MAX_API_BODY_BYTES)) as T;
 }
 
 async function readRawJson<T>(request: Request): Promise<{ raw: string; parsed: T }> {
-  if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
-    throw new Error('CONTENT_TYPE_REQUIRED');
-  }
-  const raw = await request.text();
+  const raw = await readBoundedText(request, MAX_WEBHOOK_BODY_BYTES);
   return { raw, parsed: JSON.parse(raw) as T };
 }
 
@@ -140,7 +165,15 @@ function bearerToken(request: Request): string | null {
 
 async function authorizeClaim(request: Request, claim: CheckoutClaimRow): Promise<boolean> {
   const secret = bearerToken(request);
-  return secret !== null && await sha256(secret) === claim.claim_secret_hash;
+  if (secret === null) return false;
+  const encoder = new TextEncoder();
+  const actual = encoder.encode(await sha256(secret));
+  const expected = encoder.encode(claim.claim_secret_hash);
+  // Workerd extends the standard WebWorker SubtleCrypto interface.
+  if (!('timingSafeEqual' in crypto.subtle) || typeof crypto.subtle.timingSafeEqual !== 'function') {
+    throw new Error('TIMING_SAFE_COMPARISON_UNAVAILABLE');
+  }
+  return actual.byteLength === expected.byteLength && crypto.subtle.timingSafeEqual(actual, expected) === true;
 }
 
 function entitlementClaims(env: Env, entitlementId: string, deviceKeyHash: string, termsVersion: string): EntitlementClaims {
@@ -161,11 +194,12 @@ function entitlementClaims(env: Env, entitlementId: string, deviceKeyHash: strin
 
 async function issueActiveToken(env: Env, entitlementId: string, deviceKeyHash: string): Promise<string> {
   const entitlement = await getEntitlement(env, entitlementId);
-  const device = await getDevice(env, entitlementId, deviceKeyHash);
-  if (!entitlement || entitlement.status !== 'active' || !device || device.revoked_at !== null) {
+  if (!entitlement || entitlement.status !== 'active') {
     throw new Error('ENTITLEMENT_NOT_ACTIVE');
   }
-  return issueEntitlementToken(env, entitlementClaims(env, entitlement.id, deviceKeyHash, entitlement.terms_version));
+  const token = await issueEntitlementToken(env, entitlementClaims(env, entitlement.id, deviceKeyHash, entitlement.terms_version));
+  if (!await deviceHasActiveEntitlement(env, entitlement.id, deviceKeyHash)) throw new Error('ENTITLEMENT_NOT_ACTIVE');
+  return token;
 }
 
 function recoveryCode(): string {
@@ -179,41 +213,21 @@ function normalizedRecoveryCode(value: string): string {
   return value.toUpperCase().replace(/[^A-Z2-9]/g, '');
 }
 
-async function finalizePaidOrder(env: Env, claim: CheckoutClaimRow, order: PayPalOrder): Promise<CheckoutClaimRow> {
-  const current = await getCheckoutClaim(env, claim.id);
-  if (current?.status === 'completed') return current;
+async function finalizePaidOrder(env: Env, claim: CheckoutClaimRow, order: PayPalOrder, lease?: WebhookLease): Promise<CheckoutClaimRow> {
+  if (claim.status === 'completed') return claim;
   if (!claim.paypal_order_id || order.id !== claim.paypal_order_id) throw new Error('ORDER_MISMATCH');
   const capture = validateCompletedOrder(env, order, claim.id);
-  const startedAt = nowSeconds();
-  if (!await beginCheckoutCompletion(env, claim.id, startedAt, true)) {
-    const latest = await getCheckoutClaim(env, claim.id);
-    if (latest?.status === 'completed') return latest;
-    throw new Error('CHECKOUT_FINALIZATION_IN_PROGRESS');
-  }
-  try {
-    const processingClaim = await getCheckoutClaim(env, claim.id);
-    if (!processingClaim) throw new Error('CHECKOUT_NOT_FOUND');
-    const code = recoveryCode();
-    const normalizedCode = normalizedRecoveryCode(code);
-    const encrypted = await encryptRecoveryCode(env, code);
-    await completeCheckout(env, {
-      claim: processingClaim,
-      entitlementId: crypto.randomUUID(),
-      captureId: capture.id,
-      amount: capture.amount.value,
-      currency: capture.amount.currency_code,
-      recoveryLookupHash: await recoveryLookupHash(env, normalizedCode),
-      recoveryCiphertext: encrypted.ciphertext,
-      recoveryNonce: encrypted.nonce,
-      completedAt: nowSeconds(),
-    });
-    const completed = await getCheckoutClaim(env, claim.id);
-    if (!completed || completed.status !== 'completed') throw new Error('CHECKOUT_FINALIZATION_FAILED');
-    return completed;
-  } catch (error) {
-    await releaseCheckoutCompletion(env, claim.id);
-    throw error;
-  }
+  const code = recoveryCode();
+  const encrypted = await encryptRecoveryCode(env, code);
+  await completeCheckout(env, {
+    claim, entitlementId: crypto.randomUUID(), captureId: capture.id,
+    amount: capture.amount.value, currency: capture.amount.currency_code,
+    recoveryLookupHash: await recoveryLookupHash(env, normalizedRecoveryCode(code)),
+    recoveryCiphertext: encrypted.ciphertext, recoveryNonce: encrypted.nonce, completedAt: nowSeconds(),
+  }, lease);
+  const completed = await getCheckoutClaim(env, claim.id);
+  if (!completed || completed.status !== 'completed') throw new Error('CHECKOUT_FINALIZATION_FAILED');
+  return completed;
 }
 
 async function beginCheckout(request: Request, env: Env): Promise<Response> {
@@ -280,11 +294,11 @@ async function checkoutStatus(request: Request, env: Env, claimId: string): Prom
     return json({ status: 'pending', claim_id: claim.id, unpaid_final: false, error_code: claim.error_code, expires_at: claim.expires_at, approval_url: approvalUrl });
   }
 
-  const token = await issueActiveToken(env, claim.entitlement_id, claim.device_key_hash);
   let code: string | undefined;
   if (claim.recovery_ciphertext && claim.recovery_nonce) {
     code = await decryptRecoveryCode(env, claim.recovery_ciphertext, claim.recovery_nonce);
   }
+  const token = await issueActiveToken(env, claim.entitlement_id, claim.device_key_hash);
   return json({ status: 'completed', claim_id: claim.id, entitlement_token: token, recovery_code: code });
 }
 
@@ -339,10 +353,10 @@ async function handleCheckoutReturn(url: URL, env: Env): Promise<Response> {
   const claim = await getCheckoutClaim(env, claimId);
   if (!claim || claim.paypal_order_id !== orderId) return html(checkoutResultHtml('Checkout could not be verified', 'The payment did not match this activation request.', false), 400);
   try {
-    const order = claim.status === 'completed'
-      ? await getPayPalOrder(env, orderId)
-      : await captureAndGetPayPalOrder(env, orderId);
-    await finalizePaidOrder(env, claim, order);
+    const completed = claim.status === 'completed' ? claim : await finalizePaidOrder(env, claim, await captureAndGetPayPalOrder(env, orderId));
+    if (!completed.entitlement_id || (await getEntitlement(env, completed.entitlement_id))?.status !== 'active') {
+      return html(checkoutResultHtml('Supporter activation unavailable', 'This payment has been reversed. Return to Telegram Drive or contact support about the original purchase.', false), 403);
+    }
     return html(checkoutResultHtml('Supporter activation confirmed', 'Your payment was verified. Return to Telegram Drive to finish activation and save your recovery code.', true));
   } catch (error) {
     console.error('Unable to complete checkout', error);
@@ -426,7 +440,7 @@ export function relatedPaymentIds(resource: Record<string, unknown> | undefined)
   const captureId = typeof supplementary?.related_ids?.capture_id === 'string'
     ? supplementary.related_ids.capture_id
     : typeof disputedCaptureId === 'string' ? disputedCaptureId
-    : linkedCaptureId ?? (typeof resource.id === 'string' && typeof resource.status === 'string' ? resource.id : undefined);
+    : linkedCaptureId;
   const orderId = typeof supplementary?.related_ids?.order_id === 'string'
     ? supplementary.related_ids.order_id
     : linkedOrderId;
@@ -442,6 +456,25 @@ export function disputeRevokesAccess(resource: Record<string, unknown> | undefin
   ].includes(outcome);
 }
 
+function reversalReferences(event: PayPalWebhookEvent): RevokedPayments | null {
+  const dispute = event.event_type === 'CUSTOMER.DISPUTE.RESOLVED' && disputeRevokesAccess(event.resource);
+  if (!dispute && event.event_type !== 'PAYMENT.CAPTURE.REFUNDED' && event.event_type !== 'PAYMENT.CAPTURE.REVERSED') return null;
+  const resource = event.resource;
+  if (dispute && Array.isArray(resource?.disputed_transactions)) {
+    const ids = resource.disputed_transactions.map(transaction => transaction?.seller_transaction_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (ids.length) return { kind: 'capture', ids };
+  }
+  const { captureId, orderId } = relatedPaymentIds(resource);
+  if (captureId) return { kind: 'capture', ids: [captureId] };
+  // A refund's own resource ID may identify the refund rather than the capture.
+  const captureResource = event.resource_type === 'capture' || event.event_type === 'PAYMENT.CAPTURE.REVERSED'
+    || resource?.status === 'REFUNDED' || resource?.status === 'PARTIALLY_REFUNDED';
+  if (captureResource && typeof resource?.id === 'string' && resource.id) return { kind: 'capture', ids: [resource.id] };
+  if (orderId) return { kind: 'order', ids: [orderId] };
+  throw new Error('REVERSAL_PAYMENT_REFERENCE_MISSING');
+}
+
 async function processWebhook(request: Request, env: Env): Promise<Response> {
   const { raw, parsed } = await readRawJson<unknown>(request);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -454,46 +487,61 @@ async function processWebhook(request: Request, env: Env): Promise<Response> {
   if (verification.status === 'unavailable') {
     return errorResponse('WEBHOOK_VERIFICATION_UNAVAILABLE', 503, 'PayPal verification is temporarily unavailable. Webhook delivery should be retried.');
   }
-  if (!await recordWebhook(env, event.id, event.event_type, nowSeconds())) return json({ status: 'duplicate' });
+  const references = reversalReferences(event);
+  const lease = await reserveWebhook(env, event.id, event.event_type, nowSeconds(), references !== null);
+  if (lease === 'duplicate') return json({ status: 'duplicate' });
+  if (lease === 'busy') return errorResponse('WEBHOOK_PROCESSING_IN_PROGRESS', 503, 'A verified delivery is being processed. Retry delivery.');
 
   let result = 'ignored';
   try {
-    if (event.event_type === 'CHECKOUT.ORDER.APPROVED') {
-      const orderId = typeof event.resource?.id === 'string' ? event.resource.id : undefined;
-      const claim = orderId ? await getCheckoutByOrder(env, orderId) : null;
-      if (claim && claim.status !== 'completed') {
-        await finalizePaidOrder(env, claim, await captureAndGetPayPalOrder(env, orderId!));
-        result = 'activated';
-      }
-    } else if (event.event_type === 'PAYMENT.CAPTURE.COMPLETED') {
-      const { orderId } = relatedPaymentIds(event.resource);
-      const claim = orderId ? await getCheckoutByOrder(env, orderId) : null;
-      if (claim && claim.status !== 'completed') {
-        await finalizePaidOrder(env, claim, await getPayPalOrder(env, orderId!));
-        result = 'activated';
-      }
-    } else if (
-      ['PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED'].includes(event.event_type)
-      || (event.event_type === 'CUSTOMER.DISPUTE.RESOLVED' && disputeRevokesAccess(event.resource))
-    ) {
-      const { captureId, orderId } = relatedPaymentIds(event.resource);
-      const reason = event.event_type.toLowerCase().replaceAll('.', '_');
-      const revoked = captureId
-        ? await revokeEntitlementByCapture(env, captureId, reason, nowSeconds())
-        : orderId ? await revokeEntitlementByOrder(env, orderId, reason, nowSeconds()) : false;
-      result = revoked ? 'revoked' : 'not_found';
+    if (references) {
+      result = await recordPaymentReversal(env, lease, references, event.event_type.toLowerCase().replaceAll('.', '_'), nowSeconds());
+      return json({ status: result });
     }
-    await finishWebhook(env, event.id, result, nowSeconds());
+    if (event.event_type === 'CHECKOUT.ORDER.APPROVED' || event.event_type === 'PAYMENT.CAPTURE.COMPLETED') {
+      const approved = event.event_type === 'CHECKOUT.ORDER.APPROVED';
+      const orderId = approved ? event.resource?.id : relatedPaymentIds(event.resource).orderId;
+      if (typeof orderId !== 'string' || !orderId) throw new Error('PAYMENT_ORDER_REFERENCE_MISSING');
+      const claim = await getCheckoutByOrder(env, orderId);
+      if (claim) {
+        let completed = claim;
+        if (claim.status !== 'completed') {
+          const order = approved ? await captureAndGetPayPalOrder(env, orderId) : await getPayPalOrder(env, orderId);
+          completed = await finalizePaidOrder(env, claim, order, lease);
+          result = 'activated';
+        }
+        if (!completed.entitlement_id) throw new Error('CHECKOUT_FINALIZATION_FAILED');
+        if ((await getEntitlement(env, completed.entitlement_id))?.status === 'revoked') result = 'revoked';
+      }
+    }
+    await finishWebhook(env, lease, result, nowSeconds());
     return json({ status: result });
   } catch (error) {
     console.error('Webhook processing failed', event.id, error);
-    await discardWebhook(env, event.id);
+    await discardWebhook(env, lease);
     return errorResponse('WEBHOOK_PROCESSING_FAILED', 500, 'Webhook will be retried.');
+  }
+}
+
+function limiterFor(path: string, env: Env) {
+  switch (path) {
+    case '/v1/checkout': return env.CHECKOUT_LIMITER;
+    case '/v1/activate': return env.ACTIVATE_LIMITER;
+    case '/v1/challenge':
+    case '/v1/refresh': return env.REFRESH_LIMITER;
   }
 }
 
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
+  const limiter = request.method === 'POST' ? limiterFor(url.pathname, env) : undefined;
+  if (limiter) {
+    // Cloudflare supplies this address. Never persist it to D1 or log it.
+    const key = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (!(await limiter.limit({ key })).success) {
+      return errorResponse('RATE_LIMITED', 429, 'Too many requests. Try again shortly.');
+    }
+  }
   if (request.method === 'GET' && url.pathname === '/health') {
     return json({
       status: 'ok',
@@ -529,6 +577,7 @@ export default {
       return await route(request, env);
     } catch (error) {
       const code = error instanceof Error ? error.message : 'UNKNOWN_ERROR';
+      if (code === 'PAYLOAD_TOO_LARGE') return errorResponse(code, 413, 'Request body is too large.');
       if (code === 'CONTENT_TYPE_REQUIRED') return errorResponse(code, 415, 'Content-Type must be application/json.');
       if (code === 'ENTITLEMENT_NOT_ACTIVE') return errorResponse(code, 403, 'This entitlement or device is no longer active.');
       if (error instanceof SyntaxError) return errorResponse('INVALID_JSON', 400, 'Request body is not valid JSON.');

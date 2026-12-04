@@ -1,4 +1,11 @@
+interface RequestLimiter {
+  limit(input: { key: string }): Promise<{ success: boolean }>;
+}
+
 export interface Env {
+  CHECKOUT_LIMITER?: RequestLimiter;
+  ACTIVATE_LIMITER?: RequestLimiter;
+  REFRESH_LIMITER?: RequestLimiter;
   DB: D1Database;
   PAYPAL_ENVIRONMENT: 'sandbox' | 'live';
   PAYPAL_CLIENT_ID: string;
