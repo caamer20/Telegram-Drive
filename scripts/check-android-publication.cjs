@@ -4,7 +4,7 @@
 // Only compiled Android binaries are published, as assets of the separate
 // Android release, never as repository content. See AGENTS.md.
 //
-// Usage: node scripts/check-android-publication.cjs [--repo DIR] [--range REV..REV] [--tracked-only] [--strict]
+// Usage: node scripts/check-android-publication.cjs [--repo DIR] [--staged | --range BASE..TIP | --tracked-only | --pre-push REMOTE] [--strict]
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -24,8 +24,13 @@ function git(...parameters) {
   if (result.error) throw result.error;
   return result;
 }
-function lines(result) {
-  return result.stdout.split('\n').map(value => value.trim()).filter(Boolean);
+function output(...parameters) {
+  const result = git(...parameters);
+  if (result.status !== 0) throw new Error(result.stderr.trim() || 'Git inspection failed.');
+  return result.stdout;
+}
+function paths(...parameters) {
+  return output(...parameters).split('\0').filter(Boolean);
 }
 
 // Android project, build, source and signing material. Never publishable.
@@ -43,6 +48,9 @@ const forbidden = [
   [/\.(keystore|jks|p12|pfx)$/, 'signing key store'],
   [/\.(apk|aab|aar|dex)$/, 'Android binary (publish as a release asset, not repository content)'],
   [/^android\//, 'Android project folder'],
+  [/^app\/(?:android-e2e|android-release)\//, 'private Android build or verification material'],
+  [/^app\/src-tauri\/tauri\.android\.conf\.json$/, 'private Android platform configuration'],
+  [/^\.github\/workflows\/android\.ya?ml$/, 'local-only Android build workflow'],
   [/^app\/android-overrides\//, 'Android project overrides'],
   [/^app\/src-tauri\/gen\/android\//, 'generated Android project'],
   [/^app\/src-tauri\/src-android\//, 'Android native source'],
@@ -56,54 +64,100 @@ const review = fs.existsSync(reviewFile) ? JSON.parse(fs.readFileSync(reviewFile
 const permitted = new Set(review.permitted_shared_files || []);
 const pending = new Set(review.pending_owner_review || []);
 
-const tracked = git('ls-files');
-if (tracked.status !== 0) {
-  console.error(`[android-publication] ${repository} is not a Git repository.`);
-  process.exit(2);
-}
-const sources = new Map([['tracked file', lines(tracked)]]);
-
-if (!trackedOnly) {
-  let range = option('--range');
-  if (!range) {
-    const upstream = git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}');
-    if (upstream.status === 0) range = `${upstream.stdout.trim()}..HEAD`;
-    else if (git('rev-parse', '--verify', '--quiet', 'origin/main').status === 0) range = 'origin/main..HEAD';
-  }
-  // Without a remote to compare with, every commit is outgoing.
-  const log = git('log', '--name-only', '--diff-filter=ACMR', '--format=', range || 'HEAD');
-  if (log.status !== 0) {
-    console.error(`[android-publication] Could not read the outgoing commits (${range || 'HEAD'}): ${log.stderr.trim()}`);
-    process.exit(2);
-  }
-  // A file added in one outgoing commit and removed in a later one is still
-  // published in history, so every commit counts, not only the final tree.
-  sources.set(`outgoing commit (${range || 'entire history'})`, [...new Set(lines(log))]);
-}
-
-const problems = [];
+const problems = new Set();
 const awaiting = new Set();
-for (const [origin, files] of sources) {
+function inspectPaths(files, origin, changed) {
   for (const file of files) {
     const match = forbidden.find(([pattern]) => pattern.test(file));
-    if (match) {
-      problems.push(`${file}: ${match[1]} in a ${origin}`);
-    } else if (androidNamed.test(file) && !permitted.has(file)) {
-      if (pending.has(file)) awaiting.add(file);
-      else problems.push(`${file}: Android-related path in a ${origin} that is not listed as a permitted shared file`);
+    if (match) problems.add(`${file}: ${match[1]} in ${origin}`);
+    else if (androidNamed.test(file) && !permitted.has(file)) {
+      if (pending.has(file) && !changed && !strict) awaiting.add(file);
+      else problems.add(`${file}: Android-related path without publication approval in ${origin}`);
     }
   }
 }
-if (strict) for (const file of awaiting) problems.push(`${file}: awaiting the owner's publication decision`);
 
-if (awaiting.size && !strict) {
-  console.warn(`[android-publication] ${awaiting.size} Android-related path(s) await the owner's decision and are not approved by this check:`);
-  for (const file of [...awaiting].sort()) console.warn(`  ${file}`);
+// Path checks alone miss native/mobile changes inside shared files. Detect recognizable
+// additions without printing contents. A maintainer still reviews the complete outgoing diffs.
+const privateCode = /cmd_android_|android_library|android_video_upload|android-overrides|tauri\.android\.conf|(?:target_os\s*=\s*"android"|\bjni::|\bandroid\.(?:app|os|content)\.|Java_com_)/i;
+function inspectDelta(diff, origin) {
+  const options = [...diff, '--no-renames', '--diff-filter=ACMT'];
+  inspectPaths(paths(...options, '--name-only', '-z', '--'), origin, true);
+  const patch = output(...options, '--no-ext-diff', '--no-textconv', '--unified=0', '--',
+    'app/src', 'app/src-tauri', 'app/scripts', 'app/tests', 'app/vite.config.ts', 'app/package.json', '.github/workflows');
+  let file = '';
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('+++ ')) file = line.slice(4).replace(/^b\//, '');
+    else if (file && line.startsWith('+') && privateCode.test(line)) {
+      problems.add(`${file}: added Android implementation in ${origin}`);
+    }
+  }
 }
-if (problems.length) {
-  console.error('[android-publication] Android project files must remain local:');
-  for (const problem of [...new Set(problems)].sort()) console.error(`  ${problem}`);
-  console.error('Remove them from the outgoing commits before pushing. Only compiled Android binaries are published, as assets of the Android release.');
-  process.exit(1);
+
+function commitId(ref) {
+  return output('rev-parse', '--verify', '--end-of-options', ref + '^{commit}').trim();
 }
-console.log(`[android-publication] No Android project files in ${[...sources.keys()].join(' or ')}.`);
+const inspected = new Set();
+function inspectCommits(revisions) {
+  const commits = output('rev-list', ...revisions, '--').trim().split(/\s+/).filter(Boolean);
+  for (const commit of commits) {
+    if (inspected.has(commit)) continue;
+    inspected.add(commit);
+    // Compare merge resolutions against each parent, including changes that a
+    // combined diff or a final-tree-only check would omit.
+    inspectDelta(['diff-tree', '--no-commit-id', '--root', '-r', '-m', commit], commit.slice(0, 12));
+  }
+}
+
+function inspectTip(commit) {
+  inspectPaths(paths('ls-tree', '-r', '-z', '--name-only', commit), 'candidate tree', false);
+}
+function checkPush(remote) {
+  if (!remote || !/^[\w./-]+$/.test(remote) || remote.startsWith('-')) throw new Error('Expected a named Git remote.');
+  const updates = fs.readFileSync(0, 'utf8').trim();
+  for (const update of updates ? updates.split('\n') : []) {
+    const fields = update.split(/\s+/);
+    if (fields.length !== 4) throw new Error('Invalid Git pre-push update.');
+    const [, local, , previous] = fields;
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(local) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(previous)) throw new Error('Expected Git object IDs.');
+    if (/^0+$/.test(local)) continue;
+    const tip = commitId(local);
+    inspectTip(tip);
+    inspectCommits(/^0+$/.test(previous) ? [tip, '--not', '--remotes=' + remote] : [commitId(previous) + '..' + tip]);
+  }
+}
+
+try {
+  if (args.includes('--staged')) {
+    inspectDelta(['diff', '--cached'], 'staged changes');
+  } else if (args.includes('--pre-push')) {
+    checkPush(option('--pre-push'));
+  } else {
+    inspectPaths(paths('ls-files', '-z'), 'tracked index', false);
+    if (!trackedOnly) {
+      let range = option('--range');
+      if (!range) {
+        const upstream = git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}');
+        if (upstream.status === 0) range = upstream.stdout.trim() + '..HEAD';
+        else if (git('rev-parse', '--verify', '--quiet', 'origin/main').status === 0) range = 'origin/main..HEAD';
+      }
+      if (range) {
+        const refs = /^([^.]\S*?)\.\.([^.].*)$/.exec(range);
+        if (!refs) throw new Error('Expected a two-dot BASE..TIP commit range.');
+        const tip = commitId(refs[2]);
+        inspectTip(tip);
+        inspectCommits([commitId(refs[1]) + '..' + tip]);
+      } else inspectCommits([commitId('HEAD')]);
+    }
+  }
+  if (awaiting.size) console.warn(`[android-publication] ${awaiting.size} unchanged historical paths await owner review. See dependency-policy/android-publication-review.json.`);
+  if (problems.size) {
+    for (const problem of problems) console.error('[android-publication] ' + problem);
+    process.exitCode = 1;
+  } else {
+    console.log(`[android-publication] Checks passed (${inspected.size} outgoing commits inspected). Review all shared-file diffs before a push.`);
+  }
+} catch (error) {
+  console.error('[android-publication] Unable to verify publication inputs: ' + error.message);
+  process.exitCode = 2;
+}

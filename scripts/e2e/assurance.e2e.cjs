@@ -165,6 +165,38 @@ test('the baseline expiry check passes with margin, warns inside the window and 
   assert.match(undated.stderr, /no valid "expires" date/);
 });
 
+test('the publication guard checks staged paths and staged additions in shared files', t => {
+  const directory = fixture(t);
+  const git = (...args) => success(spawnSync('git', ['-C', directory, ...args], { encoding: 'utf8' }));
+  const check = () => run('check-android-publication.cjs', '--repo', directory, '--staged');
+  const shared = 'app/src/main.ts';
+  const write = text => fs.writeFileSync(path.join(directory, shared), text);
+
+  git('init', '--quiet');
+  fs.mkdirSync(path.join(directory, 'app/src'), { recursive: true });
+  write('export const desktop = true;\n');
+  git('add', shared);
+  git('-c', 'user.name=E2E', '-c', 'user.email=e2e@example.invalid', '-c', 'commit.gpgsign=false',
+    'commit', '--quiet', '-m', 'desktop baseline');
+
+  write('export const desktop = false;\n');
+  git('add', shared);
+  write('export const command = "cmd_android_fixture";\n');
+  success(check()); // The unstaged edit is outside the candidate.
+  git('add', shared);
+  write('export const desktop = false;\n');
+  const blocked = check();
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.match(blocked.stderr, /main\.ts: added Android implementation in staged changes/);
+
+  git('add', shared);
+  fs.writeFileSync(path.join(directory, 'AndroidManifest.xml'), 'synthetic\n');
+  git('add', 'AndroidManifest.xml');
+  const manifest = check();
+  assert.equal(manifest.status, 1, manifest.stdout + manifest.stderr);
+  assert.match(manifest.stderr, /AndroidManifest\.xml: Android manifest in staged changes/);
+});
+
 test('the Android publication guard inspects tracked files and every outgoing commit', t => {
   const directory = fixture(t);
   const git = (...args) => {
@@ -190,7 +222,7 @@ test('the Android publication guard inspects tracked files and every outgoing co
   // Shared files awaiting a decision are reported, never silently approved.
   const baseline = check('--range', `${published}..HEAD`);
   success(baseline);
-  assert.match(baseline.stderr, /await the owner's decision/);
+  assert.match(baseline.stderr, /unchanged historical paths await owner review/);
   assert.notEqual(check('--range', `${published}..HEAD`, '--strict').status, 0);
 
   // An Android-related path nobody listed is refused.
@@ -209,6 +241,7 @@ test('the Android publication guard inspects tracked files and every outgoing co
   write('signing/release.keystore');
   git('add', '.');
   git('commit', '--quiet', '-m', 'android project');
+  const forbiddenCommit = git('rev-parse', 'HEAD').slice(0, 12);
   const committed = check('--range', `${published}..HEAD`);
   assert.notEqual(committed.status, 0);
   for (const expected of [/build\.gradle\.kts: Gradle build configuration/, /AndroidManifest\.xml: Android manifest/, /release\.keystore: signing key store/]) {
@@ -219,7 +252,7 @@ test('the Android publication guard inspects tracked files and every outgoing co
   success(check('--tracked-only'));
   const history = check('--range', `${published}..HEAD`);
   assert.notEqual(history.status, 0);
-  assert.match(history.stderr, /outgoing commit/);
+  assert.ok(history.stderr.includes(`Android manifest in ${forbiddenCommit}`), history.stderr);
 });
 
 test('bundle CLI records route costs and refuses missing or exceeded required route budgets', t => {
