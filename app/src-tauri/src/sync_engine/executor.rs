@@ -584,52 +584,14 @@ async fn verify_local_precondition(path: &Path, expected_hash: Option<&str>) -> 
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
 async fn atomic_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
-    tokio::fs::rename(source, destination).await
-}
-
-#[cfg(target_os = "windows")]
-async fn atomic_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
-    let source = windows_extended_path(source);
-    let destination = windows_extended_path(destination);
+    let source = source.to_owned();
+    let destination = destination.to_owned();
     tokio::task::spawn_blocking(move || {
-        let result = unsafe {
-            windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-                source.as_ptr(),
-                destination.as_ptr(),
-                windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
-                    | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if result == 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
+        crate::atomic_fs::replace_file_atomic(&source, &destination)
     })
     .await
     .map_err(std::io::Error::other)?
-}
-
-#[cfg(target_os = "windows")]
-fn windows_extended_path(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
-    const SLASH: u16 = b'\\' as u16;
-    const QUESTION: u16 = b'?' as u16;
-    let mut extended = if path.starts_with(&[SLASH, SLASH, QUESTION, SLASH]) {
-        path
-    } else if path.starts_with(&[SLASH, SLASH]) {
-        "\\\\?\\UNC\\"
-            .encode_utf16()
-            .chain(path.into_iter().skip(2))
-            .collect()
-    } else {
-        "\\\\?\\".encode_utf16().chain(path).collect()
-    };
-    extended.push(0);
-    extended
 }
 
 pub async fn execute(

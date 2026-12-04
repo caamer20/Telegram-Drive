@@ -64,6 +64,7 @@ fn init_com_on_worker_thread() {
     }
 }
 
+pub(crate) mod atomic_fs;
 pub mod bandwidth;
 pub mod commands;
 mod external_files;

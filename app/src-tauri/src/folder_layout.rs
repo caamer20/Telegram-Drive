@@ -55,9 +55,7 @@ fn read_marker(root: &Path) -> Option<i64> {
 
 fn write_marker(root: &Path, owner: i64) -> Result<(), String> {
     let path = root.join(OWNER_MARKER);
-    let staged = root.join(format!("{OWNER_MARKER}.tmp"));
-    std::fs::write(&staged, owner.to_string()).map_err(text)?;
-    std::fs::rename(&staged, &path).map_err(text)
+    crate::atomic_fs::write_private_atomic(&path, owner.to_string().as_bytes()).map_err(text)
 }
 
 fn read_tables(connection: &Connection) -> Result<SavedLayout, String> {

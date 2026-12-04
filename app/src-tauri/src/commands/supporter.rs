@@ -6,7 +6,6 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -184,74 +183,8 @@ fn save_state(app: &AppHandle, state: &SupporterLocalState) -> Result<(), String
 }
 
 fn persist_state_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let temporary = path.with_extension("json.tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&temporary)
-        .map_err(|error| format!("Unable to save supporter state: {error}"))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| format!("Unable to save supporter state: {error}"))?;
-    drop(file);
-    replace_state_file(&temporary, path)
-        .map_err(|error| format!("Unable to commit supporter state: {error}"))?;
-    #[cfg(unix)]
-    if let Some(parent) = path.parent() {
-        std::fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| format!("Unable to durably commit supporter state: {error}"))?;
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-fn replace_state_file(source: &Path, destination: &Path) -> std::io::Result<()> {
-    std::fs::rename(source, destination)
-}
-
-#[cfg(target_os = "windows")]
-fn replace_state_file(source: &Path, destination: &Path) -> std::io::Result<()> {
-    let source = windows_extended_path(source);
-    let destination = windows_extended_path(destination);
-    let result = unsafe {
-        windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-            source.as_ptr(),
-            destination.as_ptr(),
-            windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
-                | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if result == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn windows_extended_path(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
-    const SLASH: u16 = b'\\' as u16;
-    const QUESTION: u16 = b'?' as u16;
-    let mut extended = if path.starts_with(&[SLASH, SLASH, QUESTION, SLASH]) {
-        path
-    } else if path.starts_with(&[SLASH, SLASH]) {
-        "\\\\?\\UNC\\"
-            .encode_utf16()
-            .chain(path.into_iter().skip(2))
-            .collect()
-    } else {
-        "\\\\?\\".encode_utf16().chain(path).collect()
-    };
-    extended.push(0);
-    extended
+    crate::atomic_fs::write_private_atomic_with_stage(path, bytes)
+        .map_err(|(action, error)| format!("Unable to {action} supporter state: {error}"))
 }
 
 #[cfg(not(target_os = "android"))]

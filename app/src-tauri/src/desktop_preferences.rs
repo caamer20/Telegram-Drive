@@ -5,8 +5,7 @@
 //! operating-system installation.
 
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use tauri::{AppHandle, Manager, State};
@@ -135,62 +134,12 @@ pub(crate) fn persist_json_atomically<T: Serialize>(path: &Path, value: &T) -> R
         .parent()
         .ok_or_else(|| "Desktop preferences path has no parent".to_string())?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let temporary = parent.join(format!(".{PREFERENCES_FILE}.{}.tmp", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| error.to_string())?;
-        file.write_all(&bytes).map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
-        drop(file);
-        atomic_replace(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    crate::atomic_fs::write_private_atomic(path, &bytes).map_err(|error| error.to_string())
 }
 
-#[cfg(not(target_os = "windows"))]
 pub(crate) fn atomic_replace(source: &Path, destination: &Path) -> Result<(), String> {
-    fs::rename(source, destination).map_err(|error| error.to_string())
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn atomic_replace(source: &Path, destination: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
-
-    if !destination.exists() {
-        return fs::rename(source, destination).map_err(|error| error.to_string());
-    }
-    let destination: Vec<u16> = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let source: Vec<u16> = source
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let replaced = unsafe {
-        ReplaceFileW(
-            destination.as_ptr(),
-            source.as_ptr(),
-            std::ptr::null(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    if replaced == 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(())
+    crate::atomic_fs::replace_file_atomic(source, destination).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

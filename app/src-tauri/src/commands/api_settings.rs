@@ -54,7 +54,7 @@ pub fn load_settings(app: &AppHandle) -> ApiSettingsFile {
 fn save_settings(app: &AppHandle, settings: &ApiSettingsFile) -> Result<(), String> {
     let path = settings_path(app)?;
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    crate::atomic_fs::write_private_atomic(&path, json.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn response(app: &AppHandle, settings: ApiSettingsFile) -> ApiSettingsResponse {

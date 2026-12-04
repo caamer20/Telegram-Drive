@@ -238,6 +238,75 @@ async fn fixture_qr_sign_in(
     }))
 }
 
+// Run the real settings commands alongside a signed loopback receipt. The
+// integration profile is disposable and neither local server is enabled.
+#[cfg(desktop)]
+async fn persist_settings_concurrently(
+    app: tauri::AppHandle,
+    root: PathBuf,
+    data: PathBuf,
+    request: Value,
+) -> Result<Value, String> {
+    use crate::commands::{api_settings, supporter, webdav_settings};
+    api_settings::cmd_update_api_settings(false, 8550, app.clone()).await?;
+    webdav_settings::cmd_update_webdav_settings(false, 8551, false, app.clone()).await?;
+    #[cfg(unix)]
+    {
+        // Model older permissive settings even on hosts with a strict umask.
+        use std::os::unix::fs::PermissionsExt;
+        for name in ["api_settings.json", "webdav_settings.json"] {
+            std::fs::set_permissions(data.join(name), std::fs::Permissions::from_mode(0o644))
+                .map_err(error)?;
+        }
+    }
+
+    let writers = ["rest", "rest", "dav", "dav", "quota", "receipt"];
+    let ready = Arc::new(std::sync::Barrier::new(writers.len()));
+    let mut tasks = tokio::task::JoinSet::new();
+    for writer in writers {
+        let ready = ready.clone();
+        let app = app.clone();
+        let root = root.clone();
+        let request = request.clone();
+        tasks.spawn_blocking(move || {
+            ready.wait();
+            tokio::runtime::Handle::current().block_on(async move {
+                let hash = match writer {
+                    "rest" => {
+                        let key = api_settings::cmd_regenerate_api_key(app).await?;
+                        Some(api_settings::hash_key(&key))
+                    }
+                    "dav" => {
+                        let link = webdav_settings::cmd_regenerate_webdav_token(app).await?;
+                        Some(webdav_settings::hash_token(&link.token))
+                    }
+                    "quota" => {
+                        app.state::<Arc<crate::bandwidth::BandwidthManager>>()
+                            .set_limit(131072)?;
+                        None
+                    }
+                    "receipt" => {
+                        if supporter::fixture_local_receipt(&root, &request).await? != true {
+                            return Err("Fixture receipt was not delivered".to_string());
+                        }
+                        None
+                    }
+                    _ => unreachable!(),
+                };
+                Ok((writer, hash))
+            })
+        });
+    }
+    let mut result = json!({"data":data,"rest":[],"dav":[]});
+    while let Some(done) = tasks.join_next().await {
+        let (writer, hash) = done.map_err(error)??;
+        if let Some(hash) = hash {
+            result[writer].as_array_mut().unwrap().push(json!(hash));
+        }
+    }
+    Ok(result)
+}
+
 // Only the Telegram challenge exchange is synthetic. The command consumes the
 // real native token, checks the session generation and persists the verified peer.
 fn fixture_password_challenge(marker: &str) -> grammers_client::types::PasswordToken {
@@ -1716,6 +1785,7 @@ impl Driver {
             | "webdav_expire_root_index"
             | "release_retained_sessions"
             | "integration_prepare"
+            | "integration_persist_settings"
             | "integration_archive_list"
             | "integration_remote_url"
             | "integration_enqueue_url"
@@ -4468,6 +4538,7 @@ impl Driver {
                 request["now"].as_i64().ok_or("Missing now")?,
             ),
             "integration_prepare"
+            | "integration_persist_settings"
             | "integration_archive_list"
             | "integration_remote_url"
             | "integration_enqueue_url"
@@ -4501,6 +4572,10 @@ impl Driver {
                             crate::server_lifecycle::LocalServerLifecycle::new(),
                         ));
                         Ok(json!(true))
+                    }
+                    #[cfg(desktop)]
+                    "integration_persist_settings" => {
+                        persist_settings_concurrently(app, root, data, request).await
                     }
                     "integration_archive_list" => {
                         use grammers_client::types::{Message, PeerMap};

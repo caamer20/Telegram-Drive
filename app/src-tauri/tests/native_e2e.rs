@@ -218,14 +218,15 @@ impl Drop for Backend {
     }
 }
 
-#[actix_web::test]
-async fn paid_receipt_survives_restart_until_acknowledged_without_changing_activation() {
+const RECEIPT_FILE: &str = "supporter-entitlement-v1.json";
+const RECEIPT_CODE: &str = "TEST-RECEIPT-FOR-DISPOSABLE-DEVICE";
+
+fn start_receipt_fixture(fixture: &Fixture) -> (String, u16, actix_web::dev::ServerHandle) {
     use actix_web::{web, App, HttpRequest, HttpResponse, HttpServer};
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD as b64, Engine};
     use ed25519_dalek::{Signer, SigningKey};
     use sha2::{Digest, Sha256};
 
-    let fixture = Fixture::new();
     let signer = SigningKey::from_bytes(&[32; 32]);
     let device = b64.encode(SigningKey::from_bytes(&[73; 32]).verifying_key().to_bytes());
     let now = std::time::SystemTime::now()
@@ -241,28 +242,37 @@ async fn paid_receipt_survives_restart_until_acknowledged_without_changing_activ
         "{encoded}.{}",
         b64.encode(signer.sign(encoded.as_bytes()).to_bytes())
     );
-    let receipt_code = "TEST-RECEIPT-FOR-DISPOSABLE-DEVICE";
     let response =
-        json!({"status":"completed","entitlement_token":token,"recovery_code":receipt_code});
-    let file = "supporter-entitlement-v1.json";
+        json!({"status":"completed","entitlement_token":token,"recovery_code":RECEIPT_CODE});
     fixture.write(
         "fixture-verifier.pub",
         b64.encode(signer.verifying_key().to_bytes()),
     );
     fixture.write(
-        file,
+        RECEIPT_FILE,
         json!({"device_public_key":device, "checkout_claim_id":"fixture-claim"}).to_string(),
     );
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
+    let root = fixture.0.clone();
     let server = HttpServer::new(move || {
-        App::new().app_data(web::Data::new(response.clone())).route(
+        App::new()
+        .app_data(web::Data::new(response.clone()))
+        .app_data(web::Data::new(root.clone()))
+        .route(
             "/v1/checkout/fixture-claim/status",
-            web::get().to(|req: HttpRequest, body: web::Data<Value>| async move {
+            web::get().to(|req: HttpRequest, body: web::Data<Value>, root: web::Data<PathBuf>| async move {
                 assert_eq!(
                     req.headers().get("Authorization").unwrap(),
                     "Bearer fixture-secret"
                 );
+                // The client already loaded the claim. Block only the final
+                // destination so replacement fails after both credential writes.
+                if root.join("block-receipt-commit").exists() {
+                    let path = root.join(RECEIPT_FILE);
+                    std::fs::rename(&path, root.join("saved-receipt")).unwrap();
+                    std::fs::create_dir(&path).unwrap();
+                }
                 HttpResponse::Ok().json(body.get_ref())
             }),
         )
@@ -273,6 +283,81 @@ async fn paid_receipt_survives_restart_until_acknowledged_without_changing_activ
     .run();
     let handle = server.handle();
     actix_web::rt::spawn(server);
+    (token, port, handle)
+}
+
+fn assert_no_temporary_files(dir: &Path) {
+    for item in std::fs::read_dir(dir).unwrap() {
+        let path = item.unwrap().path();
+        assert!(path.extension().is_none_or(|ext| ext != "tmp"), "{path:?}");
+    }
+}
+
+#[cfg(unix)]
+#[actix_web::test]
+async fn concurrent_settings_and_activation_persist_complete_private_records() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    let (token, port, handle) = start_receipt_fixture(&fixture);
+    actix_web::rt::task::spawn_blocking(move || {
+        let mut app = Backend::start(&fixture.0);
+        app.ok(json!({"command":"seed_account","owner":101}));
+        app.ok(json!({"command":"integration_prepare"}));
+        let result =
+            app.ok(json!({"command":"integration_persist_settings","action":"poll","port":port}));
+        let data = Path::new(result["data"].as_str().unwrap());
+        assert!(data.starts_with(fixture.0.canonicalize().unwrap()));
+        let read = |path: PathBuf| -> Value {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{path:?}");
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let api = read(data.join("api_settings.json"));
+        let dav = read(data.join("webdav_settings.json"));
+        assert_eq!(api["enabled"], false);
+        assert_eq!(api["port"], 8550);
+        assert_eq!(dav["enabled"], false);
+        assert_eq!(dav["write_enabled"], false);
+        assert_eq!(dav["port"], 8551);
+        for (hash, results) in [
+            (&api["key_hash"], &result["rest"]),
+            (&dav["token_hash"], &result["dav"]),
+        ] {
+            let hashes = results.as_array().unwrap();
+            assert_eq!(hashes.len(), 2);
+            assert_ne!(hashes[0], hashes[1]);
+            assert!(hashes.contains(hash));
+        }
+        assert_eq!(read(fixture.path("bandwidth.json"))["limit_bytes"], 131072);
+        let state = read(fixture.path(RECEIPT_FILE));
+        assert!(state["entitlement_token"] == token);
+        assert!(state["checkout_claim_id"].is_null());
+        assert!(!state.to_string().contains(RECEIPT_CODE));
+        assert_no_temporary_files(data);
+        assert_no_temporary_files(&fixture.0);
+        app.stop();
+        let mut app = Backend::start(&fixture.0);
+        assert_eq!(
+            app.ok(json!({"command":"bandwidth_read"}))["limit_bytes"],
+            131072
+        );
+        let receipt = app.ok(json!({"command":"supporter_local_receipt","action":"read"}));
+        assert!(receipt["code"] == RECEIPT_CODE);
+        app.stop();
+    })
+    .await
+    .unwrap();
+    handle.stop(true).await;
+}
+
+#[actix_web::test]
+async fn paid_receipt_survives_restart_until_acknowledged_without_changing_activation() {
+    let fixture = Fixture::new();
+    let (token, port, handle) = start_receipt_fixture(&fixture);
+    let file = RECEIPT_FILE;
+    let receipt_code = RECEIPT_CODE;
     actix_web::rt::task::spawn_blocking(move || {
         let mut app = Backend::start(&fixture.0);
         let read = json!({"command":"supporter_local_receipt", "action":"read"});
@@ -296,8 +381,16 @@ async fn paid_receipt_survives_restart_until_acknowledged_without_changing_activ
         std::fs::remove_dir(fixture.path("fixture-pending-receipt")).unwrap();
         // Both credential writes can succeed before the final JSON commit.
         // Preserve access to the code while the original claim remains retryable.
-        std::fs::create_dir(fixture.path("supporter-entitlement-v1.json.tmp")).unwrap();
-        app.failure(poll.clone());
+        fixture.write("block-receipt-commit", b"");
+        let failed = app.failure(poll.clone());
+        assert!(
+            failed.starts_with("Unable to commit supporter state:"),
+            "{failed}"
+        );
+        std::fs::remove_file(fixture.path("block-receipt-commit")).unwrap();
+        std::fs::remove_dir(fixture.path(file)).unwrap();
+        std::fs::rename(fixture.path("saved-receipt"), fixture.path(file)).unwrap();
+        assert_no_temporary_files(&fixture.0);
         app.stop();
         let mut app = Backend::start(&fixture.0);
         let interrupted = app.ok(read.clone());
@@ -306,7 +399,6 @@ async fn paid_receipt_survives_restart_until_acknowledged_without_changing_activ
             json!({"command":"supporter_local_receipt", "action":"ack", "id":interrupted["id"]}),
         );
         assert_eq!(app.ok(read.clone()), interrupted);
-        std::fs::remove_dir(fixture.path("supporter-entitlement-v1.json.tmp")).unwrap();
         assert_eq!(app.ok(poll), true);
         app.stop();
         let mut app = Backend::start(&fixture.0);
@@ -6500,6 +6592,50 @@ async fn traffic_disconnected_http_waiters_do_not_leave_future_delay_for_a_new_t
     .expect("Canceled HTTP waits left future bandwidth debt");
     assert_eq!(bytes.len(), 65536);
     assert!(start.elapsed() >= Duration::from_millis(1850));
+    app.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn traffic_proxy_keeps_committed_credentials_when_directory_sync_is_unavailable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    fixture.write("proxy-credential", "old synthetic proxy secret");
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"traffic_proxy_patch","host":"old.example"}));
+    // Search + write permit rename, but a non-privileged process cannot
+    // open the directory for fsync. Restore permissions before assertions.
+    let original = std::fs::metadata(&fixture.0).unwrap().permissions();
+    std::fs::set_permissions(&fixture.0, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let directory_readable = std::fs::File::open(&fixture.0).is_ok();
+    let reply = app.request(json!({
+        "command":"traffic_proxy_patch","host":"new.example","password":"new synthetic proxy secret"
+    }));
+    std::fs::set_permissions(&fixture.0, original).unwrap();
+    if directory_readable {
+        eprintln!("Directory sync failure could not be forced with these privileges");
+    }
+    let saved: Value = serde_json::from_slice(&fixture.read("network_settings.json")).unwrap();
+    assert_eq!(saved["proxy"]["host"], "new.example");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_no_temporary_files(&fixture.0);
+    for restart in [false, true] {
+        if restart {
+            app.stop();
+            app = Backend::start(&fixture.0);
+        }
+        assert_eq!(
+            app.ok(json!({"command":"traffic_snapshot"}))["proxy"]["host"],
+            "new.example"
+        );
+        assert_eq!(
+            app.ok(
+                json!({"command":"traffic_proxy_matches","password":"new synthetic proxy secret"})
+            ),
+            true
+        );
+    }
     app.stop();
 }
 

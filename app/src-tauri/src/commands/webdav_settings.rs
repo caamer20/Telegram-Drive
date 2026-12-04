@@ -62,16 +62,8 @@ pub fn load_settings(app: &AppHandle) -> WebDavSettingsFile {
 
 fn save_settings(app: &AppHandle, settings: &WebDavSettingsFile) -> Result<(), String> {
     let path = settings_path(app)?;
-    let temp_path = path.with_extension("json.tmp");
     let contents = serde_json::to_vec_pretty(settings).map_err(|error| error.to_string())?;
-    std::fs::write(&temp_path, contents).map_err(|error| error.to_string())?;
-    if std::fs::rename(&temp_path, &path).is_ok() {
-        return Ok(());
-    }
-    // Windows cannot atomically rename over an existing file. Fall back to an
-    // overwriting copy while retaining the temp file until the copy succeeds.
-    std::fs::copy(&temp_path, &path).map_err(|error| error.to_string())?;
-    std::fs::remove_file(&temp_path).map_err(|error| error.to_string())
+    crate::atomic_fs::write_private_atomic(&path, &contents).map_err(|error| error.to_string())
 }
 
 pub(crate) fn hash_token(token: &str) -> String {
