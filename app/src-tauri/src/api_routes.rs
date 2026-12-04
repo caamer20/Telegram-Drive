@@ -2372,6 +2372,7 @@ pub fn serve(
     listener: std::net::TcpListener,
     parts: ApiServerParts,
 ) -> std::io::Result<actix_web::dev::Server> {
+    let bound_port = listener.local_addr()?.port();
     let telegram = web::Data::new(parts.telegram);
     let api_state = web::Data::new(ApiState {
         key_hash: parts.key_hash,
@@ -2421,6 +2422,7 @@ pub fn serve(
             })
             // Preflight requests carry no key; CORS answers them first.
             .wrap(cors)
+            .wrap_fn(move |req, srv| crate::local_cors::guard_host(req, srv, bound_port))
             // Malformed input is reported in the same shape as every other error.
             .app_data(web::JsonConfig::default().error_handler(|error, _| {
                 let response = json_error("INVALID_BODY", &error.to_string(), 400);

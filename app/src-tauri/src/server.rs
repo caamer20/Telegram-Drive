@@ -108,11 +108,13 @@ fn start_ad_server_with_cache(
     listener: AdListener,
     cache: desktop_ads::AdScriptCache,
 ) -> std::io::Result<AdServer> {
-    let port = web::Data::new(desktop_ads::AdPort(listener.local_addr()?.port()));
+    let bound_port = listener.local_addr()?.port();
+    let port = web::Data::new(desktop_ads::AdPort(bound_port));
     let cache = web::Data::new(cache);
     let AdListener { listener, lease } = listener;
     let result = HttpServer::new(move || {
         App::new()
+            .wrap_fn(move |req, srv| crate::local_cors::guard_host(req, srv, bound_port))
             .app_data(port.clone())
             .app_data(cache.clone())
             .configure(desktop_ads::configure)
@@ -450,12 +452,24 @@ mod desktop_ads {
         headers
     }
 
+    enum AdScriptError {
+        Oversized,
+        Unavailable(String),
+    }
+
+    impl From<reqwest::Error> for AdScriptError {
+        fn from(error: reqwest::Error) -> Self {
+            Self::Unavailable(error.to_string())
+        }
+    }
+
     async fn request_ad_script(
         client: &reqwest::Client,
         user_agent: &str,
         browser_headers: &[(reqwest::header::HeaderName, reqwest::header::HeaderValue)],
         url: &str,
-    ) -> Result<bytes::Bytes, String> {
+    ) -> Result<bytes::Bytes, AdScriptError> {
+        use futures::StreamExt;
         let mut request = client
             .get(url)
             .header(reqwest::header::ACCEPT, "*/*")
@@ -463,10 +477,13 @@ mod desktop_ads {
         for (name, value) in browser_headers {
             request = request.header(name.clone(), value.clone());
         }
-        let response = request.send().await.map_err(|error| error.to_string())?;
+        let response = request.send().await?;
 
         if !response.status().is_success() {
-            return Err(format!("loader returned HTTP {}", response.status()));
+            return Err(AdScriptError::Unavailable(format!(
+                "loader returned HTTP {}",
+                response.status()
+            )));
         }
 
         let content_type = response
@@ -475,17 +492,29 @@ mod desktop_ads {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let body = response.bytes().await.map_err(|error| error.to_string())?;
+        let length = response.content_length();
+        if length.is_some_and(|length| length > AD_SCRIPT_MAX_BYTES as u64) {
+            return Err(AdScriptError::Oversized);
+        }
+        let mut body = Vec::with_capacity(length.unwrap_or(0) as usize);
+        let mut chunks = response.bytes_stream();
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk?;
+            if chunk.len() > AD_SCRIPT_MAX_BYTES - body.len() {
+                return Err(AdScriptError::Oversized);
+            }
+            body.extend_from_slice(&chunk);
+        }
 
         if !is_valid_ad_script(&content_type, &body) {
-            return Err(format!(
+            return Err(AdScriptError::Unavailable(format!(
                 "loader response failed validation (content-type: {}, bytes: {})",
                 content_type,
                 body.len()
-            ));
+            )));
         }
 
-        Ok(body)
+        Ok(body.into())
     }
 
     async fn resolve_ad_script_addresses() -> Result<Vec<SocketAddr>, String> {
@@ -527,28 +556,29 @@ mod desktop_ads {
     async fn fetch_ad_script(
         user_agent: &str,
         browser_headers: &[(reqwest::header::HeaderName, reqwest::header::HeaderValue)],
-    ) -> Result<bytes::Bytes, String> {
+    ) -> Result<bytes::Bytes, AdScriptError> {
         let normal_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|error| error.to_string())?;
+            .build()?;
 
         match request_ad_script(&normal_client, user_agent, browser_headers, AD_SCRIPT_URL).await {
             Ok(body) => return Ok(body),
-            Err(error) => log::warn!(
+            Err(AdScriptError::Oversized) => return Err(AdScriptError::Oversized),
+            Err(AdScriptError::Unavailable(error)) => log::warn!(
                 "Ad loader request using system DNS failed validation: {}. Retrying with public DNS.",
                 error
             ),
         }
 
-        let addresses = resolve_ad_script_addresses().await?;
+        let addresses = resolve_ad_script_addresses()
+            .await
+            .map_err(AdScriptError::Unavailable)?;
         let resolved_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(10))
             .resolve_to_addrs(AD_SCRIPT_HOST, &addresses)
-            .build()
-            .map_err(|error| error.to_string())?;
+            .build()?;
 
         request_ad_script(&resolved_client, user_agent, browser_headers, AD_SCRIPT_URL).await
     }
@@ -602,7 +632,14 @@ mod desktop_ads {
                 *cache.value.write().await = Some(CachedAdScript { body: body.clone() });
                 ad_script_response(port.0, body, "network")
             }
-            Err(error) => {
+            // A policy rejection must bypass outage recovery. Suppression may
+            // have changed while we were waiting for the upstream.
+            Err(AdScriptError::Oversized) => gated_response(port.0).unwrap_or_else(|| {
+                HttpResponse::BadGateway()
+                    .insert_header(("Cache-Control", "no-store"))
+                    .finish()
+            }),
+            Err(AdScriptError::Unavailable(error)) => {
                 log::warn!("Ad loader relay unavailable: {}", error);
                 let cached = cache.value.read().await;
                 if let Some(script) = cached.as_ref() {
@@ -728,6 +765,13 @@ impl<T: Clone> MediaResolutionCache<T> {
 pub struct StreamTokenData {
     pub token: String,
     media_cache: MediaResolutionCache<grammers_client::types::Message>,
+}
+
+impl StreamTokenData {
+    pub(crate) fn accepts(&self, candidate: &str) -> bool {
+        !self.token.is_empty()
+            && constant_time_eq::constant_time_eq(candidate.as_bytes(), self.token.as_bytes())
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -1346,7 +1390,11 @@ async fn stream_media(
     account_root: web::Data<crate::share_routes::ShareAccountRoot>,
     crypto_state: web::Data<crate::crypto::state::CryptoState>,
 ) -> impl Responder {
-    if query.token.as_deref() != Some(token_data.token.as_str()) {
+    if !query
+        .token
+        .as_deref()
+        .is_some_and(|candidate| token_data.accepts(candidate))
+    {
         return HttpResponse::Forbidden().body("Invalid or missing stream token");
     }
     let (folder_id_str, message_id) = path.into_inner();
@@ -1603,6 +1651,7 @@ pub(crate) fn start_server_with_listener(
 
         let app = App::new()
             .wrap(cors)
+            .wrap_fn(move |req, srv| crate::local_cors::guard_host(req, srv, local_addr.port()))
             .app_data(bandwidth_data.clone())
             .app_data(network_data.clone())
             .app_data(state_data.clone())

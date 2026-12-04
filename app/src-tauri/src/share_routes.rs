@@ -549,7 +549,7 @@ async fn get_shared_file(
         let mut authenticated = false;
         if let Some(cookie) = request_cookie(&req, &format!("share_auth_{}", token)) {
             let expected = generate_cookie_val(&token, hash);
-            if cookie.value() == expected {
+            if constant_time_eq::constant_time_eq(cookie.value().as_bytes(), expected.as_bytes()) {
                 authenticated = true;
             }
         }

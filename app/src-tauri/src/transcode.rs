@@ -2099,7 +2099,7 @@ async fn serve_hls_file(
 ) -> impl Responder {
     // Validate token
     match &query.token {
-        Some(t) if t == &token_data.token => {}
+        Some(t) if token_data.accepts(t) => {}
         _ => return HttpResponse::Forbidden().body("Invalid or missing stream token"),
     }
 
@@ -2182,7 +2182,7 @@ async fn hls_master_playlist(
 
     // Validate token
     match &query.token {
-        Some(t) if t == &token_data.token => {}
+        Some(t) if token_data.accepts(t) => {}
         _ => return HttpResponse::Forbidden().body("Invalid or missing stream token"),
     }
 

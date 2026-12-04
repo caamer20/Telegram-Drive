@@ -1502,11 +1502,13 @@ pub fn serve(
     filesystem: TelegramDavFs,
     token_hash: String,
 ) -> std::io::Result<actix_web::dev::Server> {
+    let bound_port = listener.local_addr()?.port();
     let (handler, auth) = build_handler(filesystem, token_hash);
     let handler = web::Data::new(handler);
     let auth = web::Data::new(auth);
     Ok(actix_web::HttpServer::new(move || {
         actix_web::App::new()
+            .wrap_fn(move |req, srv| crate::local_cors::guard_host(req, srv, bound_port))
             .app_data(handler.clone())
             .app_data(auth.clone())
             .service(web::resource("/{tail:.*}").to(webdav_handler))

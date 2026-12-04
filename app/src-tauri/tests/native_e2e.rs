@@ -794,6 +794,199 @@ fn disconnected_folder_changes_fail_without_touching_local_records() {
     app.stop();
 }
 
+#[tokio::test]
+async fn loopback_security_preserves_webviews_without_granting_cors_to_opaque_origins() {
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    for (start, path) in [
+        (
+            json!({"command":"start_api","key":"synthetic-key"}),
+            "/api/v1/health",
+        ),
+        (
+            json!({"command":"start_stream_server","preferredPort":0}),
+            "/ad-banner",
+        ),
+    ] {
+        let server = app.ok(start);
+        let url = format!("{}{path}", server["url"].as_str().unwrap());
+        for origin in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "http://localhost:1420",
+        ] {
+            let response = client
+                .get(&url)
+                .header("Origin", origin)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            assert_eq!(response.headers()["access-control-allow-origin"], origin);
+        }
+        for method in [reqwest::Method::GET, reqwest::Method::OPTIONS] {
+            let response = client
+                .request(method, &url)
+                .header("Origin", "null")
+                .header("Access-Control-Request-Method", "GET")
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                !response
+                    .headers()
+                    .contains_key("access-control-allow-origin"),
+                "{path} allows an opaque origin"
+            );
+        }
+        // Check Host before CORS preflight can answer.
+        let response = client
+            .request(reqwest::Method::OPTIONS, &url)
+            .header("Host", "attacker.example:8550")
+            .header("Origin", "tauri://localhost")
+            .header("Access-Control-Request-Method", "GET")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 421);
+        assert!(!response
+            .headers()
+            .contains_key("access-control-allow-origin"));
+    }
+    app.stop();
+}
+
+#[tokio::test]
+async fn loopback_security_binds_http_authorities_to_each_listeners_actual_port() {
+    use reqwest::Method;
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let token = "a".repeat(64);
+    let dav_root = format!("/dav/{token}/");
+    for (start, method, path) in [
+        (
+            json!({"command":"start_api","key":"synthetic-key"}),
+            Method::GET,
+            "/api/v1/health",
+        ),
+        (
+            json!({"command":"start_webdav","token":token}),
+            Method::OPTIONS,
+            &dav_root[..],
+        ),
+        (
+            json!({"command":"start_stream_server","preferredPort":0}),
+            Method::GET,
+            "/ad-banner",
+        ),
+        (
+            json!({"command":"start_ad_server"}),
+            Method::GET,
+            "/ad-banner",
+        ),
+    ] {
+        let server = app.ok(start);
+        let url = format!("{}{path}", server["url"].as_str().unwrap());
+        let port = reqwest::Url::parse(&url).unwrap().port().unwrap();
+        for (host, expected) in [
+            (format!("127.0.0.1:{port}"), 200),
+            (format!("localhost:{port}"), 200),
+            (format!("[::1]:{port}"), 200),
+            ("attacker.example:8550".into(), 421),
+            (format!("attacker.example:{port}"), 421),
+            (format!("localhost:{}", port - 1), 421),
+            ("localhost".into(), 421),
+        ] {
+            let response = client
+                .request(method.clone(), &url)
+                .header("Host", &host)
+                .header("X-Forwarded-Host", format!("127.0.0.1:{port}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "listener {port}, Host {host}");
+        }
+        let response = client
+            .request(method, &url)
+            .header("Origin", "null")
+            .send()
+            .await
+            .unwrap();
+        assert!(!response
+            .headers()
+            .contains_key("access-control-allow-origin"));
+    }
+    app.stop();
+}
+
+#[tokio::test]
+async fn loopback_security_stops_oversized_ad_streams_before_eof_even_with_a_warm_cache() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let sponsor = app
+        .ok(json!({"command":"start_ad_server","fixtureUrl":format!("http://{address}/script")}));
+    let url = format!("{}/ad-script", sponsor["url"].as_str().unwrap());
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let mut script = b"/* atOptions currentScript */".to_vec();
+    script.resize(512 * 1024, b' ');
+
+    for exceed in [false, true] {
+        let response = tokio::spawn(client.get(&url).send());
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            assert!(request.len() < 8192);
+            request.push(socket.read_u8().await.unwrap());
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.unwrap();
+        socket
+            .write_all(format!("{:x}\r\n", script.len()).as_bytes())
+            .await
+            .unwrap();
+        socket.write_all(&script).await.unwrap();
+        if exceed {
+            // One extra byte, with no final chunk and no EOF until after the response.
+            socket.write_all(b"\r\n1\r\nx\r\n").await.unwrap();
+            let reply = tokio::time::timeout(Duration::from_secs(5), response)
+                .await
+                .expect("the relay waited for the end of an oversized body")
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.status(), 502);
+            assert!(!reply.headers().contains_key("x-telegram-drive-ad-cache"));
+        } else {
+            socket.write_all(b"\r\n0\r\n\r\n").await.unwrap();
+            let reply = response.await.unwrap().unwrap();
+            assert_eq!(reply.status(), 200);
+            assert_eq!(reply.headers()["x-telegram-drive-ad-cache"], "network");
+            assert!(reply.bytes().await.unwrap().as_ref() == script);
+        }
+    }
+    app.stop();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn media_server_uses_the_preferred_port_and_falls_back_when_it_is_taken() {
     let client = reqwest::Client::builder()
@@ -2164,9 +2357,9 @@ fn raw_api_chunked_pipeline(address: &str, chunked_body: &[u8]) -> String {
     socket
         .set_write_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    socket.write_all(b"POST /api/v1/files/1/copy HTTP/1.1\r\nHost: localhost\r\nX-API-Key: parser-key\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+    write!(socket, "POST /api/v1/files/1/copy HTTP/1.1\r\nHost: {address}\r\nX-API-Key: parser-key\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
     socket.write_all(chunked_body).unwrap();
-    socket.write_all(b"GET /api/v1/files HTTP/1.1\r\nHost: localhost\r\nX-API-Key: parser-key\r\nConnection: close\r\n\r\n").unwrap();
+    write!(socket, "GET /api/v1/files HTTP/1.1\r\nHost: {address}\r\nX-API-Key: parser-key\r\nConnection: close\r\n\r\n").unwrap();
     let mut response = Vec::new();
     match socket.read_to_end(&mut response) {
         Ok(_) => {}
