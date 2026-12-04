@@ -23,14 +23,30 @@ fn is_mp4_family_video(path: &str) -> bool {
     )
 }
 
+pub(crate) struct VideoSource<'a> {
+    pub path: &'a str,
+    pub upload_name: &'a str,
+    pub media_mode: bool,
+    pub mime_type: &'static str,
+}
+
+pub(crate) struct VideoUploadContext<'a> {
+    pub account: &'a crate::workspace::AccountGuard,
+    pub bandwidth: Arc<crate::bandwidth::BandwidthManager>,
+    pub cancel: &'a mut tokio::sync::oneshot::Receiver<()>,
+}
+
 async fn prepare(
-    source_path: &str,
-    upload_name: &str,
-    media_mode: bool,
-    mime_type: &'static str,
+    source: VideoSource<'_>,
     resource: Option<std::path::PathBuf>,
     deadline: Instant,
 ) -> Result<Option<VideoUploadMetadata>, String> {
+    let VideoSource {
+        path: source_path,
+        upload_name,
+        media_mode,
+        mime_type,
+    } = source;
     if !media_mode || !is_mp4_family_video(upload_name) {
         return Ok(None);
     }
@@ -196,17 +212,19 @@ impl Transport for TelegramTransport<'_> {
 }
 /// A publication attempt uses freshly uploaded thumbnail parts: they are never
 /// reused across retries, while the original movie bytes remain untouched.
-#[allow(clippy::too_many_arguments)] // Carries the captured account, traffic policy and cancellation lease.
 pub(crate) async fn publish<T: Transport>(
     video: &VideoUploadMetadata,
     file: grammers_client::types::media::Uploaded,
     caption: String,
     transport: &T,
-    account: &crate::workspace::AccountGuard,
-    bandwidth: std::sync::Arc<crate::bandwidth::BandwidthManager>,
+    context: VideoUploadContext<'_>,
     network: std::sync::Arc<crate::vpn_optimizer::NetworkConfig>,
-    cancel: &mut tokio::sync::oneshot::Receiver<()>,
 ) -> Result<T::Receipt, String> {
+    let VideoUploadContext {
+        account,
+        bandwidth,
+        cancel,
+    } = context;
     account.validate()?;
     let attempt = async {
         validate_source(video).await?;
@@ -264,24 +282,23 @@ pub(crate) fn caption(filename: &str, enabled: Option<bool>) -> String {
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)] // Captures source, presentation and account-bound cancellation.
 pub(crate) async fn prepare_for_account(
-    source: &str,
-    name: &str,
-    media_mode: bool,
-    mime: &'static str,
+    source: VideoSource<'_>,
     resource: Option<std::path::PathBuf>,
-    bandwidth: std::sync::Arc<crate::bandwidth::BandwidthManager>,
-    account: &crate::workspace::AccountGuard,
-    cancel: &mut tokio::sync::oneshot::Receiver<()>,
+    context: VideoUploadContext<'_>,
 ) -> Result<Option<VideoUploadMetadata>, String> {
+    let VideoUploadContext {
+        account,
+        bandwidth,
+        cancel,
+    } = context;
     account.validate()?;
     let deadline = Instant::now() + Duration::from_secs(DECODE_SECONDS);
     let prepared = tokio::select! {
         biased;
         _ = cancel => Err("Transfer cancelled".into()),
         result = async { loop { account.validate()?; tokio::time::sleep(std::time::Duration::from_millis(50)).await; } #[allow(unreachable_code)] Ok::<(), String>(()) } => { result?; unreachable!() },
-        result = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), prepare(source, name, media_mode, mime, resource, deadline)) => result.map_err(|_| preview_error("Video preview preparation timed out"))?,
+        result = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), prepare(source, resource, deadline)) => result.map_err(|_| preview_error("Video preview preparation timed out"))?,
     }?;
     account.validate()?;
     if let Some(video) = prepared.as_ref() {

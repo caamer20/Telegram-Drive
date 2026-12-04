@@ -586,22 +586,26 @@ async fn get_shared_file(
         Ok(messages) => {
             if let Some(Some(msg)) = messages.first() {
                 if let Some(media) = msg.media() {
-                    match crate::commands::fs::resolve_remote_envelope(
+                    use crate::crypto::policy::{
+                        ensure_plaintext_media, PlaintextError, PlaintextUse,
+                    };
+                    match ensure_plaintext_media(
                         &account,
                         &client,
                         row.folder_id,
                         row.message_id,
                         &media,
                         msg.text(),
+                        PlaintextUse::Sharing,
                     )
                     .await
                     {
-                        Ok(None) => {}
-                        Ok(Some(_)) => {
+                        Ok(()) => {}
+                        Err(PlaintextError::Protected(_)) => {
                             return HttpResponse::Forbidden()
                                 .body("Encrypted sharing is unavailable")
                         }
-                        Err(_) => {
+                        Err(PlaintextError::Unknown(_)) => {
                             return HttpResponse::NotFound()
                                 .body("Shared file could not be verified for the current account")
                         }

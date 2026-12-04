@@ -1,4 +1,4 @@
-use crate::commands::utils::resolve_peer;
+use crate::commands::utils::preview_message;
 use crate::commands::TelegramState;
 use crate::vpn_optimizer::NetworkConfig;
 use crate::workspace::AccountGuard;
@@ -174,39 +174,6 @@ pub fn cmd_close_archive_batch(batch_id: u32, webview: tauri::Webview) -> Result
 
 // ── Shared preparation ──────────────────────────────────────────────────
 
-async fn archive_message(
-    client: &grammers_client::Client,
-    state: &TelegramState,
-    account: &AccountGuard,
-    folder_id: Option<i64>,
-    message_id: i32,
-) -> Result<grammers_client::types::Message, String> {
-    #[cfg(feature = "native-e2e")]
-    if let Ok(message) = crate::native_e2e::ARCHIVE_SOURCE.try_with(|source| source.message.clone())
-    {
-        account.validate()?;
-        if account.owner != 101 || folder_id.is_some() || message_id != message.id() {
-            return Err("Archive fixture account or message mismatch".into());
-        }
-        return Ok(message);
-    }
-    account.validate_client(client).await?;
-    let peer = resolve_peer(client, folder_id, &state.peer_cache)
-        .await
-        .map_err(|e| format!("Failed to resolve peer: {}", e))?;
-
-    let messages = client
-        .get_messages_by_id(&peer, &[message_id])
-        .await
-        .map_err(|e| format!("Failed to fetch message: {}", e))?;
-
-    messages
-        .into_iter()
-        .flatten()
-        .next()
-        .ok_or_else(|| "File not found".to_string())
-}
-
 async fn prepare_archive_operation(
     message_id: i32,
     folder_id: Option<i64>,
@@ -220,7 +187,7 @@ async fn prepare_archive_operation(
         None => return Err("Telegram client is not connected".to_string()),
     };
 
-    let msg = archive_message(&client, state, account, folder_id, message_id).await?;
+    let msg = preview_message(&client, state, account, folder_id, message_id).await?;
     account.validate()?;
     let media = msg.media().ok_or("Message has no media")?;
 
@@ -229,25 +196,16 @@ async fn prepare_archive_operation(
         _ => "unknown".to_string(),
     };
 
-    // Marked files are never previewable. Reject them before the resolver
-    // could fetch a header on a cold cache, or reserve/stage any ciphertext.
-    if crate::workspace::envelope_cache::suspected_envelope(&filename, msg.text())
-        || super::fs::resolve_remote_envelope(
-            account,
-            &client,
-            folder_id,
-            message_id,
-            &media,
-            msg.text(),
-        )
-        .await?
-        .is_some()
-    {
-        return Err(
-            "ENCRYPTED_PREVIEW_UNAVAILABLE: Encrypted archives cannot be opened in the archive viewer"
-                .into(),
-        );
-    }
+    crate::crypto::policy::ensure_plaintext_media(
+        account,
+        &client,
+        folder_id,
+        message_id,
+        &media,
+        msg.text(),
+        crate::crypto::policy::PlaintextUse::Archive,
+    )
+    .await?;
 
     let file_size = crate::commands::utils::media_size(&media);
 
@@ -378,7 +336,7 @@ fn telegram_archive_chunks(
     let mut download = client.iter_download(media);
     async_stream::stream! {
         #[cfg(feature = "native-e2e")]
-        if let Ok(bytes) = crate::native_e2e::ARCHIVE_SOURCE.try_with(|source| {
+        if let Ok(bytes) = crate::native_e2e::PREVIEW_SOURCE.try_with(|source| {
             source.downloaded.fetch_add(source.bytes.len() as u64, std::sync::atomic::Ordering::SeqCst);
             bytes::Bytes::from_static(source.bytes)
         }) {

@@ -1,8 +1,10 @@
-use crate::commands::utils::resolve_peer;
+use crate::commands::utils::preview_message;
+use crate::crypto::policy::{ensure_plaintext_media, PlaintextUse};
 use crate::mp4_utils;
+use crate::workspace::AccountGuard;
 use crate::TelegramState;
 use grammers_client::types::Media;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[derive(serde::Serialize)]
 pub struct VideoMetadata {
@@ -19,14 +21,45 @@ pub async fn cmd_get_video_metadata(
     message_id: i32,
     folder_id: Option<i64>,
     state: State<'_, TelegramState>,
+    app: AppHandle,
 ) -> Result<VideoMetadata, String> {
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let account = AccountGuard::open(&root, None)?;
     let client = { state.client.lock().await.clone() };
     let client = client.ok_or_else(|| "Not connected to Telegram".to_string())?;
 
-    let buffer = download_moov_chunk(&client, message_id, folder_id, &state).await?;
+    let msg = preview_message(&client, &state, &account, folder_id, message_id).await?;
+    let media = msg.media().ok_or("No media")?;
+    ensure_plaintext_media(
+        &account,
+        &client,
+        folder_id,
+        message_id,
+        &media,
+        msg.text(),
+        PlaintextUse::Preview,
+    )
+    .await?;
+    probe_plain_metadata(&account, &client, &media).await
+}
+
+/// Probe only the document that passed the media policy. Resolving a message
+/// a second time could return a replacement that was never checked.
+pub(crate) async fn probe_plain_metadata(
+    account: &AccountGuard,
+    client: &grammers_client::Client,
+    media: &Media,
+) -> Result<VideoMetadata, String> {
+    account.validate()?;
+    let Media::Document(document) = media else {
+        return Err("Not a document".into());
+    };
+    let buffer = download_bytes(account, client, media, document.size() as u64).await?;
+    account.validate()?;
     let meta = parse_mp4_metadata(&buffer)?;
     let (width, height) = mp4_utils::scan_video_tkhd_dimensions(&buffer);
 
+    account.validate()?;
     Ok(VideoMetadata {
         duration_secs: meta.duration_secs,
         video_codec: meta.video_codec,
@@ -46,42 +79,30 @@ struct ParsedMetadata {
     track_count: usize,
 }
 
-async fn download_moov_chunk(
-    client: &grammers_client::Client,
-    message_id: i32,
-    folder_id: Option<i64>,
-    state: &TelegramState,
-) -> Result<Vec<u8>, String> {
-    let peer = resolve_peer(client, folder_id, &state.peer_cache).await?;
-    let messages = client
-        .get_messages_by_id(&peer, &[message_id])
-        .await
-        .map_err(|e| e.to_string())?;
-    let msg = messages
-        .into_iter()
-        .flatten()
-        .next()
-        .ok_or_else(|| format!("Message {message_id} not found"))?;
-    let media = msg.media().ok_or_else(|| "No media".to_string())?;
-    let size = match &media {
-        Media::Document(d) => d.size() as u64,
-        _ => return Err("Not a document".to_string()),
-    };
-    download_bytes(client, &media, size).await
-}
-
 /// Download at most the first 2 MB from a Telegram document.
 async fn download_bytes(
+    account: &AccountGuard,
     client: &grammers_client::Client,
     media: &Media,
     file_size: u64,
 ) -> Result<Vec<u8>, String> {
     let max_bytes = std::cmp::min(2 * 1024 * 1024, file_size) as usize;
+    #[cfg(feature = "native-e2e")]
+    if let Ok(bytes) = crate::native_e2e::PREVIEW_SOURCE.try_with(|source| {
+        let length = max_bytes.min(source.bytes.len());
+        source
+            .downloaded
+            .fetch_add(length as u64, std::sync::atomic::Ordering::SeqCst);
+        source.bytes[..length].to_vec()
+    }) {
+        return Ok(bytes);
+    }
     let mut buffer: Vec<u8> = Vec::with_capacity(max_bytes);
     let mut download_iter = client.iter_download(media);
     download_iter = download_iter.chunk_size(65536);
 
     while buffer.len() < max_bytes {
+        account.validate()?;
         match download_iter.next().await {
             Ok(Some(chunk)) => {
                 let remaining = max_bytes.saturating_sub(buffer.len());

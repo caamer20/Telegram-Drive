@@ -25,7 +25,7 @@ use super::{
     prepare_video_upload_metadata, protected_metadata_bytes, protected_upload_stream_off_worker,
     recovered_upload_envelope, send_upload_stream, spawn_upload_progress,
     video_filename_caption_text, wait_for_telegram_cooldown, ProgressPayload, ProgressReader,
-    ProtectedUploadStream, SentParts, UploadCancellation,
+    ProtectedUploadStream, SentParts, TransferContext, UploadCancellation, UploadStreamSpec,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,113 +189,88 @@ pub async fn cmd_upload_file(
     owner_id: Option<String>,
 ) -> Result<String, String> {
     upload_local_file(
-        path,
-        folder_id,
-        transfer_id,
-        protection_mode,
-        prompt_token,
-        protect_metadata,
-        video_upload_mode,
-        video_filename_caption,
-        None,
-        app_handle,
-        state,
-        bw_state,
-        net_config,
-        crypto_state,
-        db_pool,
-        owner_id,
-    )
-    .await
-}
-
-/// Upload a local file. `sync_path` is set by Folder Sync: the file's path
-/// inside its mapped folder, kept in a protected file's encrypted metadata.
-#[allow(clippy::too_many_arguments)] // The upload command's inputs plus the sync path.
-pub(crate) async fn upload_local_file(
-    path: String,
-    folder_id: Option<i64>,
-    transfer_id: Option<String>,
-    protection_mode: Option<String>,
-    prompt_token: Option<u64>,
-    protect_metadata: Option<bool>,
-    video_upload_mode: Option<String>,
-    video_filename_caption: Option<bool>,
-    sync_path: Option<String>,
-    app_handle: tauri::AppHandle,
-    state: State<'_, TelegramState>,
-    bw_state: State<'_, Arc<BandwidthManager>>,
-    net_config: State<'_, std::sync::Arc<NetworkConfig>>,
-    crypto_state: State<'_, crate::crypto::state::CryptoState>,
-    db_pool: State<'_, DbConnection>,
-    owner_id: Option<String>,
-) -> Result<String, String> {
-    let account = capture_transfer_account(
-        &app_handle,
-        transfer_id.as_deref().unwrap_or_default(),
-        owner_id.as_deref(),
-    )
-    .await?;
-    crate::workspace::with_operation_account(
-        &account,
-        cmd_upload_file_owned(
+        LocalUpload {
             path,
-            folder_id,
             transfer_id,
-            protection_mode,
-            prompt_token,
-            protect_metadata,
-            video_upload_mode,
-            video_filename_caption,
-            sync_path,
+            sync_path: None,
+            options: UploadOptions {
+                folder_id,
+                protection_mode,
+                prompt_token,
+                protect_metadata,
+                video_upload_mode,
+                video_filename_caption,
+            },
+        },
+        TransferContext {
             app_handle,
             state,
             bw_state,
             net_config,
             crypto_state,
             db_pool,
-        ),
+        },
+        owner_id,
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)] // Mirrors the public Tauri command after URI normalization.
+pub(crate) struct UploadOptions {
+    pub folder_id: Option<i64>,
+    pub protection_mode: Option<String>,
+    pub prompt_token: Option<u64>,
+    pub protect_metadata: Option<bool>,
+    pub video_upload_mode: Option<String>,
+    pub video_filename_caption: Option<bool>,
+}
+
+pub(crate) struct LocalUpload {
+    pub path: String,
+    pub transfer_id: Option<String>,
+    pub sync_path: Option<String>,
+    pub options: UploadOptions,
+}
+
+/// Upload a local file. `sync_path` is set by Folder Sync: the file's path
+/// inside its mapped folder, kept in a protected file's encrypted metadata.
+pub(crate) async fn upload_local_file(
+    request: LocalUpload,
+    context: TransferContext<'_>,
+    owner_id: Option<String>,
+) -> Result<String, String> {
+    let account = capture_transfer_account(
+        &context.app_handle,
+        request.transfer_id.as_deref().unwrap_or_default(),
+        owner_id.as_deref(),
+    )
+    .await?;
+    crate::workspace::with_operation_account(&account, cmd_upload_file_owned(request, context))
+        .await
+}
+
 pub(super) async fn cmd_upload_file_inner(
-    path: String,
-    folder_id: Option<i64>,
-    transfer_id: Option<String>,
-    protection_mode: Option<String>,
-    prompt_token: Option<u64>,
-    protect_metadata: Option<bool>,
-    video_upload_mode: Option<String>,
-    video_filename_caption: Option<bool>,
-    sync_path: Option<String>,
+    request: LocalUpload,
+    context: TransferContext<'_>,
     admitted_upload: Option<BandwidthReservation>,
-    app_handle: tauri::AppHandle,
-    state: State<'_, TelegramState>,
-    bw_state: State<'_, Arc<BandwidthManager>>,
-    net_config: State<'_, std::sync::Arc<NetworkConfig>>,
-    crypto_state: State<'_, crate::crypto::state::CryptoState>,
-    db_pool: State<'_, DbConnection>,
 ) -> Result<String, String> {
     let transfer_account = capture_transfer_account(
-        &app_handle,
-        transfer_id.as_deref().unwrap_or_default(),
+        &context.app_handle,
+        request.transfer_id.as_deref().unwrap_or_default(),
         None,
     )
     .await?;
 
-    let plaintext_size = tokio::fs::metadata(&path)
+    let plaintext_size = tokio::fs::metadata(&request.path)
         .await
         .map_err(|e| e.to_string())?
         .len();
-    let protection_mode = UploadProtectionMode::parse(protection_mode.as_deref())?;
-    let video_upload_mode = VideoUploadMode::parse(video_upload_mode.as_deref())?;
+    let protection_mode = UploadProtectionMode::parse(request.options.protection_mode.as_deref())?;
+    let video_upload_mode = VideoUploadMode::parse(request.options.video_upload_mode.as_deref())?;
     let is_encrypted = protection_mode != UploadProtectionMode::Standard;
 
     // --- Encrypted upload path ---
     if is_encrypted {
-        if !crypto_state.get_features().upload_enabled {
+        if !context.crypto_state.get_features().upload_enabled {
             return Err(
                 "[ENCRYPTION_BLOCKED] Encrypted uploads are temporarily disabled while the corrected envelope and persistent vault are being completed. The file was not uploaded."
                     .to_string(),
@@ -303,26 +278,30 @@ pub(super) async fn cmd_upload_file_inner(
         }
         transfer_account.validate()?;
         return cmd_upload_file_encrypted(
-            path,
-            folder_id,
-            transfer_id,
-            app_handle,
-            state,
-            bw_state,
-            net_config,
-            crypto_state,
-            db_pool,
+            request,
+            context,
             plaintext_size,
             protection_mode,
-            prompt_token,
-            protect_metadata.unwrap_or(true),
-            sync_path,
             admitted_upload,
         )
         .await;
     }
 
-    // --- Standard upload path (unchanged) ---
+    let TransferContext {
+        app_handle,
+        state,
+        bw_state,
+        net_config,
+        ..
+    } = context;
+    let LocalUpload {
+        path,
+        transfer_id,
+        options,
+        ..
+    } = request;
+    let folder_id = options.folder_id;
+    let video_filename_caption = options.video_filename_caption;
     let size = plaintext_size;
     let file_name = std::path::Path::new(&path)
         .file_name()
@@ -432,9 +411,11 @@ pub(super) async fn cmd_upload_file_inner(
             &client,
             resumable.as_ref(),
             &mut reader,
-            size,
-            file_name.clone(),
-            None,
+            UploadStreamSpec {
+                total_bytes: size,
+                remote_name: file_name.clone(),
+                envelope_header: None,
+            },
             &mut cancel_rx,
             crate::traffic::Traffic {
                 network: net_config.inner().clone(),
@@ -479,10 +460,12 @@ pub(super) async fn cmd_upload_file_inner(
                         client: &client,
                         peer: &peer,
                     },
-                    &transfer_account,
-                    bw_state.inner().clone(),
+                    crate::desktop_video_upload::VideoUploadContext {
+                        account: &transfer_account,
+                        bandwidth: bw_state.inner().clone(),
+                        cancel: &mut cancel_rx,
+                    },
                     net_config.inner().clone(),
-                    &mut cancel_rx,
                 )
                 .await
             } else {
@@ -576,24 +559,30 @@ pub(super) async fn cmd_upload_file_inner(
 }
 
 /// Encrypted upload path: wraps the file with EncryptingReader, uploads TDENC2 bytes.
-#[allow(clippy::too_many_arguments)] // Carries the same state bundle as the upload command.
 async fn cmd_upload_file_encrypted(
-    path: String,
-    folder_id: Option<i64>,
-    transfer_id: Option<String>,
-    app_handle: tauri::AppHandle,
-    state: State<'_, TelegramState>,
-    bw_state: State<'_, Arc<BandwidthManager>>,
-    net_config: State<'_, std::sync::Arc<NetworkConfig>>,
-    crypto_state: State<'_, crate::crypto::state::CryptoState>,
-    db_pool: State<'_, DbConnection>,
+    request: LocalUpload,
+    context: TransferContext<'_>,
     plaintext_size: u64,
     protection_mode: UploadProtectionMode,
-    prompt_token: Option<u64>,
-    protect_metadata: bool,
-    sync_path: Option<String>,
     mut admitted_upload: Option<BandwidthReservation>,
 ) -> Result<String, String> {
+    let TransferContext {
+        app_handle,
+        state,
+        bw_state,
+        net_config,
+        crypto_state,
+        db_pool,
+    } = context;
+    let LocalUpload {
+        path,
+        transfer_id,
+        sync_path,
+        options,
+    } = request;
+    let folder_id = options.folder_id;
+    let prompt_token = options.prompt_token;
+    let protect_metadata = options.protect_metadata.unwrap_or(true);
     let transfer_account = capture_transfer_account(
         &app_handle,
         transfer_id.as_deref().unwrap_or_default(),
@@ -760,9 +749,11 @@ async fn cmd_upload_file_encrypted(
             &client,
             resumable.as_ref(),
             &mut encrypting_reader,
-            ciphertext_size,
-            remote_name.clone(),
-            Some(&header_bytes_for_registry),
+            UploadStreamSpec {
+                total_bytes: ciphertext_size,
+                remote_name: remote_name.clone(),
+                envelope_header: Some(&header_bytes_for_registry),
+            },
             &mut cancel_rx,
             crate::traffic::Traffic {
                 network: net_config.inner().clone(),

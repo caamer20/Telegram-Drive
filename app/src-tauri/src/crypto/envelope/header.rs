@@ -322,7 +322,6 @@ impl EnvelopeHeader {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn build(
         file_uuid: [u8; 16],
         chunk_size: u32,

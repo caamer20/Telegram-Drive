@@ -96,18 +96,22 @@ async fn api_registered_encrypted(
         account.validate()?;
         return Ok(false);
     };
-    let encrypted = crate::commands::fs::resolve_remote_envelope(
+    use crate::crypto::policy::{ensure_plaintext_media, PlaintextError, PlaintextUse};
+    match ensure_plaintext_media(
         account,
         client,
         folder_id,
         message_id,
         &media,
         message.text(),
+        PlaintextUse::Api,
     )
-    .await?
-    .is_some();
-    account.validate()?;
-    Ok(encrypted)
+    .await
+    {
+        Ok(()) => Ok(false),
+        Err(PlaintextError::Protected(_)) => Ok(true),
+        Err(PlaintextError::Unknown(error)) => Err(error),
+    }
 }
 
 async fn api_account_client(
@@ -240,14 +244,23 @@ async fn api_protected_response(
     caption: &str,
     explanation: &str,
 ) -> Option<HttpResponse> {
-    match crate::commands::fs::resolve_remote_envelope(
-        account, client, folder, message, media, caption,
+    use crate::crypto::policy::{ensure_plaintext_media, PlaintextError, PlaintextUse};
+    match ensure_plaintext_media(
+        account,
+        client,
+        folder,
+        message,
+        media,
+        caption,
+        PlaintextUse::Api,
     )
     .await
     {
-        Ok(None) => None,
-        Ok(Some(_)) => Some(json_error("ENCRYPTED_ROUTE_UNAVAILABLE", explanation, 409)),
-        Err(error) => Some(json_error("ENCRYPTION_STATE_UNKNOWN", &error, 503)),
+        Ok(()) => None,
+        Err(PlaintextError::Protected(code)) => Some(json_error(code, explanation, 409)),
+        Err(PlaintextError::Unknown(error)) => {
+            Some(json_error("ENCRYPTION_STATE_UNKNOWN", &error, 503))
+        }
     }
 }
 
@@ -953,7 +966,7 @@ async fn api_bulk_files(
                 return json_error("DELETE_FAILED", &e.to_string(), 500);
             }
             let changes = ids.iter().map(|message| crate::workspace::remote_changes::Change::Delete { folder: source_folder, message: *message }).collect();
-            if let Err(error) = crate::workspace::remote_changes::record(&account, changes).await {
+            if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(&account, changes).await {
                 return json_error("LOCAL_UPDATE_FAILED", &error, 500);
             }
 
@@ -995,6 +1008,9 @@ async fn api_bulk_files(
                         )
                     }
                 };
+                if let Err(error) = crate::file_inventory::changed(&account, target_folder, &[]) {
+                    return json_error("ACCOUNT_CHANGED", &error, 409);
+                }
                 if let Err(error) = verify_forwarded_messages(&ids, &forwarded) {
                     return json_error("MOVE_COPY_INCOMPLETE", &error, 502);
                 }
@@ -1011,7 +1027,7 @@ async fn api_bulk_files(
                 let changes = ids.iter().zip(forwarded.iter().flatten()).map(|(message, forwarded)| crate::workspace::remote_changes::Change::Move {
                     source: source_folder, message: *message, target: target_folder, new_message: forwarded.id(),
                 }).collect();
-                if let Err(error) = crate::workspace::remote_changes::record(&account, changes).await {
+                if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(&account, changes).await {
                     return json_error("LOCAL_UPDATE_FAILED", &error, 500);
                 }
                 // After a move (forward+delete), messages get new IDs in the target folder,
@@ -1185,7 +1201,6 @@ async fn api_bulk_files(
         _ => return json_error("INVALID_ACTION", "Unsupported bulk action", 400),
     }
 
-    api_catalog::invalidate_cached(account.owner);
     HttpResponse::Ok().json(BulkResponse {
         success: true,
         count: ids.len(),
@@ -1281,7 +1296,7 @@ async fn api_delete_file(
     }
     match client.delete_messages(&peer, &[message_id]).await {
         Ok(_) => {
-            if let Err(error) = crate::workspace::remote_changes::record(
+            if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(
                 &account,
                 vec![crate::workspace::remote_changes::Change::Delete {
                     folder: folder_id,
@@ -1292,7 +1307,6 @@ async fn api_delete_file(
             {
                 return json_error("LOCAL_UPDATE_FAILED", &error, 500);
             }
-            api_catalog::invalidate_cached(account.owner);
             account_response(
                 &account,
                 HttpResponse::Ok().json(serde_json::json!({ "success": true })),
@@ -1373,7 +1387,6 @@ async fn api_copy_file(
                 {
                     return json_error("ACCOUNT_CHANGED", &error, 409);
                 }
-                api_catalog::invalidate_cached(account.owner);
                 if source_is_encrypted {
                     let new_id = forwarded
                         .first()
@@ -1453,7 +1466,6 @@ async fn api_update_file(
             return json_error("ACCOUNT_CHANGED", &error, 409);
         }
     }
-    api_catalog::invalidate_cached(account.owner);
     match api_registered_encrypted(&account, &client, tg_state.get_ref(), body.source_folder_id, message_id).await {
         Ok(true) => return json_error(
             "ENCRYPTED_UPDATE_UNAVAILABLE",
@@ -1523,7 +1535,7 @@ async fn api_update_file(
         {
             return json_error("RENAME_FAILED", &e.to_string(), 500);
         }
-        if let Err(error) = crate::workspace::remote_changes::record(&account, vec![crate::workspace::remote_changes::Change::Rename {
+        if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(&account, vec![crate::workspace::remote_changes::Change::Rename {
             folder: body.source_folder_id, message: message_id, name: new_name.clone(),
         }]).await {
             return json_error("LOCAL_UPDATE_FAILED", &error, 500);
@@ -1552,6 +1564,9 @@ async fn api_update_file(
                 Ok(messages) => messages,
                 Err(e) => return json_error("MOVE_FORWARD_FAILED", &e.to_string(), 500),
             };
+            if let Err(error) = crate::file_inventory::changed(&account, Some(target_folder_id), &[]) {
+                return json_error("ACCOUNT_CHANGED", &error, 409);
+            }
             if let Err(error) = verify_forwarded_messages(&[message_id], &forwarded) {
                 return json_error("MOVE_COPY_INCOMPLETE", &error, 502);
             }
@@ -1564,7 +1579,7 @@ async fn api_update_file(
             let changes = forwarded.iter().flatten().map(|forwarded| crate::workspace::remote_changes::Change::Move {
                 source: source_folder_id, message: message_id, target: Some(target_folder_id), new_message: forwarded.id(),
             }).collect();
-            if let Err(error) = crate::workspace::remote_changes::record(&account, changes).await {
+            if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(&account, changes).await {
                 return json_error("LOCAL_UPDATE_FAILED", &error, 500);
             }
             let source_folder_key = source_folder_id
@@ -1869,7 +1884,6 @@ async fn api_upload_file(
         is_document: true,
     };
     reservation.commit();
-    api_catalog::invalidate_cached(account.owner);
 
     HttpResponse::Ok().json(response_file)
 }
@@ -1916,14 +1930,16 @@ async fn api_create_folder(
         Ok(session) => session,
         Err(error) => return error,
     };
-    if let Err(error) = crate::file_inventory::changed(&account, Some(i64::MIN), &[]) {
-        return json_error("ACCOUNT_CHANGED", &error, 409);
+    if let Some(error) = api_scope_error(&account) {
+        return error;
     }
-    api_catalog::invalidate_cached(account.owner);
     let response = match create_folder_inner(&body.name, &client, &tg_state.peer_cache).await {
         Ok(folder) => HttpResponse::Ok().json(folder),
         Err(e) => json_error("CREATE_FOLDER_FAILED", &e, 500),
     };
+    if let Err(error) = crate::workspace::remote_changes::folders_changed(&account) {
+        return json_error("ACCOUNT_CHANGED", &error, 409);
+    }
     account_response(&account, response)
 }
 
@@ -1950,15 +1966,17 @@ async fn api_rename_folder(
         Ok(session) => session,
         Err(error) => return error,
     };
-    if let Err(error) = crate::file_inventory::changed(&account, Some(i64::MIN), &[]) {
-        return json_error("ACCOUNT_CHANGED", &error, 409);
+    if let Some(error) = api_scope_error(&account) {
+        return error;
     }
-    api_catalog::invalidate_cached(account.owner);
     let response =
         match rename_folder_inner(folder_id, &body.name, &client, &tg_state.peer_cache).await {
             Ok(_) => HttpResponse::Ok().json(serde_json::json!({ "success": true })),
             Err(e) => json_error("RENAME_FOLDER_FAILED", &e, 500),
         };
+    if let Err(error) = crate::workspace::remote_changes::folders_changed(&account) {
+        return json_error("ACCOUNT_CHANGED", &error, 409);
+    }
     account_response(&account, response)
 }
 
@@ -1979,10 +1997,6 @@ async fn api_delete_folder(
         Ok(session) => session,
         Err(error) => return error,
     };
-    if let Err(error) = crate::file_inventory::changed(&account, Some(i64::MIN), &[]) {
-        return json_error("ACCOUNT_CHANGED", &error, 409);
-    }
-    api_catalog::invalidate_cached(account.owner);
     // Checked again immediately before the folder is removed.
     if let Some(error) = api_scope_error(&account) {
         return error;
@@ -1991,6 +2005,9 @@ async fn api_delete_folder(
         Ok(_) => HttpResponse::Ok().json(serde_json::json!({ "success": true })),
         Err(e) => json_error("DELETE_FOLDER_FAILED", &e, 500),
     };
+    if let Err(error) = crate::workspace::remote_changes::folders_changed(&account) {
+        return json_error("ACCOUNT_CHANGED", &error, 409);
+    }
     account_response(&account, response)
 }
 

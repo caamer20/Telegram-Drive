@@ -260,11 +260,7 @@ pub async fn cmd_set_preview_pinned(
     if shared && pinned {
         return Ok(());
     }
-    let cache_dir = app_handle
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("previews");
+    let cache_dir = crate::app_paths::app_cache_subdir(&app_handle, "previews")?;
     tokio::task::spawn_blocking(move || {
         account.validate()?;
         set_preview_pinned(
@@ -282,11 +278,7 @@ pub async fn cmd_set_preview_pinned(
 pub async fn cmd_get_offline_cache_status(
     app_handle: tauri::AppHandle,
 ) -> Result<OfflineCacheStatus, String> {
-    let cache_dir = app_handle
-        .path()
-        .app_cache_dir()
-        .map_err(|error: tauri::Error| error.to_string())?
-        .join("previews");
+    let cache_dir = crate::app_paths::app_cache_subdir(&app_handle, "previews")?;
     preview_cache_status(&cache_dir).await
 }
 
@@ -304,11 +296,7 @@ pub async fn cmd_get_offline_files(
     {
         return Err("ACCOUNT_CHANGED: Reopen the current account's offline files".into());
     }
-    let cache_dir = app_handle
-        .path()
-        .app_cache_dir()
-        .map_err(|error: tauri::Error| error.to_string())?
-        .join("previews");
+    let cache_dir = crate::app_paths::app_cache_subdir(&app_handle, "previews")?;
     read_offline_files(&account, &cache_dir, limit).await
 }
 
@@ -413,11 +401,7 @@ async fn compat_asset(
 ) -> Result<String, String> {
     if !thumbnail {
         let account = preview_account(&app)?;
-        let cache = app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| e.to_string())?
-            .join("previews");
+        let cache = crate::app_paths::app_cache_subdir(&app, "previews")?;
         let stem = cache_stem(account.owner, folder, message);
         if cache.join(format!("{stem}.pin")).is_file()
             && can_use_plain_preview(&account, folder, message).await?

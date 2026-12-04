@@ -59,13 +59,8 @@ pub async fn cmd_submit_crash_report(
     report: CrashReportInput,
     consent_id: Option<String>,
 ) -> Result<(), String> {
-    submit_crash_report(
-        &app,
-        "settings.json".as_ref(),
-        report,
-        consent_id.as_deref(),
-    )
-    .await
+    let settings = crate::app_paths::app_data_file(&app, crate::app_paths::SETTINGS_FILE)?;
+    submit_crash_report(&app, &settings, report, consent_id.as_deref()).await
 }
 
 pub(crate) async fn submit_crash_report(

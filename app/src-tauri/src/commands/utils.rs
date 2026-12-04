@@ -215,3 +215,36 @@ pub fn media_size(media: &Media) -> u64 {
 fn nonnegative_size(size: i64) -> u64 {
     u64::try_from(size).unwrap_or(0)
 }
+
+pub(super) async fn preview_message(
+    client: &grammers_client::Client,
+    state: &crate::TelegramState,
+    account: &crate::workspace::AccountGuard,
+    folder_id: Option<i64>,
+    message_id: i32,
+) -> Result<grammers_client::types::Message, String> {
+    #[cfg(feature = "native-e2e")]
+    if let Ok(message) = crate::native_e2e::PREVIEW_SOURCE.try_with(|source| source.message.clone())
+    {
+        account.validate()?;
+        if account.owner != 101 || folder_id.is_some() || message_id != message.id() {
+            return Err("Preview fixture account or message mismatch".into());
+        }
+        return Ok(message);
+    }
+    account.validate_client(client).await?;
+    let peer = resolve_peer(client, folder_id, &state.peer_cache)
+        .await
+        .map_err(|e| format!("Failed to resolve peer: {}", e))?;
+
+    let messages = client
+        .get_messages_by_id(&peer, &[message_id])
+        .await
+        .map_err(|e| format!("Failed to fetch message: {}", e))?;
+
+    messages
+        .into_iter()
+        .flatten()
+        .next()
+        .ok_or_else(|| "File not found".to_string())
+}

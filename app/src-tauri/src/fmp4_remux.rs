@@ -269,22 +269,48 @@ pub async fn cmd_prepare_fmp4_stream(
     }
 
     let setup: Result<_, String> = async {
-        let client = state.client.lock().await.clone().ok_or("Not connected to Telegram")?;
+        let client = state
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or("Not connected to Telegram")?;
         let actual = client.get_me().await.map_err(|e| e.to_string())?;
-        if actual.bare_id() != account.owner { return Err("ACCOUNT_CHANGED".into()); }
-        account.validate()?;
-        let peer = crate::commands::utils::resolve_peer(&client, folder_id, &state.peer_cache).await?;
-        let message = client.get_messages_by_id(&peer, &[message_id]).await.map_err(|e| e.to_string())?
-            .into_iter().flatten().next().ok_or("Message not found")?;
-        let media = message.media().ok_or("No media")?;
-        if message.text() == "TDENC2"
-            || matches!(&media, grammers_client::types::Media::Document(document) if document.name().to_ascii_lowercase().ends_with(".tdenc")) {
-            return Err("ENCRYPTED_PREVIEW_UNAVAILABLE".into());
+        if actual.bare_id() != account.owner {
+            return Err("ACCOUNT_CHANGED".into());
         }
-        let ffmpeg = manager.ffmpeg_path.lock().await.clone().ok_or("FFmpeg is not available")?;
+        account.validate()?;
+        let peer =
+            crate::commands::utils::resolve_peer(&client, folder_id, &state.peer_cache).await?;
+        let message = client
+            .get_messages_by_id(&peer, &[message_id])
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .flatten()
+            .next()
+            .ok_or("Message not found")?;
+        let media = message.media().ok_or("No media")?;
+        crate::crypto::policy::ensure_plaintext_media(
+            &account,
+            &client,
+            folder_id,
+            message_id,
+            &media,
+            message.text(),
+            crate::crypto::policy::PlaintextUse::Preview,
+        )
+        .await?;
+        let ffmpeg = manager
+            .ffmpeg_path
+            .lock()
+            .await
+            .clone()
+            .ok_or("FFmpeg is not available")?;
         account.validate()?;
         Ok((client, media, ffmpeg))
-    }.await;
+    }
+    .await;
     let (client, media, ffmpeg) = match setup {
         Ok(values) => values,
         Err(error) => {

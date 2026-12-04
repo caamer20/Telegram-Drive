@@ -139,10 +139,22 @@ async fn protected_media(
     media: &Media,
     caption: &str,
 ) -> FsResult<bool> {
-    crate::commands::fs::resolve_remote_envelope(account, client, folder, message, media, caption)
-        .await
-        .map(|record| record.is_some())
-        .map_err(|_| FsError::Forbidden)
+    use crate::crypto::policy::{ensure_plaintext_media, PlaintextError, PlaintextUse};
+    match ensure_plaintext_media(
+        account,
+        client,
+        folder,
+        message,
+        media,
+        caption,
+        PlaintextUse::WebDav,
+    )
+    .await
+    {
+        Ok(()) => Ok(false),
+        Err(PlaintextError::Protected(_)) => Ok(true),
+        Err(PlaintextError::Unknown(_)) => Err(FsError::Forbidden),
+    }
 }
 
 const INDEX_TTL: Duration = crate::file_inventory::POLL_INTERVAL;
@@ -194,6 +206,7 @@ impl DavNode {
 
 #[derive(Default)]
 struct DavIndex {
+    updates: Option<crate::api_catalog::Subscription>,
     account: Option<AccountGuard>,
     nodes: HashMap<String, DavNode>,
     children: HashMap<String, Vec<String>>,
@@ -210,12 +223,54 @@ impl DavIndex {
                 || previous.root != account.root
                 || previous.validate().is_err()
         }) {
-            *self = Self {
-                account: Some(account.clone()),
-                ..Self::default()
-            };
+            self.rebind(account);
+        } else if let Some(events) = self.updates.as_mut().and_then(|watch| watch.updates()) {
+            for event in events {
+                match event.as_ref() {
+                    crate::api_catalog::Invalidation::Folders => self.refreshed.clear(),
+                    crate::api_catalog::Invalidation::Files(scope, folder, ids) => {
+                        if scope.same_session(account) {
+                            self.invalidate_files(*folder, ids);
+                        }
+                    }
+                }
+            }
+        } else {
+            // We missed changes. Do not serve aliases for potentially removed files.
+            self.rebind(account);
         }
         Ok(())
+    }
+
+    fn rebind(&mut self, account: &AccountGuard) {
+        *self = Self {
+            updates: Some(crate::api_catalog::subscribe(account)),
+            account: Some(account.clone()),
+            ..Self::default()
+        };
+    }
+
+    fn invalidate_files(&mut self, folder: Option<i64>, ids: &[i32]) {
+        let Some(path) = self.children.get("/").and_then(|paths| paths.iter().find(|path| {
+            matches!(self.nodes.get(*path), Some(DavNode::Folder{folder_id,..}) if *folder_id == folder)
+        })).cloned() else { return };
+        self.refreshed.remove(&path);
+        if ids.is_empty() {
+            return;
+        }
+        // A partial refresh retains older history. Remove only confirmed
+        // stale aliases so a deleted file cannot survive that merge.
+        let ids = ids.iter().copied().collect::<HashSet<_>>();
+        if let Some(children) = self.children.get_mut(&path) {
+            children.retain(|leaf| {
+                if matches!(self.nodes.get(leaf), Some(DavNode::File{message_id,..}) if ids.contains(message_id)) {
+                    self.nodes.remove(leaf);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
     }
 }
 
@@ -371,8 +426,9 @@ impl TelegramDavFs {
     async fn should_refresh(&self, path: &str) -> bool {
         #[cfg(feature = "native-e2e")]
         if self.fixture_catalog && path != "/" {
-            return self.index.read().await.fixture_revision
-                != crate::api_catalog::fixture_revision();
+            let index = self.index.read().await;
+            return !index.refreshed.contains_key(path)
+                || index.fixture_revision != crate::api_catalog::fixture_revision();
         }
         self.index
             .read()
@@ -388,6 +444,7 @@ impl TelegramDavFs {
             return Ok(());
         }
         let account = self.account()?;
+        let ticket = crate::file_inventory::RevisionTicket::capture(&account);
         let folders = match crate::api_catalog::folders(&account, &self.state).await {
             Ok(folders) => folders.as_ref().clone(),
             // Preserve the offline Saved Messages root, without inventing a
@@ -415,6 +472,7 @@ impl TelegramDavFs {
 
         let mut index = self.index.write().await;
         index.bind(&self.account()?)?;
+        ticket.validate(&account).map_err(inventory_error)?;
         let incoming = raw_folders
             .into_iter()
             .zip(aliases)
@@ -480,6 +538,7 @@ impl TelegramDavFs {
         let account = self.account()?;
         #[cfg(feature = "native-e2e")]
         if self.fixture_catalog {
+            let ticket = crate::file_inventory::RevisionTicket::capture(&account);
             let listing = crate::api_catalog::listing(&account, &self.state, folder_id)
                 .await
                 .map_err(|_| FsError::IsRemote)?;
@@ -501,14 +560,7 @@ impl TelegramDavFs {
                 .collect();
             self.fixture_wait_to_publish(&account, folder_id).await?;
             return self
-                .publish_folder_rows(
-                    &account,
-                    crate::file_inventory::RevisionTicket::capture(&account),
-                    folder_id,
-                    folder_path,
-                    raw,
-                    complete,
-                )
+                .publish_folder_rows(&account, ticket, folder_id, folder_path, raw, complete)
                 .await;
         }
         let client = self.client().await?;
@@ -652,23 +704,6 @@ impl TelegramDavFs {
             .ok_or(FsError::NotFound)
     }
 
-    async fn invalidate(&self, folder_path: &str) {
-        if let Ok(account) = self.account() {
-            let folder = self.index.read().await.nodes.get(folder_path).cloned();
-            if let Some(DavNode::Folder { folder_id, .. }) = folder {
-                let _ = crate::file_inventory::changed(&account, folder_id, &[]);
-            } else if folder_path == "/" {
-                let _ = crate::file_inventory::changed(&account, Some(i64::MIN), &[]);
-            }
-            crate::api_catalog::invalidate_cached(account.owner);
-        }
-        let mut index = self.index.write().await;
-        index.refreshed.remove(folder_path);
-        if folder_path == "/" {
-            index.refreshed.clear();
-        }
-    }
-
     async fn folder_for_path(&self, path: &str) -> FsResult<(String, Option<i64>)> {
         let segments = path_segments(path);
         let Some(folder_name) = segments.first() else {
@@ -736,7 +771,7 @@ impl TelegramDavFs {
         if is_system_metadata(&filename) {
             return Err(FsError::Forbidden);
         }
-        let (folder_path, folder_id) = self.folder_for_path(target_path).await?;
+        let (_, folder_id) = self.folder_for_path(target_path).await?;
         let existing = self.node(target_path).await.ok();
         if matches!(
             existing,
@@ -802,7 +837,8 @@ impl TelegramDavFs {
         {
             Ok(sent) => sent,
             Err(error) => {
-                self.invalidate(&folder_path).await;
+                crate::file_inventory::changed(&self.account()?, folder_id, &[])
+                    .map_err(inventory_error)?;
                 return Err(telegram_error(error));
             }
         };
@@ -827,7 +863,7 @@ impl TelegramDavFs {
                     );
                     return Err(telegram_error(error));
                 }
-                crate::workspace::remote_changes::record(
+                crate::workspace::remote_changes::record_and_invalidate(
                     &self.account()?,
                     vec![crate::workspace::remote_changes::Change::Delete {
                         folder: old_folder,
@@ -838,7 +874,6 @@ impl TelegramDavFs {
                 .map_err(|_| FsError::GeneralFailure)?;
             }
         }
-        self.invalidate(&folder_path).await;
         Ok(DavMetadata {
             len: size,
             modified: SystemTime::now(),
@@ -870,7 +905,7 @@ impl TelegramDavFs {
             .delete_messages(&peer, &[*message_id])
             .await
             .map_err(telegram_error)?;
-        crate::workspace::remote_changes::record(
+        crate::workspace::remote_changes::record_and_invalidate(
             &self.account()?,
             vec![crate::workspace::remote_changes::Change::Delete {
                 folder: *folder_id,
@@ -933,8 +968,8 @@ impl TelegramDavFs {
             return Err(FsError::Forbidden);
         }
         let new_name = validate_portable_name(to_segments[1])?;
-        let (source_folder_path, _) = self.folder_for_path(from).await?;
-        let (target_folder_path, target_folder_id) = self.folder_for_path(to).await?;
+        self.folder_for_path(from).await?;
+        let (_, target_folder_id) = self.folder_for_path(to).await?;
         let client = self.client().await?;
         let source_peer = resolve_peer(&client, source_folder_id, &self.state.peer_cache)
             .await
@@ -943,7 +978,7 @@ impl TelegramDavFs {
         if move_file && source_folder_id == target_folder_id {
             self.edit_message_name(&client, &source_peer, message_id, new_name.clone())
                 .await?;
-            crate::workspace::remote_changes::record(
+            crate::workspace::remote_changes::record_and_invalidate(
                 &self.account()?,
                 vec![crate::workspace::remote_changes::Change::Rename {
                     folder: source_folder_id,
@@ -962,6 +997,9 @@ impl TelegramDavFs {
                 .forward_messages(&target_peer, &[message_id], &source_peer)
                 .await
                 .map_err(telegram_error)?;
+            // The copy exists even if a subsequent edit or source deletion fails.
+            crate::file_inventory::changed(&self.account()?, target_folder_id, &[])
+                .map_err(inventory_error)?;
             let new_message_id = forwarded
                 .into_iter()
                 .flatten()
@@ -970,13 +1008,15 @@ impl TelegramDavFs {
                 .ok_or(FsError::GeneralFailure)?;
             self.edit_message_name(&client, &target_peer, new_message_id, new_name.clone())
                 .await?;
+            crate::file_inventory::changed(&self.account()?, target_folder_id, &[new_message_id])
+                .map_err(inventory_error)?;
             if move_file {
                 self.account()?;
                 client
                     .delete_messages(&source_peer, &[message_id])
                     .await
                     .map_err(telegram_error)?;
-                crate::workspace::remote_changes::record(
+                crate::workspace::remote_changes::record_and_invalidate(
                     &self.account()?,
                     vec![
                         crate::workspace::remote_changes::Change::Move {
@@ -996,8 +1036,6 @@ impl TelegramDavFs {
                 .map_err(|_| FsError::GeneralFailure)?;
             }
         }
-        self.invalidate(&source_folder_path).await;
-        self.invalidate(&target_folder_path).await;
         Ok(())
     }
 }
@@ -1135,7 +1173,8 @@ impl DavFileSystem for TelegramDavFs {
             create_folder_inner(&name, &client, &self.state.peer_cache)
                 .await
                 .map_err(inventory_error)?;
-            self.invalidate("/").await;
+            crate::workspace::remote_changes::folders_changed(&self.account()?)
+                .map_err(inventory_error)?;
             Ok(())
         }))
     }
@@ -1168,7 +1207,8 @@ impl DavFileSystem for TelegramDavFs {
             delete_folder_inner(folder_id, &client, &self.state.peer_cache)
                 .await
                 .map_err(inventory_error)?;
-            self.invalidate("/").await;
+            crate::workspace::remote_changes::folders_changed(&self.account()?)
+                .map_err(inventory_error)?;
             Ok(())
         }))
     }
@@ -1180,9 +1220,8 @@ impl DavFileSystem for TelegramDavFs {
             }
             let path = dav_path_string(path)?;
             let node = self.node(&path).await?;
-            let (folder_path, _) = self.folder_for_path(&path).await?;
+            self.folder_for_path(&path).await?;
             self.delete_file_node(&node).await?;
-            self.invalidate(&folder_path).await;
             Ok(())
         }))
     }
@@ -1213,7 +1252,8 @@ impl DavFileSystem for TelegramDavFs {
             rename_folder_inner(folder_id, &new_name, &client, &self.state.peer_cache)
                 .await
                 .map_err(inventory_error)?;
-            self.invalidate("/").await;
+            crate::workspace::remote_changes::folders_changed(&self.account()?)
+                .map_err(inventory_error)?;
             Ok(())
         }))
     }

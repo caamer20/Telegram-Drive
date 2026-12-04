@@ -16,8 +16,8 @@ use super::prepare_file_message;
 use super::UploadCancellation;
 use super::{
     capture_transfer_account, cmd_upload_file_inner, pace_download, prepare_video_upload_metadata,
-    video_filename_caption_text, wait_for_telegram_cooldown, PartialFileGuard, ProgressReader,
-    UploadProtectionMode, VideoUploadMode,
+    video_filename_caption_text, wait_for_telegram_cooldown, LocalUpload, PartialFileGuard,
+    ProgressReader, TransferContext, UploadOptions, UploadProtectionMode, VideoUploadMode,
 };
 
 #[derive(Clone, serde::Serialize)]
@@ -209,48 +209,59 @@ pub async fn cmd_upload_from_url(
     crate::workspace::with_operation_account(
         &account,
         cmd_upload_from_url_owned(
-            url,
-            folder_id,
-            transfer_id,
-            protection_mode,
-            prompt_token,
-            protect_metadata,
-            video_upload_mode,
-            video_filename_caption,
-            app_handle,
-            state,
-            bw_state,
-            net_config,
-            crypto_state,
-            db_pool,
+            RemoteUpload {
+                url,
+                transfer_id,
+                options: UploadOptions {
+                    folder_id,
+                    protection_mode,
+                    prompt_token,
+                    protect_metadata,
+                    video_upload_mode,
+                    video_filename_caption,
+                },
+            },
+            TransferContext {
+                app_handle,
+                state,
+                bw_state,
+                net_config,
+                crypto_state,
+                db_pool,
+            },
         ),
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)] // Mirrors the Tauri endpoint inside its captured account scope.
-async fn cmd_upload_from_url_owned(
+struct RemoteUpload {
     url: String,
-    folder_id: Option<i64>,
     transfer_id: String,
-    protection_mode: Option<String>,
-    prompt_token: Option<u64>,
-    protect_metadata: Option<bool>,
-    video_upload_mode: Option<String>,
-    video_filename_caption: Option<bool>,
-    app_handle: tauri::AppHandle,
-    state: State<'_, TelegramState>,
-    bw_state: State<'_, Arc<BandwidthManager>>,
-    net_config: State<'_, std::sync::Arc<NetworkConfig>>,
-    crypto_state: State<'_, crate::crypto::state::CryptoState>,
-    db_pool: State<'_, DbConnection>,
+    options: UploadOptions,
+}
+
+async fn cmd_upload_from_url_owned(
+    request: RemoteUpload,
+    context: TransferContext<'_>,
 ) -> Result<String, String> {
-    let transfer_account = capture_transfer_account(&app_handle, &transfer_id, None).await?;
+    let RemoteUpload {
+        url,
+        transfer_id,
+        options,
+    } = request;
+    let TransferContext {
+        app_handle,
+        state,
+        bw_state,
+        net_config,
+        ..
+    } = &context;
+    let transfer_account = capture_transfer_account(app_handle, &transfer_id, None).await?;
 
     let initial_url =
         reqwest::Url::parse(&url).map_err(|error| format!("Invalid upload URL: {error}"))?;
     validate_remote_url_syntax(&initial_url)?;
-    let (final_url, res) = validated_remote_get(initial_url, None, &net_config).await?;
+    let (final_url, res) = validated_remote_get(initial_url, None, net_config).await?;
     let url = final_url.to_string();
     let headers = res.headers();
 
@@ -380,7 +391,7 @@ async fn cmd_upload_from_url_owned(
     let need_download = known_size.is_none_or(|sz| downloaded < sz);
 
     let stream_res = if downloaded > 0 && need_download {
-        match validated_remote_get(final_url.clone(), Some(downloaded), &net_config).await {
+        match validated_remote_get(final_url.clone(), Some(downloaded), net_config).await {
             Ok((_resolved_url, response)) => response,
             Err(e) => {
                 return Err(e);
@@ -475,9 +486,9 @@ async fn cmd_upload_from_url_owned(
             };
 
             pace_download(
-                &net_config,
+                net_config,
                 &transfer_account,
-                &state,
+                state,
                 &transfer_id,
                 chunk.len(),
             )
@@ -579,14 +590,14 @@ async fn cmd_upload_from_url_owned(
     // Remote uploads must preserve the same protection intent as every other
     // upload origin. Stage the downloaded file under its logical server name so
     // protected metadata never records the randomized temporary filename.
-    let parsed_protection = match UploadProtectionMode::parse(protection_mode.as_deref()) {
+    let parsed_protection = match UploadProtectionMode::parse(options.protection_mode.as_deref()) {
         Ok(mode) => mode,
         Err(error) => {
             let _ = tokio::fs::remove_file(&temp_file_path).await;
             return Err(error);
         }
     };
-    let parsed_video_upload = match VideoUploadMode::parse(video_upload_mode.as_deref()) {
+    let parsed_video_upload = match VideoUploadMode::parse(options.video_upload_mode.as_deref()) {
         Ok(mode) => mode,
         Err(error) => {
             let _ = tokio::fs::remove_file(&temp_file_path).await;
@@ -636,22 +647,14 @@ async fn cmd_upload_from_url_owned(
         }
 
         let result = cmd_upload_file_inner(
-            staged_path.to_string_lossy().to_string(),
-            folder_id,
-            Some(transfer_id),
-            protection_mode,
-            prompt_token,
-            protect_metadata,
-            video_upload_mode,
-            video_filename_caption,
-            None,
+            LocalUpload {
+                path: staged_path.to_string_lossy().to_string(),
+                transfer_id: Some(transfer_id),
+                sync_path: None,
+                options,
+            },
+            context,
             Some(upload_reservation),
-            app_handle,
-            state,
-            bw_state,
-            net_config,
-            crypto_state,
-            db_pool,
         )
         .await;
         let _ = tokio::fs::remove_file(&staged_path).await;
@@ -662,6 +665,7 @@ async fn cmd_upload_from_url_owned(
         return result;
     }
 
+    let folder_id = options.folder_id;
     let file_name = server_filename.unwrap_or_else(|| {
         reqwest::Url::parse(&url)
             .ok()
@@ -685,7 +689,7 @@ async fn cmd_upload_from_url_owned(
         let _ = tokio::fs::remove_file(&temp_file_path).await;
         return Err("Transfer cancelled".into());
     }
-    let video_caption = video_filename_caption_text(&file_name, video_filename_caption);
+    let video_caption = video_filename_caption_text(&file_name, options.video_filename_caption);
     #[cfg(desktop)]
     let preparation = prepare_video_upload_metadata(
         &temp_file_str,
@@ -887,10 +891,12 @@ async fn cmd_upload_from_url_owned(
                     client: &client,
                     peer: &peer,
                 },
-                &transfer_account,
-                bw_state.inner().clone(),
+                crate::desktop_video_upload::VideoUploadContext {
+                    account: &transfer_account,
+                    bandwidth: bw_state.inner().clone(),
+                    cancel: &mut cancel_rx,
+                },
                 net_config.inner().clone(),
-                &mut cancel_rx,
             )
             .await
         } else {
@@ -927,7 +933,7 @@ async fn cmd_upload_from_url_owned(
                 if respect_flood && err.starts_with("FLOOD_WAIT_") {
                     if let Ok(secs) = err.trim_start_matches("FLOOD_WAIT_").parse::<u64>() {
                         let wait = secs.min(300);
-                        wait_for_telegram_cooldown(&app_handle, "Remote upload", wait).await;
+                        wait_for_telegram_cooldown(app_handle, "Remote upload", wait).await;
                         last_err = err;
                         continue;
                     }

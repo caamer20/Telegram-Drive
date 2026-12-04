@@ -98,19 +98,16 @@ pub async fn cmd_create_share(
         .and_then(Option::as_ref)
         .ok_or("Shared file was not found in the current account")?;
     let media = message.media().ok_or("Shared message has no file")?;
-    if super::fs::resolve_remote_envelope(
+    crate::crypto::policy::ensure_plaintext_media(
         &account,
         &client,
         folder_id,
         message_id,
         &media,
         message.text(),
+        crate::crypto::policy::PlaintextUse::Sharing,
     )
-    .await?
-    .is_some()
-    {
-        return Err("[ENCRYPTED_SHARE_UNAVAILABLE] Encrypted sharing is disabled until a credential-safe sharing flow is available".into());
-    }
+    .await?;
     account.validate()?;
     let token = generate_share_token();
     let created_at = crate::app_time::unix_seconds();

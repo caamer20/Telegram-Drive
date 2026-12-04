@@ -28,17 +28,17 @@ pub(super) fn file_mutation_account(
     crate::workspace::AccountGuard::open(&root, expected)
 }
 
-#[tauri::command]
-pub async fn cmd_rename_file(
-    message_id: i32,
+async fn rename_remote(
+    account: &crate::workspace::AccountGuard,
+    state: &TelegramState,
     folder_id: Option<i64>,
-    new_name: String,
-    state: State<'_, TelegramState>,
-    _db_pool: State<'_, DbConnection>,
-    app: tauri::AppHandle,
-    owner_id: Option<String>,
-) -> Result<bool, String> {
-    let account = file_mutation_account(&app, owner_id.as_deref())?;
+    message_id: i32,
+    new_name: &str,
+) -> Result<(), String> {
+    #[cfg(feature = "native-e2e")]
+    if crate::api_catalog::fixture_mutation(account, folder_id, message_id, Some(new_name))? {
+        return Ok(());
+    }
     let client = state
         .client
         .lock()
@@ -58,7 +58,7 @@ pub async fn cmd_rename_file(
         .ok_or("The file was not found; refresh the folder")?;
     if let Some(media) = message.media() {
         if resolve_remote_envelope(
-            &account,
+            account,
             &client,
             folder_id,
             message_id,
@@ -96,7 +96,7 @@ pub async fn cmd_rename_file(
             id: message_id,
             no_webpage: false,
             invert_media: false,
-            message: Some(new_name.clone()),
+            message: Some(new_name.to_owned()),
             media: None,
             reply_markup: None,
             entities: None,
@@ -107,7 +107,22 @@ pub async fn cmd_rename_file(
         .await
         .map_err(|e| format!("Failed to rename file: {}", e))?;
 
-    if let Err(error) = crate::workspace::remote_changes::record(
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cmd_rename_file(
+    message_id: i32,
+    folder_id: Option<i64>,
+    new_name: String,
+    state: State<'_, TelegramState>,
+    _db_pool: State<'_, DbConnection>,
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
+) -> Result<bool, String> {
+    let account = file_mutation_account(&app, owner_id.as_deref())?;
+    rename_remote(&account, state.inner(), folder_id, message_id, &new_name).await?;
+    if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(
         &account,
         vec![crate::workspace::remote_changes::Change::Rename {
             folder: folder_id,
@@ -123,16 +138,16 @@ pub async fn cmd_rename_file(
     Ok(true)
 }
 
-#[tauri::command]
-pub async fn cmd_delete_file(
-    message_id: i32,
+async fn delete_remote(
+    account: &crate::workspace::AccountGuard,
+    state: &TelegramState,
     folder_id: Option<i64>,
-    state: State<'_, TelegramState>,
-    _db_pool: State<'_, DbConnection>,
-    app: tauri::AppHandle,
-    owner_id: Option<String>,
-) -> Result<bool, String> {
-    let account = file_mutation_account(&app, owner_id.as_deref())?;
+    message_id: i32,
+) -> Result<(), String> {
+    #[cfg(feature = "native-e2e")]
+    if crate::api_catalog::fixture_mutation(account, folder_id, message_id, None)? {
+        return Ok(());
+    }
     let client = state
         .client
         .lock()
@@ -154,7 +169,21 @@ pub async fn cmd_delete_file(
         .delete_messages(&peer, &[message_id])
         .await
         .map_err(|error| error.to_string())?;
-    if let Err(error) = crate::workspace::remote_changes::record(
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cmd_delete_file(
+    message_id: i32,
+    folder_id: Option<i64>,
+    state: State<'_, TelegramState>,
+    _db_pool: State<'_, DbConnection>,
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
+) -> Result<bool, String> {
+    let account = file_mutation_account(&app, owner_id.as_deref())?;
+    delete_remote(&account, state.inner(), folder_id, message_id).await?;
+    if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(
         &account,
         vec![crate::workspace::remote_changes::Change::Delete {
             folder: folder_id,
@@ -209,6 +238,7 @@ pub async fn cmd_move_files(
         .forward_messages(&target_peer, &message_ids, &source_peer)
         .await
         .map_err(|error| format!("Forward failed: {error}"))?;
+    crate::file_inventory::changed(&account, target_folder_id, &[])?;
     verify_forwarded_messages(&message_ids, &forwarded)?;
     // An account change after forwarding leaves the verified copies and original
     // files intact. It can never authorize deletion through another session.
@@ -231,7 +261,9 @@ pub async fn cmd_move_files(
                 })
         })
         .collect();
-    if let Err(error) = crate::workspace::remote_changes::record(&account, changes).await {
+    if let Err(error) =
+        crate::workspace::remote_changes::record_and_invalidate(&account, changes).await
+    {
         log::warn!("Remote move succeeded but its account cache could not be updated: {error}");
     }
     account.validate()?;

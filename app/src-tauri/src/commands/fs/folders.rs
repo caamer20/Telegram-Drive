@@ -137,6 +137,7 @@ pub(crate) async fn create_folder(
     let _lock = FOLDER_OPERATIONS.lock().await;
     let client = folder_client(state, &account).await?;
     let mut folder = create_folder_inner(&name, &client, &state.peer_cache).await?;
+    crate::workspace::remote_changes::folders_changed(&account)?;
 
     // Save to SQLite
     let folder_for_db = folder.clone();
@@ -218,6 +219,7 @@ pub(crate) async fn delete_folder(
     let _lock = FOLDER_OPERATIONS.lock().await;
     let client = folder_client(state, &account).await?;
     delete_folder_inner(folder_id, &client, &state.peer_cache).await?;
+    crate::workspace::remote_changes::folders_changed(&account)?;
 
     // Delete from SQLite
     crate::db::with_connection(db_pool, move |conn| {
@@ -302,6 +304,7 @@ pub(crate) async fn rename_folder(
     let _lock = FOLDER_OPERATIONS.lock().await;
     let client = folder_client(state, &account).await?;
     rename_folder_inner(folder_id, &new_name, &client, &state.peer_cache).await?;
+    crate::workspace::remote_changes::folders_changed(&account)?;
 
     // Update SQLite
     let new_name_for_db = new_name.clone();

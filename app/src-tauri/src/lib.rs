@@ -1,4 +1,5 @@
 pub mod app_log;
+pub(crate) mod app_paths;
 pub(crate) mod app_time;
 pub mod crypto;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -348,8 +349,8 @@ pub async fn restart_webdav_server(app: &tauri::AppHandle) -> Result<(), String>
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    let staging_dir = match app.path().app_cache_dir() {
-        Ok(path) => path.join("webdav-staging"),
+    let staging_dir = match app_paths::app_cache_subdir(app, "webdav-staging") {
+        Ok(path) => path,
         Err(error) => {
             let message = format!("Could not resolve the WebDAV cache directory: {error}");
             lifecycle.set_error(generation, message.clone());
@@ -1234,7 +1235,7 @@ pub fn run() {
                 e
             })?;
             let cache_root = app_data_dir.join("streaming");
-            let cache_limit = transcode::persisted_cache_limit_bytes(&app_data_dir);
+            let cache_limit = transcode::persisted_cache_limit_bytes(app.handle());
             let transcode_manager =
                 transcode::TranscodeManager::new_with_max_cache_bytes(cache_root, cache_limit).with_transport(net_config.clone(),app.state::<Arc<bandwidth::BandwidthManager>>().inner().clone());
             // Detect FFmpeg (non-blocking spawn)
@@ -1316,14 +1317,16 @@ pub fn run() {
                     return;
                 };
                 match server::start_server_with_listener(
-                    state,
-                    token_for_server,
-                    db_pool_for_server,
-                    transcode_for_server,
-                    crypto_for_server,
-                    share_account_root,
-                    network_for_server,
-                    bandwidth_for_server,
+                    server::StreamContext {
+                        state,
+                        token: token_for_server,
+                        db_pool: db_pool_for_server,
+                        transcode_manager: transcode_for_server,
+                        crypto_state: crypto_for_server,
+                        account_root: share_account_root,
+                        network: network_for_server,
+                        bandwidth: bandwidth_for_server,
+                    },
                     listener,
                 ) {
                     Ok(server) => {

@@ -1317,21 +1317,20 @@ impl TransferEngine {
                 Ok(_) => match job.kind {
                     TransferKind::LocalUpload => {
                         commands::fs::upload_local_file(
-                            job.path.clone().unwrap_or_default(),
-                            job.folder_id,
-                            Some(job.id.clone()),
-                            job.protection_mode.clone(),
-                            prompt_token,
-                            job.protect_metadata,
-                            job.video_upload_mode.clone(),
-                            job.video_filename_caption,
-                            job.sync_path.clone(),
-                            self.app.clone(),
-                            self.app.state::<TelegramState>(),
-                            self.app.state::<Arc<BandwidthManager>>(),
-                            self.app.state::<Arc<NetworkConfig>>(),
-                            self.app.state::<CryptoState>(),
-                            self.app.state::<DbConnection>(),
+                            commands::fs::LocalUpload {
+                                path: job.path.clone().unwrap_or_default(),
+                                transfer_id: Some(job.id.clone()),
+                                sync_path: job.sync_path.clone(),
+                                options: commands::fs::UploadOptions {
+                                    folder_id: job.folder_id,
+                                    protection_mode: job.protection_mode.clone(),
+                                    prompt_token,
+                                    protect_metadata: job.protect_metadata,
+                                    video_upload_mode: job.video_upload_mode.clone(),
+                                    video_filename_caption: job.video_filename_caption,
+                                },
+                            },
+                            commands::fs::TransferContext::from_app(&self.app),
                             job.owner_id.clone(),
                         )
                         .await

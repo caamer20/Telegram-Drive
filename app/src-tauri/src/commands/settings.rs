@@ -41,7 +41,9 @@ pub(crate) fn reload_missing_settings_at(
 #[tauri::command]
 pub async fn cmd_reload_missing_settings(app: tauri::AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        reload_missing_settings_at(&app, std::path::Path::new("settings.json")).map(|_| ())
+        let path = crate::app_paths::app_data_file(&app, crate::app_paths::SETTINGS_FILE)
+            .map_err(|_| SETTINGS_READ_ERROR.to_string())?;
+        reload_missing_settings_at(&app, &path).map(|_| ())
     })
     .await
     .map_err(|_| SETTINGS_READ_ERROR)?

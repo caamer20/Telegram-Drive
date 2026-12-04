@@ -166,3 +166,78 @@ pub fn validate_chunk_size(size: u32) -> Result<u32, crate::crypto::error::Crypt
     }
     Ok(size)
 }
+
+/// Previews must refuse either encryption marker before fetching any bytes.
+/// Other consumers distinguish confirmed envelopes from unverifiable media.
+#[derive(Clone, Copy)]
+pub enum PlaintextUse {
+    Preview,
+    Archive,
+    WorkspacePreview,
+    Sharing,
+    Api,
+    WebDav,
+}
+
+impl PlaintextUse {
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::Preview => "ENCRYPTED_PREVIEW_UNAVAILABLE",
+            Self::Archive => "ENCRYPTED_PREVIEW_UNAVAILABLE: Encrypted archives cannot be opened in the archive viewer",
+            Self::WorkspacePreview => "ENCRYPTED_PREVIEW_UNAVAILABLE: Open protected files through the unlocked vault",
+            Self::Sharing => "[ENCRYPTED_SHARE_UNAVAILABLE] Encrypted sharing is disabled until a credential-safe sharing flow is available",
+            Self::Api | Self::WebDav => "ENCRYPTED_ROUTE_UNAVAILABLE",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum PlaintextError {
+    Protected(&'static str),
+    Unknown(String),
+}
+
+impl From<PlaintextError> for String {
+    fn from(error: PlaintextError) -> Self {
+        match error {
+            PlaintextError::Protected(code) => code.into(),
+            PlaintextError::Unknown(error) => error,
+        }
+    }
+}
+
+pub async fn ensure_plaintext_media(
+    account: &crate::workspace::AccountGuard,
+    client: &grammers_client::Client,
+    folder: Option<i64>,
+    message: i32,
+    media: &grammers_client::types::Media,
+    caption: &str,
+    usage: PlaintextUse,
+) -> Result<(), PlaintextError> {
+    use PlaintextError::{Protected, Unknown};
+    account.validate().map_err(Unknown)?;
+    if matches!(
+        usage,
+        PlaintextUse::Preview | PlaintextUse::Archive | PlaintextUse::WorkspacePreview
+    ) {
+        let name = match media {
+            grammers_client::types::Media::Document(document) => document.name(),
+            _ => "",
+        };
+        if crate::workspace::envelope_cache::suspected_envelope(name, caption) {
+            return Err(Protected(usage.refusal()));
+        }
+    }
+    let envelope = crate::commands::fs::resolve_remote_envelope(
+        account, client, folder, message, media, caption,
+    )
+    .await
+    .map_err(Unknown)?;
+    account.validate().map_err(Unknown)?;
+    if envelope.is_some() {
+        Err(Protected(usage.refusal()))
+    } else {
+        Ok(())
+    }
+}

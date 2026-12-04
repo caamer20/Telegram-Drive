@@ -9,7 +9,8 @@ use crate::crypto::{
     envelope::{
         decrypt_reader::DecryptReader,
         encrypt_reader::{EncryptingReader, EncryptionSession},
-        EnvelopeHeader, KeySlotContext, KeySlotEntry,
+        key_slot::SlotParameters,
+        EnvelopeHeader, KeySlotContext,
     },
     policy,
     secret::SecretKey,
@@ -475,33 +476,24 @@ pub async fn encrypt_bytes(plaintext: &[u8], passphrase: &[u8]) -> Result<Vec<u8
     )
     .map_err(|e| e.to_string())?;
     let dek = SecretKey::new(crypto::random::random_key());
-    let (wrapped_dek, wrap_nonce) = crypto::envelope::wrap_dek(
+    let slot = crypto::envelope::wrap_dek(
         &KeySlotContext {
             file_uuid: &uuid,
             format_version: 2,
         },
         &dek,
         &key,
-        2,
-        0,
-        1,
-        policy::ARGON2_MEMORY_FLOOR_KIB,
-        policy::ARGON2_ITERATIONS_FLOOR,
-        1,
-        &salt,
+        SlotParameters {
+            kind: 2,
+            slot_id: 0,
+            kdf_algorithm: 1,
+            argon2_memory_kib: policy::ARGON2_MEMORY_FLOOR_KIB,
+            argon2_iterations: policy::ARGON2_ITERATIONS_FLOOR,
+            argon2_parallelism: 1,
+            salt,
+        },
     )
     .map_err(|e| e.to_string())?;
-    let slot = KeySlotEntry {
-        kind: 2,
-        slot_id: 0,
-        kdf_algorithm: 1,
-        argon2_memory_kib: policy::ARGON2_MEMORY_FLOOR_KIB,
-        argon2_iterations: policy::ARGON2_ITERATIONS_FLOOR,
-        argon2_parallelism: 1,
-        salt,
-        wrap_nonce,
-        wrapped_dek,
-    };
     let session = EncryptionSession::new_with_keys(
         plaintext.len() as u64,
         vec![slot],
@@ -544,16 +536,8 @@ fn decrypt_bytes(bytes: &[u8], passphrase: &[u8]) -> Result<Zeroizing<Vec<u8>>> 
             file_uuid: &header.core.file_uuid,
             format_version: 2,
         },
-        &slot.wrapped_dek,
-        &slot.wrap_nonce,
+        slot,
         &key,
-        slot.kind,
-        slot.slot_id,
-        slot.kdf_algorithm,
-        slot.argon2_memory_kib,
-        slot.argon2_iterations,
-        slot.argon2_parallelism,
-        &slot.salt,
     )
     .map_err(|_| "ORGANIZATION_AUTH_FAILED")?;
     let size = header.core.header_length as usize;

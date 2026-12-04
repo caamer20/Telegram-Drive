@@ -518,15 +518,8 @@ fn dirty_state(account: &AccountGuard, folder: Option<i64>) -> (u64, Vec<i32>) {
             (dirty.generation, dirty.ids.clone())
         })
 }
-/// Called only after a verified upload/mutation. New messages need catch-up;
-/// existing IDs need targeted verification, never an unrelated folder audit.
-pub fn changed(account: &AccountGuard, folder: Option<i64>, ids: &[i32]) -> Result<(), String> {
-    account.validate()?;
-    {
-        let revision = revision_scope(account.owner);
-        let mut value = revision.lock().unwrap_or_else(|e| e.into_inner());
-        *value = value.wrapping_add(1);
-    }
+// The caller holds the account revision lock.
+fn mark_dirty(account: &AccountGuard, folder: Option<i64>, ids: &[i32]) {
     let mut map = DIRTY.lock().unwrap_or_else(|e| e.into_inner());
     let dirty = map.entry(dirty_key(account, folder)).or_default();
     dirty.generation = dirty.generation.wrapping_add(1);
@@ -536,10 +529,48 @@ pub fn changed(account: &AccountGuard, folder: Option<i64>, ids: &[i32]) -> Resu
     if dirty.ids.len() > MAX_FILES {
         dirty.ids.drain(..dirty.ids.len() - MAX_FILES);
     }
-    drop(map);
+}
+
+// Search may consult the revision. Notify it only after releasing the lock.
+fn notify_search(account: &AccountGuard, folder: Option<i64>) {
     let generation = crate::local_search::inventory_generation(account, folder);
     crate::local_search::inventory_changed(account, folder, &generation);
+}
+
+/// Reconcile uploads and uncertain operations. The IDs need verification.
+/// Keep their DAV aliases until a confirmed change or a complete listing.
+pub fn changed(account: &AccountGuard, folder: Option<i64>, ids: &[i32]) -> Result<(), String> {
+    let revision = revision_scope(account.owner);
+    let mut value = revision.lock().unwrap_or_else(|e| e.into_inner());
+    account.validate()?;
+    *value = value.wrapping_add(1);
+    mark_dirty(account, folder, ids);
+    crate::api_catalog::invalidate_scope(account, folder, &[]);
+    drop(value);
+    notify_search(account, folder);
     Ok(())
+}
+
+/// Persist and publish all scopes of a confirmed remote mutation under one
+/// revision. Even if persistence fails, the remote state has already changed.
+pub(crate) fn commit_remote_changes(
+    account: &AccountGuard,
+    folders: BTreeMap<Option<i64>, Vec<i32>>,
+    persist: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let persisted = mutate(account, || {
+        let result = persist();
+        account.validate()?;
+        for (&folder, ids) in &folders {
+            mark_dirty(account, folder, ids);
+            crate::api_catalog::invalidate_scope(account, folder, ids);
+        }
+        Ok(result)
+    })?;
+    for folder in folders.into_keys() {
+        notify_search(account, folder);
+    }
+    persisted
 }
 
 pub fn invalidate(owner: i64) {

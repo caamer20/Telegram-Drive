@@ -83,32 +83,43 @@ fn apply_current(account: &AccountGuard, changes: Vec<Change>) -> Result<(), Str
     })
 }
 
-fn apply(account: &AccountGuard, changes: Vec<Change>) -> Result<(), String> {
-    crate::file_inventory::mutate(account, || apply_current(account, changes))
+/// Directory discovery has a separate inventory scope from Saved Messages.
+pub(crate) fn folders_changed(account: &AccountGuard) -> Result<(), String> {
+    crate::file_inventory::changed(account, Some(i64::MIN), &[])
 }
 
-pub async fn record(account: &AccountGuard, changes: Vec<Change>) -> Result<(), String> {
-    for change in &changes {
-        match change {
-            Change::Rename {
-                folder, message, ..
-            }
-            | Change::Delete { folder, message } => {
-                crate::file_inventory::changed(account, *folder, &[*message])?
-            }
-            Change::Move {
-                source,
-                message,
-                target,
-                ..
-            } => {
-                crate::file_inventory::changed(account, *source, &[*message])?;
-                crate::file_inventory::changed(account, *target, &[])?;
+/// Apply the complete verified mutation to the initiating account. Group
+/// affected IDs so even a large bulk move emits only one update per folder.
+pub async fn record_and_invalidate(
+    account: &AccountGuard,
+    changes: Vec<Change>,
+) -> Result<(), String> {
+    let account = account.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut folders = std::collections::BTreeMap::<_, Vec<i32>>::new();
+        for change in &changes {
+            match change {
+                Change::Rename {
+                    folder, message, ..
+                }
+                | Change::Delete { folder, message } => {
+                    folders.entry(*folder).or_default().push(*message);
+                }
+                Change::Move {
+                    source,
+                    message,
+                    target,
+                    ..
+                } => {
+                    folders.entry(*source).or_default().push(*message);
+                    folders.entry(*target).or_default();
+                }
             }
         }
-    }
-    let account = account.clone();
-    tokio::task::spawn_blocking(move || apply(&account, changes))
-        .await
-        .map_err(|error| error.to_string())?
+        crate::file_inventory::commit_remote_changes(&account, folders, || {
+            apply_current(&account, changes)
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }

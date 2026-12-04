@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
@@ -43,17 +42,10 @@ pub struct WebDavTokenResponse {
     pub url: String,
 }
 
-fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    Ok(dir.join("webdav_settings.json"))
-}
+const SETTINGS_FILE: &str = "webdav_settings.json";
 
 pub fn load_settings(app: &AppHandle) -> WebDavSettingsFile {
-    settings_path(app)
+    crate::app_paths::app_data_file(app, SETTINGS_FILE)
         .ok()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|contents| serde_json::from_str(&contents).ok())
@@ -61,7 +53,7 @@ pub fn load_settings(app: &AppHandle) -> WebDavSettingsFile {
 }
 
 fn save_settings(app: &AppHandle, settings: &WebDavSettingsFile) -> Result<(), String> {
-    let path = settings_path(app)?;
+    let path = crate::app_paths::app_data_file(app, SETTINGS_FILE)?;
     let contents = serde_json::to_vec_pretty(settings).map_err(|error| error.to_string())?;
     crate::atomic_fs::write_private_atomic(&path, &contents).map_err(|error| error.to_string())
 }

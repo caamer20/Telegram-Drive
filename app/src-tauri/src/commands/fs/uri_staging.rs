@@ -4,7 +4,7 @@ use crate::bandwidth::BandwidthManager;
 use crate::commands::utils::map_error;
 use crate::crypto::envelope::encrypt_reader::{EncryptingReader, EncryptionSession};
 use crate::crypto::envelope::header::{EnvelopeHeader, KeySlotEntry};
-use crate::crypto::envelope::key_slot::{wrap_dek, KeySlotContext};
+use crate::crypto::envelope::key_slot::{wrap_dek, KeySlotContext, SlotParameters};
 use crate::crypto::registry::EncryptedFileRecord;
 use crate::crypto::secret::{SecretBytes, SecretKey};
 use crate::crypto::{kdf, policy, random};
@@ -17,14 +17,37 @@ use grammers_client::types::Peer;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use tokio::sync::oneshot;
 
 use super::{
     cmd_upload_file_inner, protection_mode_from_header, resolve_remote_envelope,
-    stage_local_source, unwrap_slot_dek, ProgressPayload, SentParts, UploadProtectionMode,
-    VideoUploadMode,
+    stage_local_source, unwrap_slot_dek, LocalUpload, ProgressPayload, SentParts,
+    UploadProtectionMode, VideoUploadMode,
 };
+
+/// State injected at the command boundary or obtained from the running app by a transfer worker.
+pub(crate) struct TransferContext<'a> {
+    pub(super) app_handle: tauri::AppHandle,
+    pub(super) state: State<'a, TelegramState>,
+    pub(super) bw_state: State<'a, Arc<BandwidthManager>>,
+    pub(super) net_config: State<'a, Arc<NetworkConfig>>,
+    pub(super) crypto_state: State<'a, crate::crypto::state::CryptoState>,
+    pub(super) db_pool: State<'a, DbConnection>,
+}
+
+impl<'a> TransferContext<'a> {
+    pub(crate) fn from_app(app: &'a tauri::AppHandle) -> Self {
+        Self {
+            app_handle: app.clone(),
+            state: app.state(),
+            bw_state: app.state(),
+            net_config: app.state(),
+            crypto_state: app.state(),
+            db_pool: app.state(),
+        }
+    }
+}
 
 // Local source normalization and temporary file ownership.
 pub(super) enum SourceKind {
@@ -32,45 +55,13 @@ pub(super) enum SourceKind {
     Folder,
 }
 
-#[allow(clippy::too_many_arguments)] // Mirrors the Tauri endpoint inside its captured account scope.
 pub(super) async fn cmd_upload_file_owned(
-    path: String,
-    folder_id: Option<i64>,
-    transfer_id: Option<String>,
-    protection_mode: Option<String>,
-    prompt_token: Option<u64>,
-    protect_metadata: Option<bool>,
-    video_upload_mode: Option<String>,
-    video_filename_caption: Option<bool>,
-    sync_path: Option<String>,
-    app_handle: tauri::AppHandle,
-    state: State<'_, TelegramState>,
-    bw_state: State<'_, Arc<BandwidthManager>>,
-    net_config: State<'_, std::sync::Arc<NetworkConfig>>,
-    crypto_state: State<'_, crate::crypto::state::CryptoState>,
-    db_pool: State<'_, DbConnection>,
+    mut request: LocalUpload,
+    context: TransferContext<'_>,
 ) -> Result<String, String> {
-    let (path, temp_cache_path) = stage_local_source(path, SourceKind::File)?;
-
-    let result = cmd_upload_file_inner(
-        path.clone(),
-        folder_id,
-        transfer_id,
-        protection_mode,
-        prompt_token,
-        protect_metadata,
-        video_upload_mode,
-        video_filename_caption,
-        sync_path,
-        None,
-        app_handle,
-        state,
-        bw_state,
-        net_config,
-        crypto_state,
-        db_pool,
-    )
-    .await;
+    let (path, temp_cache_path) = stage_local_source(request.path, SourceKind::File)?;
+    request.path = path;
+    let result = cmd_upload_file_inner(request, context, None).await;
 
     if let Some(ref cache_path) = temp_cache_path {
         let _ = tokio::fs::remove_file(cache_path).await;
@@ -208,14 +199,18 @@ pub(super) async fn prepare_video_upload_metadata(
     bandwidth: Arc<BandwidthManager>,
 ) -> Result<Option<crate::desktop_video_upload::VideoUploadMetadata>, String> {
     crate::desktop_video_upload::prepare_for_account(
-        source,
-        name,
-        mode == VideoUploadMode::Media,
-        inferred_mime_type(name),
+        crate::desktop_video_upload::VideoSource {
+            path: source,
+            upload_name: name,
+            media_mode: mode == VideoUploadMode::Media,
+            mime_type: inferred_mime_type(name),
+        },
         resource,
-        bandwidth,
-        account,
-        cancel,
+        crate::desktop_video_upload::VideoUploadContext {
+            account,
+            bandwidth,
+            cancel,
+        },
     )
     .await
 }
@@ -525,19 +520,27 @@ impl Drop for UploadCancellation {
     }
 }
 
+pub(super) struct UploadStreamSpec<'a> {
+    pub total_bytes: u64,
+    pub remote_name: String,
+    pub envelope_header: Option<&'a [u8]>,
+}
+
 /// Send `reader`, positioned at the first byte, to Telegram. A resumable
 /// upload skips the parts an earlier attempt delivered.
-#[allow(clippy::too_many_arguments)] // Carries the upload source, cancellation and account-bound traffic policy.
 pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
     client: &grammers_client::Client,
     resumable: Option<&ResumableUpload>,
     reader: &mut R,
-    total_bytes: u64,
-    remote_name: String,
-    envelope_header: Option<&[u8]>,
+    spec: UploadStreamSpec<'_>,
     cancel: &mut oneshot::Receiver<()>,
     traffic: crate::traffic::Traffic,
 ) -> Result<SentParts, String> {
+    let UploadStreamSpec {
+        total_bytes,
+        remote_name,
+        envelope_header,
+    } = spec;
     let upload = async {
         match resumable {
             Some(resumable) => {
@@ -619,30 +622,21 @@ pub(crate) fn vault_encryption_slot(
     let file_wrapping_key =
         kdf::derive_file_wrapping_key(wrapping_key, file_uuid, &salt, slot_kind, slot_id)
             .map_err(|e| format!("Failed to derive file wrapping key: {}", e))?;
-    let (wrapped_dek, wrap_nonce) = wrap_dek(
+    wrap_dek(
         &ctx,
         dek,
         &file_wrapping_key,
-        slot_kind,
-        slot_id,
-        policy::KdfAlgorithm::HkdfSha256 as u16,
-        0,
-        0,
-        0,
-        &salt,
+        SlotParameters {
+            kind: slot_kind,
+            slot_id,
+            kdf_algorithm: policy::KdfAlgorithm::HkdfSha256 as u16,
+            argon2_memory_kib: 0,
+            argon2_iterations: 0,
+            argon2_parallelism: 0,
+            salt,
+        },
     )
-    .map_err(|e| format!("Failed to wrap DEK: {}", e))?;
-    Ok(KeySlotEntry {
-        kind: slot_kind,
-        slot_id,
-        kdf_algorithm: policy::KdfAlgorithm::HkdfSha256 as u16,
-        argon2_memory_kib: 0,
-        argon2_iterations: 0,
-        argon2_parallelism: 0,
-        salt,
-        wrap_nonce,
-        wrapped_dek,
-    })
+    .map_err(|e| format!("Failed to wrap DEK: {}", e))
 }
 
 /// Continue the envelope an interrupted upload began, but only if it is the
@@ -724,30 +718,22 @@ fn new_envelope_session(
             parallelism,
         )
         .map_err(|e| format!("Failed to derive passphrase key: {}", e))?;
-        let (wrapped_dek, wrap_nonce) = wrap_dek(
+        let slot = wrap_dek(
             &ctx,
             &dek,
             &file_wrapping_key,
-            slot_kind,
-            slot_id,
-            policy::KdfAlgorithm::Argon2id as u16,
-            memory_kib,
-            iterations,
-            parallelism,
-            &salt,
+            SlotParameters {
+                kind: slot_kind,
+                slot_id,
+                kdf_algorithm: policy::KdfAlgorithm::Argon2id as u16,
+                argon2_memory_kib: memory_kib,
+                argon2_iterations: iterations,
+                argon2_parallelism: parallelism,
+                salt,
+            },
         )
         .map_err(|e| format!("Failed to wrap DEK: {}", e))?;
-        key_slots.push(KeySlotEntry {
-            kind: slot_kind,
-            slot_id,
-            kdf_algorithm: policy::KdfAlgorithm::Argon2id as u16,
-            argon2_memory_kib: memory_kib,
-            argon2_iterations: iterations,
-            argon2_parallelism: parallelism,
-            salt,
-            wrap_nonce,
-            wrapped_dek,
-        });
+        key_slots.push(slot);
     }
 
     EncryptionSession::new_with_keys(
@@ -849,7 +835,6 @@ fn attach_protected_envelope<R: tokio::io::AsyncRead + Unpin>(
 
 /// Prepare fresh/resumed passphrase slots on the bounded blocking pool, then
 /// attach the application's async reader without moving file I/O to that pool.
-#[allow(clippy::too_many_arguments)] // Same independent inputs as the synchronous compatibility wrapper.
 pub(crate) async fn protected_upload_stream_off_worker<R: tokio::io::AsyncRead + Unpin>(
     plaintext: R,
     plaintext_size: u64,

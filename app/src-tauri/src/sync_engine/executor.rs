@@ -282,21 +282,20 @@ async fn upload(
 
     let message_id = with_flood_wait(app, account, || {
         commands::fs::upload_local_file(
-            path.clone(),
-            Some(pair.channel_id),
-            Some(transfer_id.clone()),
-            protection_mode.clone(),
-            None,
-            Some(true),
-            Some("file".to_string()),
-            None,
-            Some(relative_path.to_string()),
-            app.clone(),
-            app.state::<TelegramState>(),
-            app.state::<Arc<BandwidthManager>>(),
-            app.state::<Arc<NetworkConfig>>(),
-            app.state::<CryptoState>(),
-            app.state::<DbConnection>(),
+            commands::fs::LocalUpload {
+                path: path.clone(),
+                transfer_id: Some(transfer_id.clone()),
+                sync_path: Some(relative_path.to_string()),
+                options: commands::fs::UploadOptions {
+                    folder_id: Some(pair.channel_id),
+                    protection_mode: protection_mode.clone(),
+                    prompt_token: None,
+                    protect_metadata: Some(true),
+                    video_upload_mode: Some("file".to_string()),
+                    video_filename_caption: None,
+                },
+            },
+            commands::fs::TransferContext::from_app(app),
             Some(account.owner.to_string()),
         )
     })
@@ -430,18 +429,28 @@ async fn verify_remote_precondition(
     account.validate()
 }
 
-#[allow(clippy::too_many_arguments)] // One value per independent input of a download.
+struct SyncDownload<'a> {
+    message_id: i32,
+    relative_path: &'a str,
+    total_bytes: u64,
+    destination: &'a Path,
+    expected_local_hash: Option<&'a str>,
+}
+
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_variables))]
 async fn download(
     app: &tauri::AppHandle,
     pair: &SyncPair,
-    message_id: i32,
-    relative_path: &str,
-    total_bytes: u64,
-    destination: &Path,
-    expected_local_hash: Option<&str>,
+    request: SyncDownload<'_>,
     account: &crate::workspace::AccountGuard,
 ) -> Result<String, String> {
+    let SyncDownload {
+        message_id,
+        relative_path,
+        total_bytes,
+        destination,
+        expected_local_hash,
+    } = request;
     account.validate()?;
     if let Some(parent) = destination.parent() {
         tokio::fs::create_dir_all(parent)
@@ -752,11 +761,13 @@ pub async fn execute(
                             download(
                                 app,
                                 pair,
-                                message_id,
-                                &path,
-                                remote.file_size,
-                                &destination,
-                                expected_hash,
+                                SyncDownload {
+                                    message_id,
+                                    relative_path: &path,
+                                    total_bytes: remote.file_size,
+                                    destination: &destination,
+                                    expected_local_hash: expected_hash,
+                                },
                                 account,
                             )
                             .await

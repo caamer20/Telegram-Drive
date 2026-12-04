@@ -21,6 +21,7 @@ use super::{
     capture_transfer_account, create_private_partial_file, download_partial_path, download_target,
     publish_cached_download, publish_cached_verified_download, registry_record_from_header,
     resolve_remote_envelope, DecodedProtectedFileMetadata, PartialFileGuard, ProgressPayload,
+    TransferContext,
 };
 
 pub(super) async fn pace_download(
@@ -69,16 +70,8 @@ pub(crate) fn unwrap_slot_dek(
             file_uuid: &header.core.file_uuid,
             format_version: header.core.format_version,
         },
-        &slot.wrapped_dek,
-        &slot.wrap_nonce,
+        slot,
         &wrapping_key,
-        slot.kind,
-        slot.slot_id,
-        slot.kdf_algorithm,
-        slot.argon2_memory_kib,
-        slot.argon2_iterations,
-        slot.argon2_parallelism,
-        &slot.salt,
     )
     .ok()
 }
@@ -154,19 +147,7 @@ fn initialize_tdenc2_decryptor_with_kind(
         let Ok(wrapping_key) = wrapping_key else {
             continue;
         };
-        let Ok(dek) = unwrap_dek(
-            &context,
-            &slot.wrapped_dek,
-            &slot.wrap_nonce,
-            &wrapping_key,
-            slot.kind,
-            slot.slot_id,
-            slot.kdf_algorithm,
-            slot.argon2_memory_kib,
-            slot.argon2_iterations,
-            slot.argon2_parallelism,
-            &slot.salt,
-        ) else {
+        let Ok(dek) = unwrap_dek(&context, slot, &wrapping_key) else {
             continue;
         };
         return DecryptReader::new(header_bytes, dek)
@@ -238,12 +219,14 @@ pub async fn cmd_download_file(
         &account,
         cmd_download_file_owned(
             req,
-            app_handle,
-            state,
-            bw_state,
-            net_config,
-            crypto_state,
-            db_pool,
+            TransferContext {
+                app_handle,
+                state,
+                bw_state,
+                net_config,
+                crypto_state,
+                db_pool,
+            },
         ),
     )
     .await
@@ -251,15 +234,18 @@ pub async fn cmd_download_file(
 
 async fn cmd_download_file_owned(
     req: DownloadFileRequest,
-    app_handle: tauri::AppHandle,
-    state: State<'_, TelegramState>,
-    bw_state: State<'_, Arc<BandwidthManager>>,
-    net_config: State<'_, std::sync::Arc<NetworkConfig>>,
-    crypto_state: State<'_, crate::crypto::state::CryptoState>,
-    db_pool: State<'_, DbConnection>,
+    context: TransferContext<'_>,
 ) -> Result<String, String> {
+    let TransferContext {
+        app_handle,
+        state,
+        bw_state,
+        net_config,
+        crypto_state,
+        ..
+    } = &context;
     let transfer_account = capture_transfer_account(
-        &app_handle,
+        app_handle,
         req.transfer_id.as_deref().unwrap_or_default(),
         req.owner_id.as_deref(),
     )
@@ -274,7 +260,7 @@ async fn cmd_download_file_owned(
     let prompt_token = req.prompt_token;
     let collision_policy = req.collision_policy;
 
-    let (actual_save_path, public_name) = download_target(&app_handle, save_path)?;
+    let (actual_save_path, public_name) = download_target(app_handle, save_path)?;
 
     if let Some(skipped) = skip_existing_download(
         std::path::PathBuf::from(&actual_save_path),
@@ -352,20 +338,17 @@ async fn cmd_download_file_owned(
         }
         transfer_account.validate()?;
         return cmd_download_encrypted_file(
-            message_id,
-            folder_id,
-            actual_save_path,
-            tid,
-            app_handle,
-            state,
-            bw_state,
-            net_config,
-            crypto_state,
-            db_pool,
+            EncryptedDownload {
+                message_id,
+                folder_id,
+                save_path: actual_save_path,
+                transfer_id: tid,
+                prompt_token,
+                public_name,
+                collision_policy,
+            },
+            context,
             client,
-            prompt_token,
-            public_name,
-            collision_policy,
         )
         .await;
     }
@@ -448,7 +431,7 @@ async fn cmd_download_file_owned(
                 return Err(format!("Download chunk error: {}", err));
             }
         };
-        pace_download(&net_config, &transfer_account, &state, &tid, bytes.len()).await?;
+        pace_download(net_config, &transfer_account, state, &tid, bytes.len()).await?;
         tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
             .await
             .map_err(|error| format!("Failed to write download staging file: {error}"))?;
@@ -536,7 +519,7 @@ async fn cmd_download_file_owned(
         &transfer_account,
         actual_save_path,
         public_name,
-        &app_handle,
+        app_handle,
         tid,
         downloaded,
         total_size,
@@ -548,25 +531,40 @@ async fn cmd_download_file_owned(
     publication.response()
 }
 
-/// Download a TDENC2 file with bounded memory. Each record is authenticated
-/// before its plaintext is written to an owner-only partial file.
-#[allow(clippy::too_many_arguments)] // Internal transfer orchestration keeps injected state explicit.
-async fn cmd_download_encrypted_file(
+struct EncryptedDownload {
     message_id: i32,
     folder_id: Option<i64>,
     save_path: String,
-    tid: String,
-    app_handle: tauri::AppHandle,
-    state: State<'_, TelegramState>,
-    bw_state: State<'_, Arc<BandwidthManager>>,
-    net_config: State<'_, std::sync::Arc<NetworkConfig>>,
-    crypto_state: State<'_, crate::crypto::state::CryptoState>,
-    db_pool: State<'_, DbConnection>,
-    client: grammers_client::Client,
+    transfer_id: String,
     prompt_token: Option<u64>,
     public_name: Option<String>,
     collision_policy: DownloadCollisionPolicy,
+}
+
+/// Download a TDENC2 file with bounded memory. Each record is authenticated
+/// before its plaintext is written to an owner-only partial file.
+async fn cmd_download_encrypted_file(
+    request: EncryptedDownload,
+    context: TransferContext<'_>,
+    client: grammers_client::Client,
 ) -> Result<String, String> {
+    let EncryptedDownload {
+        message_id,
+        folder_id,
+        save_path,
+        transfer_id: tid,
+        prompt_token,
+        public_name,
+        collision_policy,
+    } = request;
+    let TransferContext {
+        app_handle,
+        state,
+        bw_state,
+        net_config,
+        crypto_state,
+        db_pool,
+    } = context;
     let transfer_account = capture_transfer_account(&app_handle, &tid, None).await?;
     transfer_account.validate_client(&client).await?;
     let publish_account = Some(transfer_account.clone());

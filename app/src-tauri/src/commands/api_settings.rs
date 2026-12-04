@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
@@ -34,14 +33,10 @@ pub struct ApiSettingsResponse {
     pub last_error: Option<String>,
 }
 
-fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join("api_settings.json"))
-}
+const SETTINGS_FILE: &str = "api_settings.json";
 
 pub fn load_settings(app: &AppHandle) -> ApiSettingsFile {
-    let path = match settings_path(app) {
+    let path = match crate::app_paths::app_data_file(app, SETTINGS_FILE) {
         Ok(p) => p,
         Err(_) => return ApiSettingsFile::default(),
     };
@@ -52,7 +47,7 @@ pub fn load_settings(app: &AppHandle) -> ApiSettingsFile {
 }
 
 fn save_settings(app: &AppHandle, settings: &ApiSettingsFile) -> Result<(), String> {
-    let path = settings_path(app)?;
+    let path = crate::app_paths::app_data_file(app, SETTINGS_FILE)?;
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     crate::atomic_fs::write_private_atomic(&path, json.as_bytes()).map_err(|e| e.to_string())
 }

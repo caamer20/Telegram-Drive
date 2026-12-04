@@ -291,38 +291,42 @@ async fn finalize_folder_scan(
         })
     })
 }
-#[allow(clippy::too_many_arguments)] // Scope/credential accompany the existing streaming publication contract.
-async fn publish_folder_chunk(
-    app: &tauri::AppHandle,
-    publication: &crate::file_inventory::Publication,
-    crypto: &crate::crypto::state::CryptoState,
-    peer: &Peer,
+
+struct FolderChunkPublisher<'a> {
+    app: &'a tauri::AppHandle,
+    publication: &'a crate::file_inventory::Publication,
+    crypto: &'a crate::crypto::state::CryptoState,
+    peer: &'a Peer,
     folder_id: Option<i64>,
-    request_id: &str,
-    files: Vec<FileMetadata>,
-    database: DbConnection,
-) -> Result<Vec<FileMetadata>, String> {
-    crate::workspace::record_chunk(publication, &files, peer, request_id).await?;
-    crate::commands::file_inventory::upsert_inventory_chunk(
-        database,
-        crate::commands::file_inventory::folder_key(folder_id),
-        request_id.into(),
-        files.clone(),
-        Some(publication.clone()),
-    )
-    .await?;
-    publication.output(crypto, &files, || {
-        let _ = app.emit(
-            "folder-load-chunk",
-            FolderLoadPayload {
-                owner_id: publication.account.owner.to_string(),
-                folder_id,
-                request_id: request_id.into(),
-                files: files.clone(),
-            },
-        );
-        Ok(files.clone())
-    })
+    request_id: &'a str,
+    database: &'a DbConnection,
+}
+
+impl FolderChunkPublisher<'_> {
+    async fn publish(&self, files: Vec<FileMetadata>) -> Result<Vec<FileMetadata>, String> {
+        crate::workspace::record_chunk(self.publication, &files, self.peer, self.request_id)
+            .await?;
+        crate::commands::file_inventory::upsert_inventory_chunk(
+            self.database.clone(),
+            crate::commands::file_inventory::folder_key(self.folder_id),
+            self.request_id.into(),
+            files.clone(),
+            Some(self.publication.clone()),
+        )
+        .await?;
+        self.publication.output(self.crypto, &files, || {
+            let _ = self.app.emit(
+                "folder-load-chunk",
+                FolderLoadPayload {
+                    owner_id: self.publication.account.owner.to_string(),
+                    folder_id: self.folder_id,
+                    request_id: self.request_id.into(),
+                    files: files.clone(),
+                },
+            );
+            Ok(files.clone())
+        })
+    }
 }
 
 pub(crate) struct InventoryMetadataReader<'a> {
@@ -598,6 +602,15 @@ pub async fn cmd_get_files(
             ticket: listing.ticket,
             credential: vault_session,
         };
+        let publisher = FolderChunkPublisher {
+            app: &app_handle,
+            publication: &publication,
+            crypto: crypto_state.inner(),
+            peer: &peer,
+            folder_id,
+            request_id: &request_id,
+            database: db_pool.inner(),
+        };
         let mut msgs = listing.rows.iter();
         let mut last_msg_id: Option<i32> = None;
         let mut file_count = 0usize;
@@ -678,19 +691,7 @@ pub async fn cmd_get_files(
                             &request_id,
                         ));
                     }
-                    all_files.extend(
-                        publish_folder_chunk(
-                            &app_handle,
-                            &publication,
-                            crypto_state.inner(),
-                            &peer,
-                            folder_id,
-                            &request_id,
-                            std::mem::take(&mut chunk),
-                            db_pool.inner().clone(),
-                        )
-                        .await?,
-                    );
+                    all_files.extend(publisher.publish(std::mem::take(&mut chunk)).await?);
                     drop(active);
                     last_chunk_emitted = std::time::Instant::now();
                 }
@@ -709,19 +710,7 @@ pub async fn cmd_get_files(
                     &request_id,
                 ));
             }
-            all_files.extend(
-                publish_folder_chunk(
-                    &app_handle,
-                    &publication,
-                    crypto_state.inner(),
-                    &peer,
-                    folder_id,
-                    &request_id,
-                    std::mem::take(&mut chunk),
-                    db_pool.inner().clone(),
-                )
-                .await?,
-            );
+            all_files.extend(publisher.publish(std::mem::take(&mut chunk)).await?);
             drop(active);
         }
 

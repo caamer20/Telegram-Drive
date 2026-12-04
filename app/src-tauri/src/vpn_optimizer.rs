@@ -7,7 +7,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::RwLock;
-use tauri::Manager;
 
 /// Proxy configuration received from the frontend
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -314,7 +313,12 @@ impl NetworkConfig {
         patch: impl FnOnce(&mut NetworkConfigSnapshot) -> Result<(), String>,
         update: ProxyCredentialUpdate,
     ) -> Result<(), String> {
-        self.update_credentials_at(&settings_path(app)?, patch, update, &OsProxySecretStore)
+        self.update_credentials_at(
+            &crate::app_paths::app_data_file(app, SETTINGS_FILE)?,
+            patch,
+            update,
+            &OsProxySecretStore,
+        )
     }
 
     pub fn update(
@@ -322,7 +326,7 @@ impl NetworkConfig {
         app: &tauri::AppHandle,
         patch: impl FnOnce(&mut NetworkConfigSnapshot) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.update_at(&settings_path(app)?, patch)
+        self.update_at(&crate::app_paths::app_data_file(app, SETTINGS_FILE)?, patch)
     }
 
     pub fn snapshot(&self) -> NetworkConfigSnapshot {
@@ -515,14 +519,10 @@ pub fn backoff_ms(attempt: u32, base_ms: u64, max_ms: u64) -> u64 {
     capped + jitter
 }
 
-fn settings_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join("network_settings.json"))
-}
+const SETTINGS_FILE: &str = "network_settings.json";
 
 pub fn load_network_config(app: &tauri::AppHandle) -> NetworkConfigSnapshot {
-    let path = match settings_path(app) {
+    let path = match crate::app_paths::app_data_file(app, SETTINGS_FILE) {
         Ok(p) => p,
         Err(_) => {
             return NetworkConfigSnapshot {

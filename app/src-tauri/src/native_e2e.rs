@@ -516,10 +516,10 @@ async fn fixture_media(
 // Scoped to the requesting child command. No real Telegram runner is
 // started, so a cold-cache header probe cannot succeed unnoticed.
 tokio::task_local! {
-    pub(crate) static ARCHIVE_SOURCE: ArchiveSource;
+    pub(crate) static PREVIEW_SOURCE: PreviewSource;
 }
 
-pub(crate) struct ArchiveSource {
+pub(crate) struct PreviewSource {
     pub message: grammers_client::types::Message,
     pub downloaded: Arc<AtomicU64>,
     pub bytes: &'static [u8],
@@ -1787,10 +1787,12 @@ impl Driver {
             | "integration_prepare"
             | "integration_persist_settings"
             | "integration_archive_list"
+            | "integration_video_metadata"
             | "integration_remote_url"
             | "integration_enqueue_url"
             | "integration_rotate"
             | "integration_enable"
+            | "integration_file_mutation"
             | "integration_revoke"
             | "start_api"
             | "start_http" => self.dispatch_servers(request).await,
@@ -2404,7 +2406,7 @@ impl Driver {
             }
             "listing_rename" => {
                 let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                crate::workspace::remote_changes::record(
+                crate::workspace::remote_changes::record_and_invalidate(
                     &account,
                     vec![crate::workspace::remote_changes::Change::Rename {
                         folder: request["folder"].as_i64(),
@@ -4462,16 +4464,18 @@ impl Driver {
                 let listener = crate::server::bind_stream_listener(preferred).map_err(error)?;
                 let address = listener.local_addr().map_err(error)?;
                 let server = crate::server::start_server_with_listener(
-                    disconnected(),
-                    "synthetic-e2e-stream-token".into(),
-                    crate::db::init_db_at(&self.root)?,
-                    Arc::new(crate::transcode::TranscodeManager::new(
-                        self.root.join("transcode"),
-                    )),
-                    self.crypto.clone(),
-                    self.root.clone(),
-                    self.network.clone(),
-                    self.bandwidth.clone(),
+                    crate::server::StreamContext {
+                        state: disconnected(),
+                        token: "synthetic-e2e-stream-token".into(),
+                        db_pool: crate::db::init_db_at(&self.root)?,
+                        transcode_manager: Arc::new(crate::transcode::TranscodeManager::new(
+                            self.root.join("transcode"),
+                        )),
+                        crypto_state: self.crypto.clone(),
+                        account_root: self.root.clone(),
+                        network: self.network.clone(),
+                        bandwidth: self.bandwidth.clone(),
+                    },
                     listener,
                 )
                 .map_err(error)?;
@@ -4525,6 +4529,11 @@ impl Driver {
                     files,
                     request["complete"].as_bool().unwrap_or(true),
                 );
+                if request["mutable"] == true {
+                    crate::api_catalog::fixture_allow_mutations(AccountGuard::open(
+                        &self.root, None,
+                    )?)?;
+                }
                 Ok(json!(true))
             }
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -4540,10 +4549,12 @@ impl Driver {
             "integration_prepare"
             | "integration_persist_settings"
             | "integration_archive_list"
+            | "integration_video_metadata"
             | "integration_remote_url"
             | "integration_enqueue_url"
             | "integration_rotate"
             | "integration_enable"
+            | "integration_file_mutation"
             | "integration_revoke" => {
                 use crate::commands::{api_settings, webdav_settings};
                 let root = self.root.clone();
@@ -4577,7 +4588,7 @@ impl Driver {
                     "integration_persist_settings" => {
                         persist_settings_concurrently(app, root, data, request).await
                     }
-                    "integration_archive_list" => {
+                    "integration_archive_list" | "integration_video_metadata" => {
                         use grammers_client::types::{Message, PeerMap};
                         let session = crate::workspace::open_session(&data).map_err(error)?;
                         crate::workspace::register_session(&data, &session)?;
@@ -4587,32 +4598,49 @@ impl Driver {
                         let state = app.state::<TelegramState>();
                         *state.client.lock().await = Some(client.clone());
                         *state.session.lock().await = Some(session);
-                        let bytes =
-                            include_bytes!("../test-support/crypto-vectors/current-envelope.tdenc");
+                        let video = request["command"] == "integration_video_metadata";
+                        let bytes: &[u8] = if video && request["plain"] == true {
+                            include_bytes!("../tests/fixtures/video-upload/synthetic-h264.mp4")
+                        } else {
+                            include_bytes!("../test-support/crypto-vectors/current-envelope.tdenc")
+                        };
                         let downloaded = Arc::new(AtomicU64::new(0));
                         let row = raw_inventory_row(&json!({
                             "name":request["name"], "caption":request["caption"],
-                            "size":bytes.len(), "mime":"application/zip"
+                            "size":bytes.len(), "mime":if video {"video/mp4"} else {"application/zip"}
                         }));
-                        let fixture = ArchiveSource {
+                        let fixture = PreviewSource {
                             message: Message::from_raw(&client, row.0, None, &PeerMap::new([], [])),
                             downloaded: downloaded.clone(),
                             bytes,
                         };
-                        let result = ARCHIVE_SOURCE
-                            .scope(
-                                fixture,
-                                crate::commands::archive::cmd_list_archive_contents(
-                                    1,
-                                    None,
-                                    app.clone(),
-                                    state,
-                                    app.state(),
-                                ),
-                            )
+                        let result = PREVIEW_SOURCE
+                            .scope(fixture, async {
+                                if video {
+                                    crate::commands::video_metadata::cmd_get_video_metadata(
+                                        1,
+                                        None,
+                                        state,
+                                        app.clone(),
+                                    )
+                                    .await
+                                    .map(|metadata| json!(metadata))
+                                } else {
+                                    crate::commands::archive::cmd_list_archive_contents(
+                                        1,
+                                        None,
+                                        app.clone(),
+                                        state,
+                                        app.state(),
+                                    )
+                                    .await
+                                    .map(|_| Value::Null)
+                                }
+                            })
                             .await;
                         Ok(json!({
-                            "error":result.err(),
+                            "metadata":result.as_ref().ok(),
+                            "error":result.as_ref().err(),
                             "downloaded":downloaded.load(std::sync::atomic::Ordering::SeqCst)
                         }))
                     }
@@ -4654,6 +4682,40 @@ impl Driver {
                         let jobs = cmd_transfer_enqueue_many(vec![job], app.state()).await?;
                         let paths = app.state::<Arc<TransferEngine>>().active_paths().await;
                         Ok(json!({"jobs": jobs, "paths": paths}))
+                    }
+                    "integration_file_mutation" => {
+                        let owner = text(&request, "owner")?.to_owned();
+                        let account = AccountGuard::open(&root, Some(&owner))?;
+                        let message = request["id"]
+                            .as_i64()
+                            .and_then(|id| i32::try_from(id).ok())
+                            .ok_or("Expected file ID")?;
+                        let result = crate::workspace::with_operation_account(&account, async {
+                            if let Some(name) = request["name"].as_str() {
+                                crate::commands::fs::cmd_rename_file(
+                                    message,
+                                    None,
+                                    name.to_owned(),
+                                    app.state(),
+                                    app.state(),
+                                    app.clone(),
+                                    Some(owner),
+                                )
+                                .await
+                            } else {
+                                crate::commands::fs::cmd_delete_file(
+                                    message,
+                                    None,
+                                    app.state(),
+                                    app.state(),
+                                    app.clone(),
+                                    Some(owner),
+                                )
+                                .await
+                            }
+                        })
+                        .await?;
+                        Ok(json!(result))
                     }
                     "integration_revoke" => {
                         crate::commands::sharing::cmd_revoke_share(
@@ -4778,16 +4840,18 @@ impl Driver {
                 let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(error)?;
                 let address = listener.local_addr().map_err(error)?;
                 let server = crate::server::start_server_with_listener(
-                    disconnected(),
-                    "synthetic-e2e-stream-token".into(),
-                    crate::db::init_db_at(&self.root)?,
-                    Arc::new(crate::transcode::TranscodeManager::new(
-                        self.root.join("transcode"),
-                    )),
-                    self.crypto.clone(),
-                    self.root.clone(),
-                    self.network.clone(),
-                    self.bandwidth.clone(),
+                    crate::server::StreamContext {
+                        state: disconnected(),
+                        token: "synthetic-e2e-stream-token".into(),
+                        db_pool: crate::db::init_db_at(&self.root)?,
+                        transcode_manager: Arc::new(crate::transcode::TranscodeManager::new(
+                            self.root.join("transcode"),
+                        )),
+                        crypto_state: self.crypto.clone(),
+                        account_root: self.root.clone(),
+                        network: self.network.clone(),
+                        bandwidth: self.bandwidth.clone(),
+                    },
                     listener,
                 )
                 .map_err(error)?;
@@ -5523,14 +5587,18 @@ impl Driver {
                 let task = tokio::spawn(async move {
                     let result = async {
                         let Some(video) = crate::desktop_video_upload::prepare_for_account(
-                            source.to_str().ok_or("Invalid source path")?,
-                            &name,
-                            mode,
-                            "video/mp4",
+                            crate::desktop_video_upload::VideoSource {
+                                path: source.to_str().ok_or("Invalid source path")?,
+                                upload_name: &name,
+                                media_mode: mode,
+                                mime_type: "video/mp4",
+                            },
                             resource,
-                            bandwidth.clone(),
-                            &account,
-                            &mut cancel,
+                            crate::desktop_video_upload::VideoUploadContext {
+                                account: &account,
+                                bandwidth: bandwidth.clone(),
+                                cancel: &mut cancel,
+                            },
                         )
                         .await?
                         else {
@@ -5579,10 +5647,12 @@ impl Driver {
                             grammers_client::types::media::Uploaded::from_raw(raw),
                             crate::desktop_video_upload::caption(&name, filename_caption),
                             boundary.as_ref(),
-                            &account,
-                            bandwidth.clone(),
+                            crate::desktop_video_upload::VideoUploadContext {
+                                account: &account,
+                                bandwidth: bandwidth.clone(),
+                                cancel: &mut cancel,
+                            },
                             network.clone(),
-                            &mut cancel,
                         )
                         .await?;
                         Ok::<_, String>(json!({"video":true,"receipt":receipt}))
@@ -5859,7 +5929,7 @@ impl Driver {
 
     /// Public fixed inputs are isolated to this native fixture process.
     async fn known_answer(&self, request: &Value) -> Result<Value, String> {
-        use crypto::envelope::header::KeySlotEntry;
+        use crypto::envelope::key_slot::SlotParameters;
         use crypto::envelope::key_slot::{wrap_dek_with_nonce, KeySlotContext};
         let uuid = [17; 16];
         let salt = [11; 16];
@@ -5872,20 +5942,22 @@ impl Driver {
             file_uuid: &uuid,
             format_version: 2,
         };
-        let wrapped =
-            wrap_dek_with_nonce(&context, &dek, &wrapping, 1, 0, 2, 0, 0, 0, &salt, nonce)
-                .map_err(error)?;
-        let slot = KeySlotEntry {
-            kind: 1,
-            slot_id: 0,
-            kdf_algorithm: 2,
-            argon2_memory_kib: 0,
-            argon2_iterations: 0,
-            argon2_parallelism: 0,
-            salt,
-            wrap_nonce: nonce,
-            wrapped_dek: wrapped,
-        };
+        let slot = wrap_dek_with_nonce(
+            &context,
+            &dek,
+            &wrapping,
+            SlotParameters {
+                kind: 1,
+                slot_id: 0,
+                kdf_algorithm: 2,
+                argon2_memory_kib: 0,
+                argon2_iterations: 0,
+                argon2_parallelism: 0,
+                salt,
+            },
+            nonce,
+        )
+        .map_err(error)?;
         let metadata = crate::commands::fs::protected_metadata_bytes(
             "fixed-answer.bin",
             true,

@@ -1,3 +1,4 @@
+use super::header::KeySlotEntry;
 use crate::crypto::error::{CryptoError, CryptoResult};
 use crate::crypto::secret::SecretKey;
 use chacha20poly1305::{
@@ -13,59 +14,59 @@ pub struct KeySlotContext<'a> {
     pub format_version: u16,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_slot_aad(
-    ctx: &KeySlotContext<'_>,
-    kind: u8,
-    slot_id: u8,
-    kdf_algorithm: u16,
-    memory_kib: u32,
-    iterations: u32,
-    parallelism: u32,
-    salt: &[u8; 16],
-) -> Vec<u8> {
+/// The fields authenticated by TDENC2. Use the same fields for the
+/// associated data and for the slot written to the header.
+pub struct SlotParameters {
+    pub kind: u8,
+    pub slot_id: u8,
+    pub kdf_algorithm: u16,
+    pub argon2_memory_kib: u32,
+    pub argon2_iterations: u32,
+    pub argon2_parallelism: u32,
+    pub salt: [u8; 16],
+}
+
+impl From<&KeySlotEntry> for SlotParameters {
+    fn from(slot: &KeySlotEntry) -> Self {
+        Self {
+            kind: slot.kind,
+            slot_id: slot.slot_id,
+            kdf_algorithm: slot.kdf_algorithm,
+            argon2_memory_kib: slot.argon2_memory_kib,
+            argon2_iterations: slot.argon2_iterations,
+            argon2_parallelism: slot.argon2_parallelism,
+            salt: slot.salt,
+        }
+    }
+}
+
+fn build_slot_aad(ctx: &KeySlotContext<'_>, slot: &SlotParameters) -> Vec<u8> {
     let mut aad = Vec::with_capacity(SLOT_AAD_DOMAIN.len() + 50);
     aad.extend_from_slice(SLOT_AAD_DOMAIN);
     aad.extend_from_slice(&ctx.format_version.to_le_bytes());
     aad.extend_from_slice(ctx.file_uuid);
-    aad.push(kind);
-    aad.push(slot_id);
-    aad.extend_from_slice(&kdf_algorithm.to_le_bytes());
-    aad.extend_from_slice(&memory_kib.to_le_bytes());
-    aad.extend_from_slice(&iterations.to_le_bytes());
-    aad.extend_from_slice(&parallelism.to_le_bytes());
-    aad.extend_from_slice(salt);
+    aad.push(slot.kind);
+    aad.push(slot.slot_id);
+    aad.extend_from_slice(&slot.kdf_algorithm.to_le_bytes());
+    aad.extend_from_slice(&slot.argon2_memory_kib.to_le_bytes());
+    aad.extend_from_slice(&slot.argon2_iterations.to_le_bytes());
+    aad.extend_from_slice(&slot.argon2_parallelism.to_le_bytes());
+    aad.extend_from_slice(&slot.salt);
     aad
 }
 
 /// Wrap a DEK with a caller-provided nonce. This is exposed for immutable test
 /// vectors; production callers should use [`wrap_dek`].
-#[allow(clippy::too_many_arguments)]
 pub fn wrap_dek_with_nonce(
     ctx: &KeySlotContext<'_>,
     dek: &SecretKey,
     wrapping_key: &SecretKey,
-    kind: u8,
-    slot_id: u8,
-    kdf_algorithm: u16,
-    memory_kib: u32,
-    iterations: u32,
-    parallelism: u32,
-    salt: &[u8; 16],
+    slot: SlotParameters,
     wrap_nonce: [u8; 24],
-) -> CryptoResult<[u8; 48]> {
+) -> CryptoResult<KeySlotEntry> {
     let cipher = XChaCha20Poly1305::new_from_slice(wrapping_key.expose())
         .map_err(|_| CryptoError::internal("Invalid wrapping key"))?;
-    let aad = build_slot_aad(
-        ctx,
-        kind,
-        slot_id,
-        kdf_algorithm,
-        memory_kib,
-        iterations,
-        parallelism,
-        salt,
-    );
+    let aad = build_slot_aad(ctx, &slot);
     let ciphertext = cipher
         .encrypt(
             XNonce::from_slice(&wrap_nonce),
@@ -80,72 +81,44 @@ pub fn wrap_dek_with_nonce(
     }
     let mut wrapped = [0u8; 48];
     wrapped.copy_from_slice(&ciphertext);
-    Ok(wrapped)
+    Ok(KeySlotEntry {
+        kind: slot.kind,
+        slot_id: slot.slot_id,
+        kdf_algorithm: slot.kdf_algorithm,
+        argon2_memory_kib: slot.argon2_memory_kib,
+        argon2_iterations: slot.argon2_iterations,
+        argon2_parallelism: slot.argon2_parallelism,
+        salt: slot.salt,
+        wrap_nonce,
+        wrapped_dek: wrapped,
+    })
 }
 
 /// Wrap a DEK using XChaCha20-Poly1305 and a complete random 24-byte nonce.
-#[allow(clippy::too_many_arguments)]
 pub fn wrap_dek(
     ctx: &KeySlotContext<'_>,
     dek: &SecretKey,
     wrapping_key: &SecretKey,
-    kind: u8,
-    slot_id: u8,
-    kdf_algorithm: u16,
-    memory_kib: u32,
-    iterations: u32,
-    parallelism: u32,
-    salt: &[u8; 16],
-) -> CryptoResult<([u8; 48], [u8; 24])> {
+    slot: SlotParameters,
+) -> CryptoResult<KeySlotEntry> {
     let nonce = crate::crypto::random::random_wrap_nonce();
-    let wrapped = wrap_dek_with_nonce(
-        ctx,
-        dek,
-        wrapping_key,
-        kind,
-        slot_id,
-        kdf_algorithm,
-        memory_kib,
-        iterations,
-        parallelism,
-        salt,
-        nonce,
-    )?;
-    Ok((wrapped, nonce))
+    wrap_dek_with_nonce(ctx, dek, wrapping_key, slot, nonce)
 }
 
 /// Unwrap a DEK using the complete nonce stored in the slot.
-#[allow(clippy::too_many_arguments)]
 pub fn unwrap_dek(
     ctx: &KeySlotContext<'_>,
-    wrapped_dek: &[u8; 48],
-    wrap_nonce: &[u8; 24],
+    slot: &KeySlotEntry,
     wrapping_key: &SecretKey,
-    kind: u8,
-    slot_id: u8,
-    kdf_algorithm: u16,
-    memory_kib: u32,
-    iterations: u32,
-    parallelism: u32,
-    salt: &[u8; 16],
 ) -> CryptoResult<SecretKey> {
     let cipher = XChaCha20Poly1305::new_from_slice(wrapping_key.expose())
         .map_err(|_| CryptoError::internal("Invalid wrapping key"))?;
-    let aad = build_slot_aad(
-        ctx,
-        kind,
-        slot_id,
-        kdf_algorithm,
-        memory_kib,
-        iterations,
-        parallelism,
-        salt,
-    );
+    let aad = build_slot_aad(ctx, &slot.into());
     let plaintext = cipher
         .decrypt(
-            XNonce::from_slice(wrap_nonce),
+            XNonce::from_slice(&slot.wrap_nonce),
             Payload {
-                msg: wrapped_dek,
+                msg: &slot.wrapped_dek,
                 aad: &aad,
             },
         )

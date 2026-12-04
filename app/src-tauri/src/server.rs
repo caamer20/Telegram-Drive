@@ -1535,30 +1535,23 @@ fn mime_type_from_media(media: &Media) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // Explicit shared server state; no independently constructed network policy.
+/// Handles captured together when starting the loopback media server.
+pub struct StreamContext {
+    pub state: Arc<TelegramState>,
+    pub token: String,
+    pub db_pool: crate::db::DbConnection,
+    pub transcode_manager: Arc<TranscodeManager>,
+    pub crypto_state: crate::crypto::state::CryptoState,
+    pub account_root: std::path::PathBuf,
+    pub network: Arc<crate::vpn_optimizer::NetworkConfig>,
+    pub bandwidth: Arc<crate::bandwidth::BandwidthManager>,
+}
+
 pub async fn start_server(
-    state: Arc<TelegramState>,
+    context: StreamContext,
     port: u16,
-    token: String,
-    db_pool: crate::db::DbConnection,
-    transcode_manager: Arc<TranscodeManager>,
-    crypto_state: crate::crypto::state::CryptoState,
-    account_root: std::path::PathBuf,
-    network: Arc<crate::vpn_optimizer::NetworkConfig>,
-    bandwidth: Arc<crate::bandwidth::BandwidthManager>,
 ) -> std::io::Result<actix_web::dev::Server> {
-    let listener = bind_stream_listener(port)?;
-    start_server_with_listener(
-        state,
-        token,
-        db_pool,
-        transcode_manager,
-        crypto_state,
-        account_root,
-        network,
-        bandwidth,
-        listener,
-    )
+    start_server_with_listener(context, bind_stream_listener(port)?)
 }
 
 /// Binds the loopback media server. The preferred port keeps existing share
@@ -1612,18 +1605,20 @@ fn bind_loopback(port: u16) -> std::io::Result<TcpListener> {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // Explicit shared server state and pre-bound listener.
 pub(crate) fn start_server_with_listener(
-    state: Arc<TelegramState>,
-    token: String,
-    db_pool: crate::db::DbConnection,
-    transcode_manager: Arc<TranscodeManager>,
-    crypto_state: crate::crypto::state::CryptoState,
-    account_root: std::path::PathBuf,
-    network: Arc<crate::vpn_optimizer::NetworkConfig>,
-    bandwidth: Arc<crate::bandwidth::BandwidthManager>,
+    context: StreamContext,
     listener: TcpListener,
 ) -> std::io::Result<actix_web::dev::Server> {
+    let StreamContext {
+        state,
+        token,
+        db_pool,
+        transcode_manager,
+        crypto_state,
+        account_root,
+        network,
+        bandwidth,
+    } = context;
     let bandwidth_data = web::Data::new(bandwidth);
     let network_data = web::Data::new(network);
     let state_data = web::Data::new(state);

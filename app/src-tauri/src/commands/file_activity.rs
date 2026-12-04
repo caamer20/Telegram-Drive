@@ -178,58 +178,42 @@ fn read_folder_flags(
     Ok(flags)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn metadata(
-    folder_id: Option<i64>,
-    message_id: i64,
-    file_name: String,
-    file_size: u64,
-    mime_type: Option<String>,
-    file_ext: Option<String>,
-    created_at: Option<String>,
-    encryption_state: Option<String>,
-) -> FileMetadata {
-    FileMetadata {
-        id: message_id,
-        folder_id,
-        name: file_name,
-        size: file_size,
-        mime_type,
-        file_ext,
-        created_at: created_at.unwrap_or_default(),
-        encryption_state: encryption_state.unwrap_or_else(|| "plain".into()),
-        icon_type: "file".into(),
-        is_favorite: false,
-        is_pinned: false,
+/// Both activity commands accept the same flat camelCase file fields. Let
+/// Tauri decode each field so missing optionals and validation stay identical.
+pub struct ActivityFile(FileMetadata);
+
+impl<'a, R: tauri::Runtime> tauri::ipc::CommandArg<'a, R> for ActivityFile {
+    fn from_command(
+        command: tauri::ipc::CommandItem<'a, R>,
+    ) -> Result<Self, tauri::ipc::InvokeError> {
+        use tauri::ipc::{CommandArg, CommandItem};
+        let field = |key| CommandItem { key, ..command };
+        Ok(Self(FileMetadata {
+            folder_id: CommandArg::from_command(field("folderId"))?,
+            id: CommandArg::from_command(field("messageId"))?,
+            name: CommandArg::from_command(field("fileName"))?,
+            size: CommandArg::from_command(field("fileSize"))?,
+            mime_type: CommandArg::from_command(field("mimeType"))?,
+            file_ext: CommandArg::from_command(field("fileExt"))?,
+            created_at: Option::<String>::from_command(field("createdAt"))?.unwrap_or_default(),
+            encryption_state: Option::<String>::from_command(field("encryptionState"))?
+                .unwrap_or_else(|| "plain".into()),
+            icon_type: "file".into(),
+            is_favorite: false,
+            is_pinned: false,
+        }))
     }
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn cmd_record_file_opened(
     app: tauri::AppHandle,
     owner_id: Option<String>,
-    folder_id: Option<i64>,
-    message_id: i64,
-    file_name: String,
-    file_size: u64,
-    mime_type: Option<String>,
-    file_ext: Option<String>,
-    created_at: Option<String>,
-    encryption_state: Option<String>,
+    file: ActivityFile,
 ) -> Result<(), String> {
     let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let account = AccountGuard::open(&root, owner_id.as_deref())?;
-    let file = metadata(
-        folder_id,
-        message_id,
-        file_name,
-        file_size,
-        mime_type,
-        file_ext,
-        created_at,
-        encryption_state,
-    );
+    let ActivityFile(file) = file;
     tokio::task::spawn_blocking(move || {
         account.validate()?;
         let store = Store::open(&account.root, account.owner)?;
@@ -241,33 +225,16 @@ pub async fn cmd_record_file_opened(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn cmd_set_file_activity_flag(
     app: tauri::AppHandle,
     owner_id: Option<String>,
-    folder_id: Option<i64>,
-    message_id: i64,
-    file_name: String,
-    file_size: u64,
-    mime_type: Option<String>,
-    file_ext: Option<String>,
-    created_at: Option<String>,
-    encryption_state: Option<String>,
+    file: ActivityFile,
     flag: String,
     value: bool,
 ) -> Result<(), String> {
     let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let account = AccountGuard::open(&root, owner_id.as_deref())?;
-    let file = metadata(
-        folder_id,
-        message_id,
-        file_name,
-        file_size,
-        mime_type,
-        file_ext,
-        created_at,
-        encryption_state,
-    );
+    let ActivityFile(file) = file;
     tokio::task::spawn_blocking(move || {
         account.validate()?;
         let store = Store::open(&account.root, account.owner)?;

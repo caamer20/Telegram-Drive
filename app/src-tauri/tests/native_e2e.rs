@@ -2742,6 +2742,89 @@ async fn rest_api_lists_search_and_reports_cover_the_whole_library_of_one_accoun
     app.stop();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn desktop_mutations_refresh_rest_and_webdav_without_erasing_partial_history() {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"integration_prepare"}));
+    let row = |id: i32, name: &str| json!({"id":id,"name":name,"size":5,"created":"2026-10-01T00:00:00Z"});
+    let folders = json!([{"id":null,"name":"Saved Messages"}]);
+    let original = row(42, "original.txt");
+    app.ok(json!({"command":"api_seed_catalog","folders":folders,"files":[row(1,"earlier.txt"),original]}));
+    let key = "fixture-key";
+    let token = "b".repeat(64);
+    let api = app.ok(json!({"command":"start_api","key":key}));
+    let dav = app.ok(json!({"command":"start_webdav","token":token,"catalogFixture":true}));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let rest = || async {
+        let r = client
+            .get(format!(
+                "{}/api/v1/files?folder_id=home",
+                api["url"].as_str().unwrap()
+            ))
+            .header("X-API-Key", key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        r.json::<Value>().await.unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let folder = format!(
+        "{}/dav/{token}/Saved%20Messages/",
+        dav["url"].as_str().unwrap()
+    );
+    let propfind = || async {
+        let r = client
+            .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), &folder)
+            .header("depth", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 207);
+        let xml = r.text().await.unwrap();
+        assert!(
+            xml.contains("earlier.txt"),
+            "Partial listings must retain unrelated history"
+        );
+        xml
+    };
+    assert!(propfind().await.contains("original.txt"));
+    // Telegram's next bounded read omits an older message. Warm both caches
+    // before the first mutation. No reseed or refresh follows either command.
+    app.ok(json!({"command":"api_seed_catalog","mutable":true,"complete":false,"folders":folders,"files":[original]}));
+    assert_eq!(rest().await, ["original.txt"]);
+    assert!(propfind().await.contains("original.txt"));
+    app.ok(
+        json!({"command":"integration_file_mutation","id":42,"owner":"101","name":"renamed.txt"}),
+    );
+    let renamed = propfind().await;
+    assert_eq!(
+        (
+            rest().await,
+            renamed.contains("renamed.txt"),
+            renamed.contains("original.txt")
+        ),
+        (vec!["renamed.txt".to_string()], true, false)
+    );
+    app.ok(json!({"command":"integration_file_mutation","id":42,"owner":"101"}));
+    assert!(rest().await.is_empty());
+    let deleted = propfind().await;
+    assert!(!deleted.contains("renamed.txt") && !deleted.contains("original.txt"));
+    app.stop();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn webdav_serves_only_its_token_and_only_the_signed_in_account() {
     let client = reqwest::Client::builder()
@@ -13133,6 +13216,35 @@ fn remote_upload_and_queue_reject_invalid_transfer_ids_before_other_work() {
         fixture.read("video-upload-scratch/escape.tmp"),
         b"untouched"
     );
+    app.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn video_metadata_reads_plain_media_but_never_downloads_marked_ciphertext() {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"integration_prepare"}));
+    let plain = app.ok(json!({
+        "command":"integration_video_metadata", "name":"clip.mp4", "caption":"", "plain":true
+    }));
+    assert!(plain["error"].is_null(), "{plain}");
+    assert!(plain["downloaded"].as_u64().unwrap() > 0);
+    assert_eq!(plain["metadata"]["duration_secs"], 2.0);
+    assert_eq!(plain["metadata"]["track_count"], 1);
+    assert_eq!(plain["metadata"]["has_audio"], false);
+    // Same message ID and a video MIME type. Either marker must prevent
+    // reads, even without a cached envelope and before any header probe.
+    for (name, caption) in [("clip.mp4", "TDENC2"), ("clip.mp4.TDENC", "")] {
+        let result = app.ok(json!({
+            "command":"integration_video_metadata", "name":name, "caption":caption
+        }));
+        assert_eq!(result["downloaded"], 0, "{result}");
+        assert_eq!(result["error"], "ENCRYPTED_PREVIEW_UNAVAILABLE");
+        assert!(result["metadata"].is_null());
+    }
     app.stop();
 }
 

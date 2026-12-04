@@ -437,26 +437,16 @@ pub async fn remote_media(
         );
     }
     let (client, message, media) = fetch_owned_media(app, account, file).await?;
-    if message.text() == "TDENC2"
-        || matches!(&media,Media::Document(d) if d.name().to_ascii_lowercase().ends_with(".tdenc"))
-    {
-        return Err(
-            "ENCRYPTED_PREVIEW_UNAVAILABLE: Open protected files through the unlocked vault".into(),
-        );
-    }
-    if crate::commands::fs::resolve_remote_envelope(
+    crate::crypto::policy::ensure_plaintext_media(
         account,
         &client,
         file.file.folder_id,
         message.id(),
         &media,
         message.text(),
+        crate::crypto::policy::PlaintextUse::WorkspacePreview,
     )
-    .await?
-    .is_some()
-    {
-        return Err("ENCRYPTED_PREVIEW_UNAVAILABLE".into());
-    }
+    .await?;
     if media_size(&media) != file.file.size {
         return Err("FILE_CHANGED: Refresh the folder before saving this file".into());
     }
@@ -1232,19 +1222,16 @@ async fn resolve_unindexed(
         .next()
         .ok_or("FILE_NOT_FOUND")?;
     let media = message.media().ok_or("FILE_NOT_FOUND")?;
-    if crate::commands::fs::resolve_remote_envelope(
+    crate::crypto::policy::ensure_plaintext_media(
         &account,
         &client,
         folder,
         message.id(),
         &media,
         message.text(),
+        crate::crypto::policy::PlaintextUse::Preview,
     )
-    .await?
-    .is_some()
-    {
-        return Err("ENCRYPTED_PREVIEW_UNAVAILABLE".into());
-    }
+    .await?;
     let (name, mime) = match &media {
         Media::Document(d) => (d.name().to_string(), d.mime_type().map(str::to_string)),
         Media::Photo(_) => ("Photo.jpg".into(), Some("image/jpeg".into())),
@@ -1361,19 +1348,16 @@ pub(crate) async fn remote_thumbnail_at(
             .next()
             .ok_or("FILE_NOT_FOUND")?;
         let media = message.media().ok_or("FILE_NOT_FOUND")?;
-        if crate::commands::fs::resolve_remote_envelope(
+        crate::crypto::policy::ensure_plaintext_media(
             &scope,
             &client,
             folder,
             message.id(),
             &media,
             message.text(),
+            crate::crypto::policy::PlaintextUse::Preview,
         )
-        .await?
-        .is_some()
-        {
-            return Err("ENCRYPTED_PREVIEW_UNAVAILABLE".into());
-        }
+        .await?;
         let (name, mime) = match &media {
             Media::Document(d) => (d.name().to_string(), d.mime_type().map(str::to_string)),
             Media::Photo(_) => ("Photo.jpg".into(), Some("image/jpeg".into())),

@@ -33,8 +33,11 @@ use tauri::Manager;
 /// Maximum total cache size in bytes (5 GB).
 pub const MAX_CACHE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
-pub fn persisted_cache_limit_bytes(app_data_dir: &Path) -> u64 {
-    let settings_path = app_data_dir.join("settings.json");
+pub fn persisted_cache_limit_bytes(app: &tauri::AppHandle) -> u64 {
+    let Ok(settings_path) = crate::app_paths::app_data_file(app, crate::app_paths::SETTINGS_FILE)
+    else {
+        return MAX_CACHE_BYTES;
+    };
     let Some(gigabytes) = std::fs::read_to_string(settings_path)
         .ok()
         .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
@@ -864,18 +867,27 @@ fn validate_hls_output(output_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Run FFmpeg to generate a single HLS variant.
-#[allow(clippy::too_many_arguments)] // The account epoch travels with the source, output, conversion policy and cancellation channel.
-pub async fn run_transcode(
-    ffmpeg_path: &Path,
-    input_path: &Path,
-    output_dir: &Path,
-    quality: &QualityPreset,
+struct HlsVariant<'a> {
+    input_path: &'a Path,
+    output_dir: &'a Path,
+    quality: &'a QualityPreset,
     duration_secs: Option<f64>,
+}
+
+/// Run FFmpeg to generate a single HLS variant.
+async fn run_transcode(
+    ffmpeg_path: &Path,
+    variant: HlsVariant<'_>,
     cancel_rx: &mut tokio::sync::oneshot::Receiver<()>,
     progress_callback: impl Fn(f32),
     account: &AccountGuard,
 ) -> Result<(), String> {
+    let HlsVariant {
+        input_path,
+        output_dir,
+        quality,
+        duration_secs,
+    } = variant;
     account.validate()?;
     // Create output directory
     std::fs::create_dir_all(output_dir)
@@ -1034,19 +1046,27 @@ fn parse_time_to_secs(time: &str) -> f64 {
 
 // ── Execute Full Transcode Pipeline ─────────────────────────────────────
 
-/// Run the full pipeline: cache original → transcode HLS.
-/// Runs entirely on the async runtime (FFmpeg runs in its own OS process).
-#[allow(clippy::too_many_arguments)] // Carries the prepared Telegram media and its account epoch into the owned worker.
-pub async fn execute_transcode_pipeline(
-    manager: &TranscodeManager,
-    key: &TranscodeKey,
-    quality_preset: &QualityPreset,
+struct TranscodeSource {
+    account: AccountGuard,
     client: grammers_client::Client,
     media: Media,
     duration_secs: Option<f64>,
+}
+
+/// Cache the original and transcode HLS on the async runtime.
+async fn execute_transcode_pipeline(
+    manager: &TranscodeManager,
+    key: &TranscodeKey,
+    quality_preset: &QualityPreset,
+    source: TranscodeSource,
     mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
-    account: AccountGuard,
 ) {
+    let TranscodeSource {
+        account,
+        client,
+        media,
+        duration_secs,
+    } = source;
     let job_arc = {
         let jobs = manager.jobs.lock().await;
         jobs.get(&key.job_id()).cloned()
@@ -1178,10 +1198,12 @@ pub async fn execute_transcode_pipeline(
     let job_arc_clone = job_arc.clone();
     let result = run_transcode(
         &ffmpeg_path,
-        &original_path,
-        &output_dir,
-        quality_preset,
-        duration_secs,
+        HlsVariant {
+            input_path: &original_path,
+            output_dir: &output_dir,
+            quality: quality_preset,
+            duration_secs,
+        },
         &mut cancel_rx,
         |progress| {
             let job_arc = job_arc_clone.clone();
@@ -1359,14 +1381,21 @@ pub async fn cmd_prepare_transcoded_stream(
             .next()
             .ok_or("Message not found")?;
         let media = message.media().ok_or("No media")?;
-        if message.text() == "TDENC2"
-            || matches!(&media, Media::Document(document) if document.name().to_ascii_lowercase().ends_with(".tdenc"))
-        {
-            return Err("ENCRYPTED_PREVIEW_UNAVAILABLE".into());
-        }
-        let duration = get_duration_from_media(&client, message_id, folder_id, &state)
-            .await
-            .ok();
+        crate::crypto::policy::ensure_plaintext_media(
+            &account,
+            &client,
+            (folder_id != 0).then_some(folder_id),
+            message_id,
+            &media,
+            message.text(),
+            crate::crypto::policy::PlaintextUse::Preview,
+        )
+        .await?;
+        let duration =
+            crate::commands::video_metadata::probe_plain_metadata(&account, &client, &media)
+                .await
+                .ok()
+                .and_then(|metadata| metadata.duration_secs);
         account.validate()?;
         Ok::<_, String>((client, media, duration))
     };
@@ -1383,11 +1412,13 @@ pub async fn cmd_prepare_transcoded_stream(
             &manager,
             &spawned_key,
             &preset,
-            client,
-            media,
-            duration_secs,
+            TranscodeSource {
+                account,
+                client,
+                media,
+                duration_secs,
+            },
             cancel_rx,
-            account,
         )
         .await;
         // The lease still protects this newly completed output during eviction.
@@ -1402,77 +1433,6 @@ pub async fn cmd_prepare_transcoded_stream(
         playlist_url: None,
         error: None,
     })
-}
-
-async fn get_duration_from_media(
-    client: &grammers_client::Client,
-    message_id: i32,
-    folder_id: i64,
-    state: &TelegramState,
-) -> Result<f64, String> {
-    let peer = crate::commands::utils::resolve_peer(
-        client,
-        if folder_id == 0 {
-            None
-        } else {
-            Some(folder_id)
-        },
-        &state.peer_cache,
-    )
-    .await?;
-
-    let messages = client
-        .get_messages_by_id(&peer, &[message_id])
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let msg = messages
-        .into_iter()
-        .flatten()
-        .next()
-        .ok_or_else(|| "Message not found".to_string())?;
-
-    let media = msg.media().ok_or_else(|| "No media".to_string())?;
-
-    let size = match &media {
-        Media::Document(d) => d.size() as u64,
-        _ => return Err("Not a document".to_string()),
-    };
-
-    // Download first 2MB and parse moov
-    let max_bytes = std::cmp::min(2 * 1024 * 1024, size) as usize;
-    let mut buffer: Vec<u8> = Vec::with_capacity(max_bytes);
-    let mut download_iter = client.iter_download(&media);
-    download_iter = download_iter.chunk_size(65536);
-
-    while buffer.len() < max_bytes {
-        match download_iter.next().await {
-            Ok(Some(chunk)) => {
-                let remaining = max_bytes.saturating_sub(buffer.len());
-                let take = std::cmp::min(chunk.len(), remaining);
-                buffer.extend_from_slice(&chunk[..take]);
-            }
-            Ok(None) => break,
-            Err(e) => return Err(format!("Download error: {}", e)),
-        }
-    }
-
-    // Parse with mp4parse
-    let mut cursor = std::io::Cursor::new(&buffer);
-    let context = mp4parse::read_mp4(&mut cursor).map_err(|e| format!("MP4 parse error: {}", e))?;
-
-    let video_track = context
-        .tracks
-        .iter()
-        .find(|t| t.track_type == mp4parse::TrackType::Video);
-
-    video_track
-        .and_then(|t| {
-            let d = t.duration.as_ref()?;
-            let ts = t.timescale.as_ref()?;
-            Some((d.0 as f64) / (ts.0 as f64))
-        })
-        .ok_or_else(|| "No video track duration".to_string())
 }
 
 #[tauri::command]
