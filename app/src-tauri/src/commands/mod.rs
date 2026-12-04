@@ -77,6 +77,8 @@ pub mod streaming;
     path = "supporter_desktop.rs"
 )]
 pub mod supporter;
+#[cfg(not(target_os = "ios"))]
+pub(crate) mod supporter_core;
 pub mod sync;
 pub mod utils;
 pub mod video_metadata;
