@@ -12403,3 +12403,56 @@ fn folder_sync_full_waiting_preserves_pending_remote_cleanup_journal() {
 fn folder_sync_incremental_waiting_preserves_pending_remote_cleanup_journal() {
     folder_sync_waiting_preserves_pending_remote_cleanup_journal_journey("incremental");
 }
+
+#[cfg(unix)]
+#[test]
+fn remote_upload_and_queue_reject_invalid_transfer_ids_before_other_work() {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    fixture.write(".video-upload-fixture", b"");
+    std::fs::create_dir(fixture.path("video-upload-scratch")).unwrap();
+    fixture.write("video-upload-scratch/escape.tmp", b"untouched");
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"integration_prepare"}));
+    let long = "x".repeat(65);
+    for id in [
+        "../../escape",
+        "foo/bar",
+        "foo\\bar",
+        "..",
+        "",
+        "a\0b",
+        "é",
+        &long,
+    ] {
+        for command in ["integration_remote_url", "integration_enqueue_url"] {
+            assert!(app
+                .failure(json!({"command":command,"id":id}))
+                .contains("INVALID_TRANSFER_ID"));
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let queued = app.ok(json!({"command":"integration_enqueue_url","id":id}));
+    assert_eq!(queued["jobs"][0]["id"], id);
+    let staging = app.ok(json!({"command":"staging_root","parent":"video-upload-scratch"}));
+    let root = fixture
+        .path("video-upload-scratch")
+        .join(staging["name"].as_str().unwrap());
+    for name in [
+        format!("tg_drive_{id}.tmp"),
+        format!("tg_drive_encrypted_{id}"),
+    ] {
+        let expected = root.join(name);
+        assert!(queued["paths"].as_array().unwrap().iter().any(|path| {
+            let actual = Path::new(path.as_str().unwrap());
+            actual.file_name() == expected.file_name()
+                && actual.parent().unwrap().canonicalize().unwrap() == root.canonicalize().unwrap()
+        }));
+    }
+    assert_eq!(
+        fixture.read("video-upload-scratch/escape.tmp"),
+        b"untouched"
+    );
+    app.stop();
+}

@@ -50,6 +50,40 @@ pub fn delete_registered(path: &Path) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
+/// IDs cross the IPC boundary and are also persisted in the transfer queue.
+pub fn validate_transfer_id(id: &str) -> Result<&str, String> {
+    if !(1..=64).contains(&id.len())
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("INVALID_TRANSFER_ID".into());
+    }
+    Ok(id)
+}
+
+pub fn staging_file_path(
+    root: &Path,
+    prefix: &str,
+    transfer_id: &str,
+    extension: &str,
+) -> Result<PathBuf, String> {
+    let id = validate_transfer_id(transfer_id)?;
+    let name = format!("{prefix}{id}{extension}");
+    let mut components = Path::new(&name).components();
+    if name.contains(['/', '\\', ':', '\0'])
+        || !matches!(components.next(), Some(std::path::Component::Normal(_)))
+        || components.next().is_some()
+    {
+        return Err("Invalid transfer staging filename".into());
+    }
+    let candidate = root.join(name);
+    if candidate.parent() != Some(root) {
+        return Err("Invalid transfer staging directory".into());
+    }
+    Ok(candidate)
+}
+
 /// Name of the application's private staging directory inside the system
 /// temporary directory.
 const STAGING_DIRECTORY: &str = "telegram-drive-staging";

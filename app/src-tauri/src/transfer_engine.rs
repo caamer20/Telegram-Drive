@@ -273,9 +273,7 @@ pub struct TransferEnqueueRequest {
 
 impl TransferEnqueueRequest {
     fn validate(&self) -> Result<(), String> {
-        if self.id.trim().is_empty() || self.id.len() > 128 {
-            return Err("Transfer ID is missing or invalid".to_string());
-        }
+        crate::temp_artifacts::validate_transfer_id(&self.id)?;
         if self.filename.trim().is_empty() {
             return Err("Transfer filename is required".to_string());
         }
@@ -1449,10 +1447,12 @@ impl TransferEngine {
         &self,
         requests: Vec<TransferEnqueueRequest>,
     ) -> Result<Vec<TransferJob>, String> {
+        for request in &requests {
+            request.validate()?;
+        }
         let _mutation = self.mutation_lock.lock().await;
         let account = self.account(None)?;
         for request in &requests {
-            request.validate()?;
             if request
                 .owner_id
                 .as_deref()
@@ -1760,8 +1760,14 @@ impl TransferEngine {
                     roots.push(staging);
                 }
                 for root in roots {
-                    paths.push(root.join(format!("tg_drive_{}.tmp", job.id)));
-                    paths.push(root.join(format!("tg_drive_encrypted_{}", job.id)));
+                    // Historical queue entries may predate ID validation.
+                    for (prefix, suffix) in [("tg_drive_", ".tmp"), ("tg_drive_encrypted_", "")] {
+                        if let Ok(path) =
+                            crate::temp_artifacts::staging_file_path(&root, prefix, &job.id, suffix)
+                        {
+                            paths.push(path);
+                        }
+                    }
                 }
             }
         }

@@ -1597,6 +1597,8 @@ impl Driver {
             | "webdav_expire_root_index"
             | "release_retained_sessions"
             | "integration_prepare"
+            | "integration_remote_url"
+            | "integration_enqueue_url"
             | "integration_rotate"
             | "integration_enable"
             | "integration_revoke"
@@ -4334,6 +4336,8 @@ impl Driver {
                 request["now"].as_i64().ok_or("Missing now")?,
             ),
             "integration_prepare"
+            | "integration_remote_url"
+            | "integration_enqueue_url"
             | "integration_rotate"
             | "integration_enable"
             | "integration_revoke" => {
@@ -4364,6 +4368,45 @@ impl Driver {
                             crate::server_lifecycle::LocalServerLifecycle::new(),
                         ));
                         Ok(json!(true))
+                    }
+                    "integration_remote_url" => {
+                        // Exercise IPC without a live remote or Telegram session. A malformed
+                        // URL is a second independent refusal before any network request.
+                        let result = crate::commands::fs::cmd_upload_from_url(
+                            String::new(),
+                            None,
+                            text(&request, "id")?.to_owned(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            app.clone(),
+                            app.state(),
+                            app.state(),
+                            app.state(),
+                            app.state(),
+                            app.state(),
+                            Some("101".into()),
+                        )
+                        .await?;
+                        Ok(json!(result))
+                    }
+                    "integration_enqueue_url" => {
+                        use crate::transfer_engine::{cmd_transfer_enqueue_many, TransferEngine};
+                        if app.try_state::<Arc<TransferEngine>>().is_none() {
+                            app.manage(TransferEngine::initialize(app.clone())?);
+                        }
+                        let job = serde_json::from_value(json!({
+                            "id": text(&request, "id")?, "ownerId": "101",
+                            "direction": "upload", "kind": "url_upload",
+                            "filename": "test.bin", "url": "https://example.invalid/test.bin",
+                            "initialStatus": "paused"
+                        }))
+                        .map_err(error)?;
+                        let jobs = cmd_transfer_enqueue_many(vec![job], app.state()).await?;
+                        let paths = app.state::<Arc<TransferEngine>>().active_paths().await;
+                        Ok(json!({"jobs": jobs, "paths": paths}))
                     }
                     "integration_revoke" => {
                         crate::commands::sharing::cmd_revoke_share(

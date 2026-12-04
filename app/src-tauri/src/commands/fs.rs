@@ -5853,6 +5853,7 @@ pub async fn cmd_upload_from_url(
     db_pool: State<'_, DbConnection>,
     owner_id: Option<String>,
 ) -> Result<String, String> {
+    crate::temp_artifacts::validate_transfer_id(&transfer_id)?;
     let account = capture_transfer_account(&app_handle, &transfer_id, owner_id.as_deref()).await?;
     crate::workspace::with_operation_account(
         &account,
@@ -5994,7 +5995,8 @@ async fn cmd_upload_from_url_owned(
         },
     );
 
-    let temp_file_path = temp_dir.join(format!("tg_drive_{}.tmp", transfer_id));
+    let temp_file_path =
+        crate::temp_artifacts::staging_file_path(&temp_dir, "tg_drive_", &transfer_id, ".tmp")?;
     let temp_file_str = temp_file_path.to_string_lossy().to_string();
     let _downloaded_temp_guard = PartialFileGuard::new(temp_file_path.clone());
 
@@ -6260,7 +6262,12 @@ async fn cmd_upload_from_url_owned(
             .filter(|name| !name.is_empty())
             .unwrap_or("remote_file")
             .to_string();
-        let staged_dir = temp_dir.join(format!("tg_drive_encrypted_{}", transfer_id));
+        let staged_dir = crate::temp_artifacts::staging_file_path(
+            &temp_dir,
+            "tg_drive_encrypted_",
+            &transfer_id,
+            "",
+        )?;
         if let Err(error) = tokio::fs::create_dir_all(&staged_dir).await {
             let _ = tokio::fs::remove_file(&temp_file_path).await;
             return Err(format!(
