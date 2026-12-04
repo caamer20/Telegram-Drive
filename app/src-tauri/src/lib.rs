@@ -1131,6 +1131,7 @@ pub fn run() {
                 sync_readiness: Default::default(),
                 session: Arc::new(Mutex::new(None)),
                 phone_login: Arc::new(Mutex::new(None)),
+                qr_pending: Default::default(),
                 password_token: Arc::new(Mutex::new(None)),
                 api_id: Arc::new(Mutex::new(None)),
                 auth_attempt_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),

@@ -158,6 +158,9 @@ export function AuthMethodStep({
               <div className="h-7 w-7 animate-spin rounded-full border-2 border-app-border border-t-app-accent" />
             </div>
           )}
+          {!qrUrl && !loading && (
+            <button type="button" onClick={onQrLogin} className="quiet-control auth-secondary-action px-2">{i18n.t("auth.refresh_qr")}</button>
+          )}
           {qrUrl && (
             <>
               <div className="rounded-container bg-white p-3 shadow-[var(--shadow-raised)]">
@@ -267,6 +270,7 @@ export function AuthCodeStep({
 }
 
 interface AuthPasswordStepProps {
+  hint?: string | null;
   password: string;
   loading: boolean;
   onPasswordChange: (value: string) => void;
@@ -274,7 +278,7 @@ interface AuthPasswordStepProps {
   onBack: () => void;
 }
 
-export function AuthPasswordStep({ password, loading, onPasswordChange, onSubmit, onBack }: AuthPasswordStepProps) {
+export function AuthPasswordStep({ password, hint, loading, onPasswordChange, onSubmit, onBack }: AuthPasswordStepProps) {
   useTranslation();
   const { reducedMotion, transition } = useMotionPolicy();
   return (
@@ -286,8 +290,9 @@ export function AuthPasswordStep({ password, loading, onPasswordChange, onSubmit
         <label htmlFor="telegram-cloud-password" className="auth-label">{i18n.t("auth.cloud_password")}</label>
         <div className="relative">
           <Lock className="auth-input-icon" />
-          <input id="telegram-cloud-password" type="password" value={password} onChange={event => onPasswordChange(event.target.value)} placeholder={i18n.t("auth.password_placeholder")} className="auth-input" autoFocus />
+          <input aria-describedby={hint ? "password-hint" : undefined} id="telegram-cloud-password" type="password" value={password} onChange={event => onPasswordChange(event.target.value)} placeholder={i18n.t("auth.password_placeholder")} className="auth-input" autoFocus />
         </div>
+        {hint && <p id="password-hint" dir="auto" className="text-metadata text-app-text-secondary">{hint}</p>}
       </div>
       <div className="flex flex-col gap-3">
         <button type="submit" disabled={loading || !password} className="quiet-control auth-primary-action disabled:opacity-45">{loading ? i18n.t("auth.verifying") : i18n.t('auth_copy.unlock')}</button>

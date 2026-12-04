@@ -446,6 +446,82 @@ fn database_upgrade_preserves_legacy_rows_and_backup_across_process_restarts() {
 }
 
 #[test]
+fn qr_sign_in_imports_on_the_target_dc_and_hands_off_to_two_step_verification() {
+    // Telegram replies are controlled. The child uses the real session database
+    // and password command lifecycle, without a network runner.
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    let result = app.ok(json!({"command":"qr_sign_in","outcome":"migrate"}));
+    assert_eq!(result["reply"]["status"], "password_required");
+    assert_eq!(result["reply"]["hint"], "qr hint");
+    assert_eq!(result["initial"]["url"], "tg://login?token=AQ");
+    assert_eq!(result["dc"], 4);
+    assert_eq!(result["imports"], 1);
+    assert_eq!(result["exports"], 2);
+    assert_eq!(result["waiting"]["status"], "pending");
+    assert!(result["waiting"]["url"].is_null());
+    assert!(result["reply"]["url"].is_null());
+    app.failure(json!({"command":"capture_account","owner":"101"}));
+    let rejected = app.failure(json!({"command":"password_challenge_submit","outcome":"reject"}));
+    assert!(rejected.contains("incorrect"));
+    let admitted =
+        app.ok(json!({"command":"password_challenge_submit","outcome":"accept_renewed"}));
+    assert_eq!(admitted["next_step"], "dashboard");
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"capture_account","owner":"101"}));
+    app.stop();
+}
+
+#[test]
+fn qr_sign_in_migrated_authorization_survives_a_restart() {
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    let result = app.ok(json!({"command":"qr_sign_in","outcome":"success"}));
+    assert_eq!(result["reply"]["status"], "authorized");
+    assert_eq!(result["imports"], 1);
+    app.stop();
+    let db = sqlite::open(fixture.0.join("telegram.session")).unwrap();
+    let mut dc = db.prepare("SELECT dc_id FROM dc_home").unwrap();
+    assert_eq!(dc.next().unwrap(), sqlite::State::Row);
+    assert_eq!(dc.read::<i64, _>(0).unwrap(), 4);
+    drop(dc);
+    drop(db);
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"capture_account","owner":"101"}));
+    app.stop();
+}
+
+#[test]
+fn qr_sign_in_handles_direct_password_and_rejects_cancelled_migration() {
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    let result = app.ok(json!({"command":"qr_sign_in","outcome":"direct"}));
+    assert_eq!(result["reply"]["status"], "password_required");
+    assert_eq!(result["imports"], 0);
+    assert_eq!(result["dc"], result["originalDc"]);
+    let cancelled = app.ok(json!({"command":"qr_sign_in","outcome":"cancel_import"}));
+    assert_eq!(
+        cancelled["error"],
+        "This sign-in was replaced by a newer attempt."
+    );
+    assert_eq!(cancelled["imports"], 1);
+    assert_eq!(cancelled["dc"], cancelled["originalDc"]);
+    let stale = app.ok(json!({"command":"qr_sign_in","outcome":"reconnect_import"}));
+    assert_eq!(
+        stale["error"],
+        "This sign-in was replaced by a newer attempt."
+    );
+    assert_eq!(stale["dc"], stale["originalDc"]);
+    assert_eq!(
+        app.failure(json!({"command":"password_challenge_submit","outcome":"reject"})),
+        "No password session found"
+    );
+    app.failure(json!({"command":"capture_account","owner":"101"}));
+    app.stop();
+}
+
+#[test]
 fn two_step_sign_in_retries_a_consumed_challenge_and_persists_only_the_verified_owner() {
     let fixture = Fixture::new();
     let mut app = Backend::start(&fixture.0);
@@ -6568,7 +6644,14 @@ async fn traffic_https_bridge_authenticates_only_to_a_trusted_proxy() {
     // Generate a one-day loopback identity in private test storage. Only the
     // second listener trusts it. The production root store must reject it.
     let fixture = Fixture::new();
-    fixture.write("tls.cnf", b"[req]\ndistinguished_name=subject\nx509_extensions=server\nprompt=no\n[subject]\nCN=localhost\n[server]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n");
+    fixture.write(
+        "tls.cnf",
+        concat!(
+            "[req]\ndistinguished_name=subject\nx509_extensions=server\nprompt=no\n",
+            "[subject]\nCN=localhost\n[server]\nsubjectAltName=IP:127.0.0.1\n",
+            "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
+        ),
+    );
     let openssl = if cfg!(windows) && Command::new("openssl").arg("version").output().is_err() {
         let git = Command::new("git").arg("--exec-path").output().unwrap();
         assert!(git.status.success());

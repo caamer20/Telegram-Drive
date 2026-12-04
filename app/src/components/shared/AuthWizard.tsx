@@ -19,6 +19,22 @@ import {
 import { Trans, useTranslation } from "react-i18next";
 import i18n from '../../i18n';
 
+type QrResult =
+    | { status: 'pending'; url?: string; attempt?: number }
+    | { status: 'authorized' | 'expired' }
+    | { status: 'password_required'; hint?: string | null };
+
+type QrReply = QrResult | string | { success: boolean; next_step?: string };
+
+function qrResult(reply: QrReply): QrResult {
+    if (typeof reply === 'string') {
+        return reply === '__authorized__' ? { status: 'authorized' } : { status: 'pending', url: reply };
+    }
+    if ('status' in reply) return reply;
+    if (reply.next_step === 'password') return { status: 'password_required' };
+    return reply.success ? { status: 'authorized' } : { status: 'pending' };
+}
+
 const OfflineFileRecovery = lazy(() => import('./OfflineFileRecovery'));
 
 function AuthThemeToggle() {
@@ -89,7 +105,28 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
     }, [isMobile, loginMethod]);
     const [qrUrl, setQrUrl] = useState<string | null>(null);
     const [qrPolling, setQrPolling] = useState(false);
-    const qrPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const [passwordHint, setPasswordHint] = useState<string | null>(null);
+    const qrRun = useRef<{ timer?: number } | null>(null);
+
+    useEffect(() => () => {
+        window.clearTimeout(qrRun.current?.timer);
+        qrRun.current = null;
+    }, []);
+
+    const stopQr = () => {
+        window.clearTimeout(qrRun.current?.timer);
+        qrRun.current = null;
+        setQrPolling(false);
+        setQrUrl(null);
+    };
+
+    const leaveQr = () => {
+        if (loginMethod !== 'qr') return;
+        stopQr();
+        setPasswordHint(null);
+        setLoading(false);
+        void invoke('cmd_auth_cancel_code').catch(() => {});
+    };
 
 
     useEffect(() => {
@@ -194,29 +231,56 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
     };
 
     const handleQrLogin = async () => {
+        stopQr();
+        setPasswordHint(null);
         setError(null);
-        setLoading(true);
-        try {
-            const idInt = parseInt(apiId, 10);
-            if (Number.isNaN(idInt)) { setError(t('auth_copy.id_number')); return; }
+        const id = parseInt(apiId, 10);
+        if (Number.isNaN(id)) { setError(t('auth_copy.id_number')); return; }
+        const run: { timer?: number } = {};
+        qrRun.current = run;
 
-            const url = await invoke<string>("cmd_auth_qr_login", {
-                apiId: idInt,
-                apiHash: apiHash
-            });
-
-            if (url === "__authorized__") {
-                onLogin();
-                return;
+        // Schedule the next poll only after this request returns. A newer
+        // attempt, method change or unmount invalidates outstanding replies.
+        const request = async (poll: boolean, attempt?: number): Promise<void> => {
+            if (qrRun.current !== run) return;
+            if (!poll) setLoading(true);
+            try {
+                const command = poll ? 'cmd_auth_qr_poll' : 'cmd_auth_qr_login';
+                const reply = await invoke<QrReply>(command, { apiId: id, apiHash, attempt });
+                if (qrRun.current !== run) return;
+                setLoading(false);
+                const result = qrResult(reply);
+                switch (result.status) {
+                    case 'pending':
+                        if (result.url) setQrUrl(result.url);
+                        setQrPolling(true);
+                        run.timer = window.setTimeout(() => void request(true, result.attempt ?? attempt), 3000);
+                        break;
+                    case 'expired':
+                        setQrUrl(null);
+                        setQrPolling(false);
+                        if (poll) await request(false);
+                        else setError(t('action_errors.expired'));
+                        break;
+                    case 'authorized':
+                        stopQr();
+                        onLogin();
+                        break;
+                    case 'password_required':
+                        stopQr();
+                        setPassword("");
+                        setPasswordHint(result.hint ?? null);
+                        setStep("password");
+                        break;
+                }
+            } catch (err: unknown) {
+                if (qrRun.current !== run) return;
+                stopQr();
+                setLoading(false);
+                handleAuthError(err);
             }
-
-            setQrUrl(url);
-            setQrPolling(true);
-        } catch (err: unknown) {
-            handleAuthError(err);
-        } finally {
-            setLoading(false);
-        }
+        };
+        await request(false);
     };
 
     const applyCodeRequestResult = (codeRequest: CodeRequestResult) => {
@@ -230,39 +294,6 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
         setResendWait(Math.max(0, codeRequest.resendAfterSeconds ?? 0));
         setStep("code");
     };
-
-    useEffect(() => {
-        if (!qrPolling) {
-            if (qrPollRef.current) {
-                clearInterval(qrPollRef.current);
-                qrPollRef.current = null;
-            }
-            return;
-        }
-
-        qrPollRef.current = setInterval(async () => {
-            try {
-                const pollResult = await invoke<{ success: boolean; next_step?: string }>("cmd_auth_qr_poll");
-                if (pollResult.success) {
-                    setQrPolling(false);
-                    if (pollResult.next_step === "password") {
-                        setStep("password");
-                    } else {
-                        onLogin();
-                    }
-                }
-            } catch {
-                // Telegram may briefly reject a poll while rotating the QR token.
-            }
-        }, 3000);
-
-        return () => {
-            if (qrPollRef.current) {
-                clearInterval(qrPollRef.current);
-                qrPollRef.current = null;
-            }
-        };
-    }, [qrPolling, apiId, apiHash]);
 
     const handleAuthError = (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
@@ -280,6 +311,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
         if (key === 'action_errors.expired' && /No (?:active phone login|password session found)/i.test(message)) {
             setCode('');
             setPassword('');
+            setPasswordHint(null);
             setCodeDelivery(null);
             setResendWait(0);
             setQrPolling(false);
@@ -335,6 +367,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
         e.preventDefault();
         setLoading(true);
         setError(null);
+        setPassword("");
         try {
             const passwordResult = await invoke<{ success: boolean; next_step?: string }>("cmd_auth_check_password", { password });
             if (passwordResult.success) {
@@ -364,6 +397,9 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
     };
 
     const handleChangePhone = async () => {
+        stopQr();
+        setPasswordHint(null);
+        setLoginMethod("phone");
         try {
             await invoke("cmd_auth_cancel_code");
         } catch {
@@ -489,11 +525,11 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
                                     qrUrl={qrUrl}
                                     qrPolling={qrPolling}
                                     onPhoneChange={setPhone}
-                                    onSelectPhone={() => { setLoginMethod("phone"); setQrUrl(null); setQrPolling(false); setError(null); }}
+                                    onSelectPhone={() => { leaveQr(); setLoginMethod("phone"); setError(null); }}
                                     onSelectQr={() => { setLoginMethod("qr"); setError(null); void handleQrLogin(); }}
                                     onPhoneSubmit={handlePhoneSubmit}
                                     onQrLogin={() => { void handleQrLogin(); }}
-                                    onBack={() => { setStep("setup"); if (loginMethod === "qr") setQrPolling(false); }}
+                                    onBack={() => { leaveQr(); setStep("setup"); }}
                                 />
                             )}
                             {step === "code" && (
@@ -515,6 +551,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
                             {step === "password" && (
                                 <AuthPasswordStep
                                     password={password}
+                                    hint={passwordHint}
                                     loading={loading}
                                     onPasswordChange={setPassword}
                                     onSubmit={handlePasswordSubmit}

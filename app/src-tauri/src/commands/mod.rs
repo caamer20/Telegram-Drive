@@ -1,4 +1,4 @@
-use grammers_client::types::{PasswordToken, Peer};
+use grammers_client::types::Peer;
 use grammers_client::Client;
 use grammers_session::storages::SqliteSession;
 use std::collections::{HashMap, HashSet};
@@ -30,7 +30,8 @@ pub struct TelegramState {
     pub sync_readiness: crate::sync_engine::readiness::SyncReadiness,
     pub session: Arc<Mutex<Option<Arc<SqliteSession>>>>,
     pub phone_login: Arc<Mutex<Option<PhoneLoginState>>>,
-    pub password_token: Arc<Mutex<Option<PasswordToken>>>,
+    pub(crate) password_token: Arc<Mutex<Option<auth::PasswordChallenge>>>,
+    pub(crate) qr_pending: Arc<Mutex<Option<auth::QrPending>>>,
     pub api_id: Arc<Mutex<Option<i32>>>,
     pub auth_attempt_counter: Arc<std::sync::atomic::AtomicU64>,
     /// Send to this channel to request runner shutdown.

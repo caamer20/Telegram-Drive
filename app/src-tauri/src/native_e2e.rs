@@ -133,6 +133,111 @@ impl crate::vpn_optimizer::ProxySecretStore for SlowFixtureProxySecret {
 /// The folder every upload journey targets.
 const UPLOAD_FOLDER: i64 = 4242;
 
+// Control the Telegram RPCs and scan notification. Run the production
+// polling, DC migration and challenge handoff against this child's session.
+async fn fixture_qr_sign_in(
+    app: &tauri::App,
+    session: &SqliteSession,
+    attempt: u64,
+    outcome: &str,
+) -> Result<Value, String> {
+    use grammers_mtsender::InvocationError;
+    use grammers_session::updates::UpdatesLike;
+    use grammers_tl_types::{enums, types};
+    let state = app.state::<TelegramState>();
+    let feed = state.scheduled_receipts.connect();
+    let original_dc = session.home_dc_id();
+    let mut imports = 0;
+    let mut exports = 0;
+    let password_needed = || {
+        InvocationError::Rpc(
+            types::RpcError {
+                error_code: 401,
+                error_message: "SESSION_PASSWORD_NEEDED".into(),
+            }
+            .into(),
+        )
+    };
+    let mut step = async |starting| {
+        crate::commands::auth::handle_qr_login_token(
+            &state,
+            attempt,
+            starting,
+            async |_| {
+                exports += 1;
+                if starting {
+                    Ok(types::auth::LoginToken {
+                        token: vec![1],
+                        expires: i32::MAX,
+                    }
+                    .into())
+                } else if outcome == "direct" {
+                    Err(password_needed())
+                } else {
+                    Ok(types::auth::LoginTokenMigrateTo {
+                        dc_id: 4,
+                        token: vec![42],
+                    }
+                    .into())
+                }
+            },
+            async |_, dc, token| {
+                imports += 1;
+                assert_eq!(dc, 4);
+                assert_eq!(token, vec![42]);
+                if outcome == "success" {
+                    return Ok(types::auth::LoginTokenSuccess {
+                        authorization: types::auth::Authorization {
+                            setup_password_required: false,
+                            otherwise_relogin_days: None,
+                            tmp_sessions: None,
+                            future_auth_token: None,
+                            user: types::UserEmpty { id: 101 }.into(),
+                        }
+                        .into(),
+                    }
+                    .into());
+                }
+                if outcome == "reconnect_import" {
+                    state.sync_readiness.invalidate();
+                }
+                if outcome == "cancel_import" {
+                    crate::commands::cmd_auth_cancel_code(app.state())
+                        .await
+                        .unwrap();
+                }
+                Err(password_needed())
+            },
+            async |_| {
+                let expected = if outcome == "direct" { original_dc } else { 4 };
+                if session.home_dc_id() != expected {
+                    return Err("Challenge requested on the wrong DC".into());
+                }
+                Ok(fixture_password_challenge("qr hint"))
+            },
+        )
+        .await
+    };
+    let initial = step(true).await?;
+    let waiting = step(false).await?;
+    feed.observe(UpdatesLike::Updates(
+        types::UpdateShort {
+            update: enums::Update::LoginToken,
+            date: 1,
+        }
+        .into(),
+    ));
+    let (reply, failure) = match step(false).await {
+        Ok(reply) => (Some(reply), None),
+        Err(error) => (None, Some(error)),
+    };
+    Ok(json!({
+        "error":failure,
+        "initial":initial, "waiting":waiting, "reply":reply, "imports":imports,
+        "exports":exports, "originalDc":original_dc, "dc":session.home_dc_id(),
+    }))
+}
+
 // Only the Telegram challenge exchange is synthetic. The command consumes the
 // real native token, checks the session generation and persists the verified peer.
 fn fixture_password_challenge(marker: &str) -> grammers_client::types::PasswordToken {
@@ -159,6 +264,7 @@ fn disconnected() -> Arc<TelegramState> {
         client: Arc::new(Mutex::new(None)),
         session: Arc::new(Mutex::new(None)),
         phone_login: Arc::new(Mutex::new(None)),
+        qr_pending: Default::default(),
         password_token: Arc::new(Mutex::new(None)),
         api_id: Arc::new(Mutex::new(None)),
         auth_attempt_counter: Arc::new(AtomicU64::new(0)),
@@ -1466,6 +1572,7 @@ impl Driver {
             | "workspace_tx_finish"
             | "database_mode"
             | "database"
+            | "qr_sign_in"
             | "password_challenge_start"
             | "password_challenge_submit"
             | "seed_account"
@@ -1885,15 +1992,25 @@ impl Driver {
                 let counts = crate::workspace::test_account_validation_counts();
                 Ok(json!({"fallbackReads":counts.0,"validations":counts.1}))
             },
-            "password_challenge_start" => {
+            "qr_sign_in" | "password_challenge_start" => {
                 let session = crate::workspace::open_session(&self.root).map_err(error)?;
                 crate::workspace::register_session(&self.root, &session)?;
                 // The fixture never starts a network runner.
                 let pool = grammers_mtsender::SenderPool::new(session.clone(), 1);
-                let state = self.sync_app()?.state::<TelegramState>();
+                let app = self.sync_app()?;
+                let state = app.state::<TelegramState>();
                 *state.client.lock().await = Some(grammers_client::Client::new(&pool));
-                *state.session.lock().await = Some(session);
-                *state.password_token.lock().await = Some(fixture_password_challenge("first"));
+                *state.session.lock().await = Some(session.clone());
+                let (attempt, _) = crate::commands::auth::replace_auth_attempt(&state).await;
+                if request["command"] == "qr_sign_in" {
+                    // Close the unused runner. Optional updates.getState fails
+                    // immediately as on a disconnect, without network traffic.
+                    drop(pool);
+                    return fixture_qr_sign_in(app, &session, attempt, text(&request, "outcome")?).await;
+                }
+                *state.password_token.lock().await = Some(crate::commands::auth::PasswordChallenge::new(
+                    state.sync_readiness.generation(), attempt, fixture_password_challenge("first"),
+                ));
                 Ok(Value::Null)
             }
             "password_challenge_submit" => {

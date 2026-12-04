@@ -36,7 +36,11 @@ mod desktop {
     };
     use tokio::sync::watch;
 
-    type History = VecDeque<(PeerId, i32, i32)>;
+    #[derive(Default)]
+    struct History {
+        deliveries: VecDeque<(PeerId, i32, i32)>,
+        login_updates: u64,
+    }
     type Publisher = watch::Sender<History>;
     const MAX_RECENT_DELIVERIES: usize = 128;
     const DISCONNECTED: &str =
@@ -61,7 +65,7 @@ mod desktop {
 
     impl Receipts {
         pub(crate) fn connect(&self) -> Feed {
-            let (sender, _) = watch::channel(VecDeque::new());
+            let (sender, _) = watch::channel(History::default());
             let publisher = Arc::new(sender);
             let previous = std::mem::replace(
                 &mut *self.0.lock().unwrap_or_else(|e| e.into_inner()),
@@ -72,6 +76,16 @@ mod desktop {
                 old.send_modify(|_| {});
             }
             Feed(publisher)
+        }
+
+        // Poll only after Telegram signals a scan. Re-exporting a still
+        // visible QR on every poll would invalidate it. Each runner has its own counter.
+        pub(crate) fn login_updates(&self) -> u64 {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade()
+                .map_or(0, |feed| feed.borrow().login_updates)
         }
 
         pub(crate) async fn with_strict_order<F: Future>(self: &Arc<Self>, work: F) -> F::Output {
@@ -92,6 +106,12 @@ mod desktop {
 
     impl Feed {
         fn update(&self, update: &tl::enums::Update) {
+            if matches!(update, tl::enums::Update::LoginToken) {
+                self.0.send_modify(|history| {
+                    history.login_updates = history.login_updates.wrapping_add(1);
+                });
+                return;
+            }
             let tl::enums::Update::DeleteScheduledMessages(delivery) = update else {
                 return;
             };
@@ -102,7 +122,8 @@ mod desktop {
                 return;
             }
             let peer = PeerId::from(delivery.peer.clone());
-            self.0.send_modify(|recent| {
+            self.0.send_modify(|history| {
+                let recent = &mut history.deliveries;
                 for (&scheduled, &posted) in delivery.messages.iter().zip(sent) {
                     if scheduled > 0 && posted > 0 {
                         if recent.len() == MAX_RECENT_DELIVERIES {
@@ -166,6 +187,7 @@ mod desktop {
                 let reader = subscription.reader.as_ref().ok_or(DISCONNECTED)?;
                 Ok(reader
                     .borrow()
+                    .deliveries
                     .iter()
                     .rev()
                     .find(|&&(p, id, _)| p == peer && id == scheduled_id)
@@ -190,6 +212,7 @@ mod desktop {
                 }
                 if let Some(&(_, _, posted)) = reader
                     .borrow_and_update()
+                    .deliveries
                     .iter()
                     .rev()
                     .find(|&&(p, scheduled, _)| p == peer && scheduled == scheduled_id)

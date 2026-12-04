@@ -439,9 +439,7 @@ pub async fn cmd_logout(
         state.sync_readiness.invalidate();
         *clients = None;
     }
-    state.auth_attempt_counter.fetch_add(1, Ordering::SeqCst);
-    *state.phone_login.lock().await = None;
-    *state.password_token.lock().await = None;
+    replace_auth_attempt(&state).await;
     *state.api_id.lock().await = None;
     *state.session.lock().await = None;
     crate::commands::utils::clear_peer_cache(&state.peer_cache).await;
@@ -809,6 +807,7 @@ async fn complete_raw_login(
     state: &TelegramState,
     authorization: tl::types::auth::Authorization,
     captured: &CapturedAuthentication,
+    attempt: u64,
 ) -> Result<(), String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let _ = captured;
@@ -821,6 +820,9 @@ async fn complete_raw_login(
         .cloned()
         .ok_or_else(|| "Telegram session is not initialized.".to_string())?;
 
+    if !captured.is_current(state, attempt) {
+        return Err("This sign-in was replaced by a newer attempt.".into());
+    }
     let peer = match &authorization.user {
         tl::enums::User::User(user) => PeerInfo::User {
             id: user.id,
@@ -858,6 +860,10 @@ async fn complete_raw_login(
     } else {
         None
     };
+    let _auth = state.password_token.lock().await;
+    if !captured.is_current(state, attempt) {
+        return Err("This sign-in was replaced by a newer attempt.".into());
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     captured.complete_verified(&peer, updates)?;
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -902,7 +908,7 @@ async fn store_sent_code(
         tl::enums::auth::SentCode::Success(success) => match success.authorization {
             tl::enums::auth::Authorization::Authorization(authorization) => {
                 *state.phone_login.lock().await = None;
-                complete_raw_login(client, state, authorization, captured).await?;
+                complete_raw_login(client, state, authorization, captured, attempt_id).await?;
                 Ok(AuthCodeRequestResult {
                     status: AuthCodeRequestStatus::Authorized,
                     delivery: AuthCodeDelivery::TelegramApp,
@@ -948,9 +954,7 @@ pub async fn cmd_auth_request_code(
     }
 
     let phone = normalize_phone_number(&phone)?;
-    let attempt_id = state.auth_attempt_counter.fetch_add(1, Ordering::SeqCst) + 1;
-    *state.phone_login.lock().await = None;
-    *state.password_token.lock().await = None;
+    let (attempt_id, _) = replace_auth_attempt(&state).await;
 
     // Store API ID
     *state.api_id.lock().await = Some(api_id);
@@ -1060,9 +1064,7 @@ pub async fn cmd_auth_resend_code(
 
 #[tauri::command]
 pub async fn cmd_auth_cancel_code(state: State<'_, TelegramState>) -> Result<bool, String> {
-    state.auth_attempt_counter.fetch_add(1, Ordering::SeqCst);
-    *state.password_token.lock().await = None;
-    let login = state.phone_login.lock().await.take();
+    let (_, login) = replace_auth_attempt(&state).await;
 
     let Some(login) = login else {
         return Ok(true);
@@ -1118,7 +1120,7 @@ pub async fn cmd_auth_sign_in(
         Err(_) => Err("Telegram did not respond while verifying the code. Please try again.".to_string()),
         Ok(Ok(tl::enums::auth::Authorization::Authorization(auth))) => {
             *state.phone_login.lock().await = None;
-            complete_raw_login(&client, &state, auth, &captured).await?;
+            complete_raw_login(&client, &state, auth, &captured, login.attempt_id).await?;
             log::info!("Successfully logged in with a phone code.");
             Ok(AuthResult {
                 success: true,
@@ -1132,10 +1134,11 @@ pub async fn cmd_auth_sign_in(
         Ok(Err(error)) if error.is("SESSION_PASSWORD_NEEDED") => {
             let password = request_password_challenge(&client).await?;
             let mut token = state.password_token.lock().await;
+            let generation = state.sync_readiness.generation();
             if !captured.is_current(&state, login.attempt_id) {
                 return Err("This sign-in was replaced by a newer attempt.".into());
             }
-            *token = Some(password);
+            *token = Some(PasswordChallenge::new(generation, login.attempt_id, password));
 
             Ok(AuthResult {
                 success: false,
@@ -1159,11 +1162,39 @@ pub async fn cmd_auth_sign_in(
 impl CapturedAuthentication {
     fn is_current(&self, state: &TelegramState, attempt: u64) -> bool {
         #[cfg(desktop)]
-        if self.generation != state.sync_readiness.generation() {
+        if self.generation != state.sync_readiness.generation() || !self.session.is_current() {
             return false;
         }
         state.auth_attempt_counter.load(Ordering::SeqCst) == attempt
     }
+}
+
+pub(crate) struct PasswordChallenge {
+    attempt: u64,
+    generation: u64,
+    token: PasswordToken,
+}
+
+impl PasswordChallenge {
+    pub(crate) fn new(generation: u64, attempt: u64, token: PasswordToken) -> Self {
+        Self {
+            attempt,
+            generation,
+            token,
+        }
+    }
+}
+
+// Invalidation and publication share the password lock. Never hold these
+// guards across Telegram calls, including best-effort cancellation.
+pub(crate) async fn replace_auth_attempt(state: &TelegramState) -> (u64, Option<PhoneLoginState>) {
+    let mut phone = state.phone_login.lock().await;
+    let mut password = state.password_token.lock().await;
+    let mut pending = state.qr_pending.lock().await;
+    let attempt = state.auth_attempt_counter.fetch_add(1, Ordering::SeqCst) + 1;
+    *password = None;
+    *pending = None;
+    (attempt, phone.take())
 }
 
 async fn request_password_challenge(client: &Client) -> Result<PasswordToken, String> {
@@ -1197,6 +1228,7 @@ pub(crate) async fn submit_two_step_password(
 ) -> Result<AuthResult, String> {
     let attempt = state.auth_attempt_counter.load(Ordering::SeqCst);
     let (client, captured) = authentication_client(state).await?;
+    let generation = state.sync_readiness.generation();
     let is_current = || captured.is_current(state, attempt);
     let replaced = "This sign-in was replaced by a newer attempt.";
     let pw_token = {
@@ -1204,7 +1236,12 @@ pub(crate) async fn submit_two_step_password(
         if !is_current() {
             return Err(replaced.into());
         }
-        slot.take().ok_or("No password session found")?
+        let challenge = slot.take().ok_or("No password session found")?;
+        if challenge.attempt != attempt || challenge.generation != state.sync_readiness.generation()
+        {
+            return Err(replaced.into());
+        }
+        challenge.token
     };
 
     match check(&client, pw_token).await {
@@ -1237,7 +1274,11 @@ pub(crate) async fn submit_two_step_password(
             if !is_current() || slot.is_some() {
                 return Err(replaced.into());
             }
-            *slot = Some(renewed.map_err(|_| "No password session found")?);
+            *slot = Some(PasswordChallenge::new(
+                generation,
+                attempt,
+                renewed.map_err(|_| "No password session found")?,
+            ));
             match error {
                 SignInError::InvalidPassword => Err(
                     "That two-step verification password is incorrect. Check it and try again."
@@ -1249,126 +1290,206 @@ pub(crate) async fn submit_two_step_password(
     }
 }
 
-/// QR Login -- Step 1: Export a login token and return the `tg://login?token=...` URL.
-/// The frontend renders this as a QR code for the user to scan with their phone.
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum QrPollResult {
+    Pending {
+        attempt: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    Authorized,
+    PasswordRequired {
+        hint: Option<String>,
+    },
+    Expired,
+}
+
+pub(crate) struct QrPending {
+    attempt: u64,
+    generation: u64,
+    login_updates: u64,
+    expires: i32,
+}
+
+type TokenReply = Result<tl::enums::auth::LoginToken, InvocationError>;
+
+/// The runner observes updateLoginToken. Export once at startup, after a
+/// scan, or to refresh an expired code. Polling must not rotate a live code.
+pub(crate) async fn handle_qr_login_token(
+    state: &TelegramState,
+    attempt: u64,
+    starting: bool,
+    export: impl AsyncFnOnce(&Client) -> TokenReply,
+    import: impl AsyncFnOnce(&Client, i32, Vec<u8>) -> TokenReply,
+    challenge: impl AsyncFnOnce(&Client) -> Result<PasswordToken, String>,
+) -> Result<QrPollResult, String> {
+    use tl::enums::auth::LoginToken;
+
+    let (client, captured) = authentication_client(state).await?;
+    let current = || captured.is_current(state, attempt);
+    let replaced = "This sign-in was replaced by a newer attempt.";
+    #[cfg(desktop)]
+    let login_updates = state.scheduled_receipts.login_updates();
+    #[cfg(not(desktop))]
+    let login_updates = 0;
+    let generation = state.sync_readiness.generation();
+    {
+        let mut pending = state.qr_pending.lock().await;
+        if !current() {
+            return Err(replaced.into());
+        }
+        if !starting {
+            let Some(active) = pending.as_ref() else {
+                return Err(replaced.into());
+            };
+            if active.attempt != attempt || active.generation != generation {
+                return Err(replaced.into());
+            }
+            if login_updates == active.login_updates
+                && crate::app_time::unix_seconds() < i64::from(active.expires)
+            {
+                return Ok(QrPollResult::Pending { attempt, url: None });
+            }
+            // Consume the notification once, including for overlapping polls.
+            *pending = None;
+        }
+    }
+    let timeout_message = "Telegram did not respond to the QR login request.";
+    let mut reply = timeout(Duration::from_secs(30), export(&client))
+        .await
+        .map_err(|_| timeout_message)?;
+    if !current() {
+        return Err(replaced.into());
+    }
+    if let Ok(LoginToken::MigrateTo(migration)) = reply {
+        let dc = migration.dc_id;
+        if dc <= 0 || migration.token.is_empty() {
+            return Err("Telegram requested an invalid login migration.".into());
+        }
+        reply = timeout(
+            Duration::from_secs(30),
+            import(&client, dc, migration.token),
+        )
+        .await
+        .map_err(|_| timeout_message)?;
+        let _auth = state.password_token.lock().await;
+        if !current() {
+            return Err(replaced.into());
+        }
+        // A failed import must leave the original DC untouched. GetPassword
+        // and GetState use the session home DC, so commit before either call.
+        if matches!(&reply, Ok(LoginToken::Success(_)))
+            || matches!(&reply, Err(error) if error.is("SESSION_PASSWORD_NEEDED"))
+        {
+            #[cfg(desktop)]
+            captured.session.set_home_dc(dc)?;
+        } else if reply.is_ok() {
+            return Err("Telegram did not confirm the login migration.".into());
+        }
+    }
+    match reply {
+        Ok(LoginToken::Token(token)) => {
+            let mut pending = state.qr_pending.lock().await;
+            if !current() {
+                return Err(replaced.into());
+            }
+            *pending = Some(QrPending {
+                attempt,
+                generation,
+                login_updates,
+                expires: token.expires,
+            });
+            Ok(QrPollResult::Pending {
+                attempt,
+                url: Some(format!(
+                    "tg://login?token={}",
+                    URL_SAFE_NO_PAD.encode(token.token)
+                )),
+            })
+        }
+        Ok(LoginToken::Success(success)) => {
+            let tl::enums::auth::Authorization::Authorization(auth) = success.authorization else {
+                return Err("Telegram did not confirm an existing account".into());
+            };
+            complete_raw_login(&client, state, auth, &captured, attempt).await?;
+            Ok(QrPollResult::Authorized)
+        }
+        Ok(LoginToken::MigrateTo(_)) => Err("Unexpected repeated login migration.".into()),
+        Err(error) if error.is("SESSION_PASSWORD_NEEDED") => {
+            let token = challenge(&client).await?;
+            let hint = token.hint().map(str::to_owned);
+            let mut slot = state.password_token.lock().await;
+            if !current() {
+                return Err(replaced.into());
+            }
+            *slot = Some(PasswordChallenge::new(generation, attempt, token));
+            Ok(QrPollResult::PasswordRequired { hint })
+        }
+        Err(error) if error.is("AUTH_TOKEN_EXPIRED") => Ok(QrPollResult::Expired),
+        Err(error) => Err(map_auth_error(error)),
+    }
+}
+
+async fn qr_exchange(
+    state: &TelegramState,
+    api_id: i32,
+    api_hash: String,
+    attempt: u64,
+    starting: bool,
+) -> Result<QrPollResult, String> {
+    handle_qr_login_token(
+        state,
+        attempt,
+        starting,
+        async |client| {
+            client
+                .invoke(&tl::functions::auth::ExportLoginToken {
+                    api_id,
+                    api_hash,
+                    except_ids: vec![],
+                })
+                .await
+        },
+        async |client, dc, token| {
+            client
+                .invoke_in_dc(dc, &tl::functions::auth::ImportLoginToken { token })
+                .await
+        },
+        request_password_challenge,
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn cmd_auth_qr_login(
     app_handle: tauri::AppHandle,
     api_id: i32,
     api_hash: String,
     state: State<'_, TelegramState>,
-) -> Result<String, String> {
+) -> Result<QrPollResult, String> {
     if api_hash.trim().is_empty() {
         return Err("API Hash cannot be empty.".to_string());
     }
-
-    // Store API ID
+    let (attempt, previous) = replace_auth_attempt(&state).await;
     *state.api_id.lock().await = Some(api_id);
-
-    ensure_client_initialized(&app_handle, &state, api_id).await?;
-    let (client, captured) = authentication_client(&state).await?;
-
-    // Switching authentication methods invalidates any outstanding phone-code flow.
-    state.auth_attempt_counter.fetch_add(1, Ordering::SeqCst);
-    let previous_phone_login = state.phone_login.lock().await.take();
-    *state.password_token.lock().await = None;
-    if let Some(login) = previous_phone_login {
+    let client = ensure_client_initialized(&app_handle, &state, api_id).await?;
+    if let Some(login) = previous {
         let cancel = tl::functions::auth::CancelCode {
             phone_number: login.phone,
             phone_code_hash: login.phone_code_hash,
         };
         let _ = timeout(Duration::from_secs(10), client.invoke(&cancel)).await;
     }
-
-    log::info!("Requesting QR login token...");
-
-    let result = client
-        .invoke(&tl::functions::auth::ExportLoginToken {
-            api_id,
-            api_hash: api_hash.clone(),
-            except_ids: vec![],
-        })
-        .await
-        .map_err(|e| format!("ExportLoginToken failed: {}", e))?;
-
-    match result {
-        tl::enums::auth::LoginToken::Token(t) => {
-            let encoded = URL_SAFE_NO_PAD.encode(&t.token);
-            let url = format!("tg://login?token={}", encoded);
-            log::info!("QR login URL generated, expires at {}", t.expires);
-            Ok(url)
-        }
-        tl::enums::auth::LoginToken::Success(success) => {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            match success.authorization {
-                tl::enums::auth::Authorization::Authorization(authorization) => {
-                    complete_raw_login(&client, &state, authorization, &captured).await?;
-                }
-                _ => return Err("Telegram did not confirm an existing account".into()),
-            }
-            #[cfg(any(target_os = "android", target_os = "ios"))]
-            let _ = (&captured, success);
-            // Already authorized (e.g. from a previous session)
-            log::info!("QR login: already authorized");
-            Ok("__authorized__".to_string())
-        }
-        tl::enums::auth::LoginToken::MigrateTo(m) => {
-            log::info!("QR login: need to migrate to DC {}", m.dc_id);
-            let encoded = URL_SAFE_NO_PAD.encode(&m.token);
-            let url = format!("tg://login?token={}", encoded);
-            Ok(url)
-        }
-    }
+    qr_exchange(&state, api_id, api_hash, attempt, true).await
 }
 
-/// QR Login -- Step 2: Poll for scan completion.
-/// Checks if the session became authorized after the user scanned the QR code.
-///
-/// IMPORTANT: We must NOT call auth.exportLoginToken here for polling.
-/// Each call to exportLoginToken generates a NEW token and invalidates the
-/// previous one, causing the scanned QR code to fail with "Invalid code".
-/// Instead, we check is_authorized() which succeeds once the phone app
-/// accepts the token via auth.acceptLoginToken.
 #[tauri::command]
-pub async fn cmd_auth_qr_poll(state: State<'_, TelegramState>) -> Result<AuthResult, String> {
-    let (client, captured) = authentication_client(&state).await?;
-
-    // Check if the session is now authorized (user scanned QR on phone)
-    match client.is_authorized().await {
-        Ok(true) => {
-            log::info!("QR login: session authorized!");
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            let user = client.get_me().await.map_err(map_auth_error)?;
-            *state.phone_login.lock().await = None;
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            captured.complete_verified(&authenticated_peer(&user), None)?;
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            state
-                .sync_readiness
-                .mark_ready(captured.generation, user.bare_id());
-            #[cfg(any(target_os = "android", target_os = "ios"))]
-            let _ = &captured;
-            Ok(AuthResult {
-                success: true,
-                next_step: Some("dashboard".to_string()),
-                error: None,
-            })
-        }
-        Ok(false) => {
-            // Not yet scanned or accepted
-            Ok(AuthResult {
-                success: false,
-                next_step: Some("waiting".to_string()),
-                error: None,
-            })
-        }
-        Err(e) => {
-            log::warn!("QR poll auth check failed: {}", e);
-            Ok(AuthResult {
-                success: false,
-                next_step: Some("waiting".to_string()),
-                error: None,
-            })
-        }
-    }
+pub async fn cmd_auth_qr_poll(
+    api_id: i32,
+    api_hash: String,
+    attempt: u64,
+    state: State<'_, TelegramState>,
+) -> Result<QrPollResult, String> {
+    qr_exchange(&state, api_id, api_hash, attempt, false).await
 }

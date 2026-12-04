@@ -240,6 +240,26 @@ impl AuthenticationSession {
         Ok(())
     }
 
+    pub(crate) fn is_current(&self) -> bool {
+        let sessions = LIVE_SESSIONS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.validate_in(&sessions, &LIFECYCLE).is_ok()
+    }
+
+    // Only the session that sent an authentication request can change DC.
+    pub(crate) fn set_home_dc(&self, dc: i32) -> Result<(), String> {
+        let _commit = COMMIT_FENCE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let sessions = LIVE_SESSIONS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.validate_in(&sessions, &LIFECYCLE)?;
+        self.session.set_home_dc_id(dc);
+        Ok(())
+    }
+
     pub(crate) fn complete_verified(
         &self,
         peer: &PeerInfo,
