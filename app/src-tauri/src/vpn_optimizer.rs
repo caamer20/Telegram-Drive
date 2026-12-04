@@ -138,7 +138,7 @@ impl ProxySecretStore for OsProxySecretStore {
 }
 
 struct HttpProxyBridge {
-    port: u16,
+    credentials: crate::socks5_bridge::BridgeCredentials,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -156,14 +156,14 @@ impl HttpProxyBridge {
         {
             return Ok(None);
         }
-        let (port, task) = crate::socks5_bridge::start_bridge(
+        let (credentials, task) = crate::socks5_bridge::start_bridge(
             proxy.host.clone(),
             proxy.port,
             proxy.proxy_type.clone(),
             proxy.username.clone(),
             proxy.password.clone(),
         )?;
-        Ok(Some(Self { port, task }))
+        Ok(Some(Self { credentials, task }))
     }
 }
 
@@ -351,9 +351,13 @@ impl NetworkConfig {
             }
         } else if proxy.proxy_type == "http" || proxy.proxy_type == "https" {
             let guard = self.bridge_handle.lock().unwrap();
-            guard
-                .as_ref()
-                .map(|bridge| format!("socks5://127.0.0.1:{}", bridge.port))
+            guard.as_ref().map(|bridge| {
+                let auth = &bridge.credentials;
+                format!(
+                    "socks5://{}:{}@127.0.0.1:{}",
+                    auth.username, auth.password, auth.port
+                )
+            })
         } else {
             None
         }

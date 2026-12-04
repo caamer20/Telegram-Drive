@@ -6383,10 +6383,10 @@ fn traffic_proxy_save_failure_restores_the_old_credential_and_runtime_configurat
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    socket.write_all(&[5, 1, 0]).unwrap();
+    socket.write_all(&[5, 1, 2]).unwrap();
     let mut response = [0; 2];
     std::io::Read::read_exact(&mut socket, &mut response).unwrap();
-    assert_eq!(response, [5, 0]);
+    assert_eq!(response, [5, 2]);
     drop(socket);
     std::fs::remove_dir(fixture.path("network_settings.json")).unwrap();
     std::fs::rename(
@@ -6400,6 +6400,271 @@ fn traffic_proxy_save_failure_restores_the_old_credential_and_runtime_configurat
         Value::Null
     );
     app.stop();
+}
+
+#[tokio::test]
+async fn traffic_http_bridge_requires_credentials_and_checks_targets_before_tunneling() {
+    use app_lib::vpn_optimizer::{NetworkConfig, NetworkConfigSnapshot, ProxyConfig};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    // Isolate the process-wide logger and enable debug output only in this journey.
+    const CHILD: &str = "TD_NATIVE_PROXY_JOURNEY";
+    if std::env::var_os(CHILD).is_none() {
+        let fixture = Fixture::new();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "traffic_http_bridge_requires_credentials_and_checks_targets_before_tunneling",
+            ])
+            .env(CHILD, &fixture.0)
+            .env("TELEGRAM_DRIVE_LOG_LEVEL", "debug")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    async fn exchange(socket: &mut TcpStream, frame: &[u8]) -> [u8; 2] {
+        socket.write_all(frame).await.unwrap();
+        let mut reply = [0; 2];
+        socket.read_exact(&mut reply).await.unwrap();
+        reply
+    }
+
+    async fn authenticate(port: u16, user: &str, password: &str, expected: u8) -> TcpStream {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        assert_eq!(exchange(&mut socket, &[5, 2, 0, 2]).await, [5, 2]);
+        let mut frame = vec![1, user.len() as u8];
+        frame.extend(user.as_bytes());
+        frame.push(password.len() as u8);
+        frame.extend(password.as_bytes());
+        assert_eq!(exchange(&mut socket, &frame).await, [1, expected]);
+        socket
+    }
+
+    fn domain(host: &str, port: u16) -> Vec<u8> {
+        let mut request = vec![5, 1, 0, 3, host.len() as u8];
+        request.extend(host.as_bytes());
+        request.extend(port.to_be_bytes());
+        request
+    }
+
+    let journey = async {
+        let fixture = PathBuf::from(std::env::var_os(CHILD).unwrap());
+        assert!(fixture.join(".native-e2e-fixture").is_file());
+        app_lib::app_log::init();
+        let log_path = app_lib::app_log::attach_file(&fixture).unwrap();
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_password = "synthetic-tunnel-password";
+        let network = NetworkConfig::new_with_config(NetworkConfigSnapshot {
+            proxy: ProxyConfig {
+                enabled: true,
+                proxy_type: "http".into(),
+                host: "127.0.0.1".into(),
+                port: upstream.local_addr().unwrap().port(),
+                username: "fixture".into(),
+                password: upstream_password.into(),
+            },
+            vpn: Default::default(),
+        });
+        network.start_http_bridge().unwrap();
+        let url = reqwest::Url::parse(&network.effective_proxy_url().unwrap()).unwrap();
+        assert_eq!(url.scheme(), "socks5");
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        let port = url.port().unwrap();
+        let mut no_auth = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        assert_eq!(exchange(&mut no_auth, &[5, 1, 0]).await, [5, 255]);
+        assert_eq!(no_auth.read(&mut [0]).await.unwrap(), 0);
+
+        let user = url.username();
+        let password = url.password().unwrap();
+        for (text, len) in [(user, 32), (password, 64)] {
+            assert_eq!(text.len(), len);
+            assert!(text.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        let mut wrong = authenticate(port, user, "incorrect", 1).await;
+        assert_eq!(wrong.read(&mut [0]).await.unwrap(), 0);
+        authenticate(port, "incorrect", password, 1).await;
+
+        for (host, target_port) in [
+            ("example.com\r\nX-Injected: 1", 443),
+            ("white space", 443),
+            ("user@host", 443),
+            ("host:443", 443),
+            ("host/path", 443),
+            ("", 443),
+            (&"a".repeat(254), 443),
+            ("example.com", 0),
+        ] {
+            let mut socket = authenticate(port, user, password, 0).await;
+            let reply = exchange(&mut socket, &domain(host, target_port)).await;
+            assert_eq!(reply[0], 5);
+            assert_ne!(reply[1], 0);
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), upstream.accept())
+                .await
+                .is_err()
+        );
+
+        use base64::{prelude::BASE64_STANDARD, Engine};
+        let basic = BASE64_STANDARD.encode(format!("fixture:{upstream_password}"));
+        let mut socket = authenticate(port, user, password, 0).await;
+        socket.write_all(&domain("example.com", 443)).await.unwrap();
+        let (mut proxy, _) = upstream.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            assert!(request.len() < 4096);
+            request.push(proxy.read_u8().await.unwrap());
+        }
+        let request = String::from_utf8(request).unwrap();
+        assert!(
+            request.starts_with("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n")
+        );
+        assert!(request.contains(&format!("Proxy-Authorization: Basic {basic}\r\n")));
+        assert!(!request.contains(user) && !request.contains(password));
+        proxy
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = [0; 10];
+        socket.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply[..2], [5, 0]);
+        socket.write_u8(12).await.unwrap();
+        assert_eq!(proxy.read_u8().await.unwrap(), 12);
+        proxy.write_u8(34).await.unwrap();
+        assert_eq!(socket.read_u8().await.unwrap(), 34);
+
+        network.start_http_bridge().unwrap();
+        let fresh = reqwest::Url::parse(&network.effective_proxy_url().unwrap()).unwrap();
+        assert!(fresh.username() != user && fresh.password() != Some(password));
+        authenticate(fresh.port().unwrap(), user, password, 1).await;
+        let logs = std::fs::read_to_string(log_path).unwrap();
+        assert!(logs.contains("SOCKS5 bridge listening"));
+        for secret in [
+            user,
+            password,
+            fresh.username(),
+            fresh.password().unwrap(),
+            upstream_password,
+            &basic,
+        ] {
+            assert!(!logs.contains(secret));
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), journey)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn traffic_https_bridge_authenticates_only_to_a_trusted_proxy() {
+    use app_lib::socks5_bridge::{start_bridge, start_https_fixture};
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Generate a one-day loopback identity in private test storage. Only the
+    // second listener trusts it. The production root store must reject it.
+    let fixture = Fixture::new();
+    fixture.write("tls.cnf", b"[req]\ndistinguished_name=subject\nx509_extensions=server\nprompt=no\n[subject]\nCN=localhost\n[server]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n");
+    let openssl = if cfg!(windows) && Command::new("openssl").arg("version").output().is_err() {
+        let git = Command::new("git").arg("--exec-path").output().unwrap();
+        assert!(git.status.success());
+        PathBuf::from(String::from_utf8(git.stdout).unwrap().trim())
+            .join("../../../usr/bin/openssl.exe")
+    } else {
+        PathBuf::from("openssl")
+    };
+    let generated = Command::new(openssl)
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-config",
+        ])
+        .arg(fixture.path("tls.cnf"))
+        .arg("-keyout")
+        .arg(fixture.path("tls.key"))
+        .output()
+        .unwrap();
+    assert!(generated.status.success());
+    let cert = CertificateDer::from_pem_slice(&generated.stdout).unwrap();
+    let key =
+        PrivateKeyDer::from_pem_slice(&zeroize::Zeroizing::new(fixture.read("tls.key"))).unwrap();
+    std::fs::remove_file(fixture.path("tls.key")).unwrap();
+    let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert.clone()], key)
+    .unwrap();
+    let tls = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for trusted in [false, true] {
+        let (credentials, task) = if trusted {
+            start_https_fixture(port, "fixture".into(), "synthetic".into(), cert.clone())
+        } else {
+            start_bridge(
+                "127.0.0.1".into(),
+                port,
+                "https".into(),
+                "fixture".into(),
+                "synthetic".into(),
+            )
+        }
+        .unwrap();
+        let client = reqwest::Client::builder()
+            .proxy(
+                reqwest::Proxy::all(format!(
+                    "socks5://{}:{}@127.0.0.1:{}",
+                    credentials.username, credentials.password, credentials.port
+                ))
+                .unwrap(),
+            )
+            .build()
+            .unwrap();
+        let mock = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let handshake = tls.accept(socket).await;
+            if !trusted {
+                assert!(handshake.is_err());
+                return;
+            }
+            let mut stream = handshake.unwrap();
+            for (expected, reply) in [
+                (
+                    "CONNECT 127.0.0.1:80 HTTP/1.1",
+                    "HTTP/1.1 200 Connection established\r\n\r\n",
+                ),
+                ("GET /probe HTTP/1.1", "HTTP/1.1 204 No Content\r\n\r\n"),
+            ] {
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    assert!(bytes.len() < 4096);
+                    bytes.push(stream.read_u8().await.unwrap());
+                }
+                let headers = String::from_utf8(bytes).unwrap();
+                assert!(headers.starts_with(expected));
+                let is_connect = expected.starts_with("CONNECT ");
+                assert_eq!(headers.contains("Proxy-Authorization: Basic "), is_connect);
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                stream.flush().await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (response, ()) = tokio::join!(client.get("http://127.0.0.1/probe").send(), mock);
+            if trusted {
+                assert_eq!(response.unwrap().status(), 204);
+            } else {
+                assert!(response.is_err());
+            }
+        })
+        .await
+        .unwrap();
+        task.abort();
+    }
 }
 
 #[test]

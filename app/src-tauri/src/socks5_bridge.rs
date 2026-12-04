@@ -1,24 +1,84 @@
 use base64::{prelude::BASE64_STANDARD, Engine};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 pub trait AsyncReadWrite: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AsyncReadWrite for T {}
 
 type BoxedStream = Box<dyn AsyncReadWrite>;
 
-/// Starts a local SOCKS5 bridge.
-/// Returns the local port it is listening on, and the JoinHandle for the server task.
+#[derive(Clone, ZeroizeOnDrop)]
+pub struct BridgeCredentials {
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+}
+
+fn random_hex<const N: usize>() -> Result<String, String> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut bytes = Zeroizing::new([0u8; N]);
+    getrandom::getrandom(&mut bytes[..])
+        .map_err(|_| "Unable to generate local proxy credentials".to_string())?;
+    let mut text = String::with_capacity(N * 2);
+    for &byte in bytes.iter() {
+        text.push(HEX[(byte >> 4) as usize] as char);
+        text.push(HEX[(byte & 15) as usize] as char);
+    }
+    Ok(text)
+}
+
+struct Upstream {
+    host: String,
+    port: u16,
+    scheme: String,
+    username: String,
+    password: Zeroizing<String>,
+    #[cfg(feature = "native-e2e")]
+    fixture_root: Option<rustls::pki_types::CertificateDer<'static>>,
+}
+
+/// Start an authenticated loopback bridge with fresh credentials for this listener.
 pub fn start_bridge(
     upstream_host: String,
     upstream_port: u16,
     upstream_scheme: String,
     upstream_username: String,
     upstream_password: String,
-) -> Result<(u16, JoinHandle<()>), String> {
+) -> Result<(BridgeCredentials, JoinHandle<()>), String> {
+    start_listener(Upstream {
+        host: upstream_host,
+        port: upstream_port,
+        scheme: upstream_scheme,
+        username: upstream_username,
+        password: Zeroizing::new(upstream_password),
+        #[cfg(feature = "native-e2e")]
+        fixture_root: None,
+    })
+}
+
+#[cfg(feature = "native-e2e")]
+pub fn start_https_fixture(
+    port: u16,
+    username: String,
+    password: String,
+    certificate: rustls::pki_types::CertificateDer<'static>,
+) -> Result<(BridgeCredentials, JoinHandle<()>), String> {
+    start_listener(Upstream {
+        host: "127.0.0.1".into(),
+        port,
+        scheme: "https".into(),
+        username,
+        password: Zeroizing::new(password),
+        fixture_root: Some(certificate),
+    })
+}
+
+fn start_listener(upstream: Upstream) -> Result<(BridgeCredentials, JoinHandle<()>), String> {
+    let upstream = Arc::new(upstream);
     // Bind to a random port on localhost
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|socket| {
@@ -32,40 +92,22 @@ pub fn start_bridge(
         .map_err(|e| format!("Failed to get local address: {}", e))?
         .port();
 
-    let upstream_host = Arc::new(upstream_host);
-    let upstream_scheme = Arc::new(upstream_scheme);
-    let upstream_username = Arc::new(upstream_username);
-    let upstream_password = Arc::new(upstream_password);
-
-    log::info!(
-        "SOCKS5 bridge listening on 127.0.0.1:{} tunneling to {}://{}:{}",
-        local_port,
-        upstream_scheme,
-        upstream_host,
-        upstream_port
-    );
+    let credentials = BridgeCredentials {
+        port: local_port,
+        username: random_hex::<16>()?,
+        password: random_hex::<32>()?,
+    };
+    let expected = Arc::new(credentials.clone());
+    log::info!("SOCKS5 bridge listening on 127.0.0.1:{}", local_port);
 
     let handle = tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((client_stream, client_addr)) => {
-                    let upstream_host = upstream_host.clone();
-                    let upstream_scheme = upstream_scheme.clone();
-                    let upstream_username = upstream_username.clone();
-                    let upstream_password = upstream_password.clone();
-
+                    let upstream = upstream.clone();
+                    let expected = expected.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle_client(
-                            client_stream,
-                            client_addr,
-                            &upstream_host,
-                            upstream_port,
-                            &upstream_scheme,
-                            &upstream_username,
-                            &upstream_password,
-                        )
-                        .await
-                        {
+                        if let Err(e) = handle_client(client_stream, &expected, &upstream).await {
                             log::debug!("Bridge connection error for {}: {}", client_addr, e);
                         }
                     });
@@ -78,17 +120,26 @@ pub fn start_bridge(
         }
     });
 
-    Ok((local_port, handle))
+    Ok((credentials, handle))
 }
 
-async fn handle_client(
-    mut client_stream: TcpStream,
-    client_addr: SocketAddr,
-    upstream_host: &str,
-    upstream_port: u16,
-    upstream_scheme: &str,
-    upstream_username: &str,
-    upstream_password: &str,
+/// Check a domain before constructing the HTTP authority. Binary IPs use std formatters.
+fn validate_connect_target(host: &str, port: u16) -> Result<(), String> {
+    if port == 0
+        || host.is_empty()
+        || host.len() > 253
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return Err("Invalid proxy destination".into());
+    }
+    Ok(())
+}
+
+async fn authenticate(
+    client_stream: &mut TcpStream,
+    expected: &BridgeCredentials,
 ) -> Result<(), String> {
     // 1. SOCKS5 greeting
     let mut greeting = [0u8; 2];
@@ -108,17 +159,52 @@ async fn handle_client(
         .await
         .map_err(|e| format!("Failed reading methods: {}", e))?;
 
-    // We only support No-Auth (0x00) for local connections
-    if !methods.contains(&0x00) {
-        client_stream.write_all(&[0x05, 0xff]).await.ok(); // No acceptable methods
+    if !methods.contains(&0x02) {
+        client_stream.write_all(&[0x05, 0xff]).await.ok();
         return Err("No acceptable auth methods".into());
     }
-
-    // Accept No-Auth
     client_stream
-        .write_all(&[0x05, 0x00])
+        .write_all(&[0x05, 0x02])
         .await
         .map_err(|e| format!("Failed writing auth selection: {}", e))?;
+
+    // RFC 1929 uses a separate version and one-byte field lengths.
+    let verified = async {
+        if client_stream.read_u8().await? != 1 {
+            return Ok::<_, std::io::Error>(false);
+        }
+        let mut user = Zeroizing::new(vec![0; client_stream.read_u8().await? as usize]);
+        client_stream.read_exact(&mut user).await?;
+        let mut password = Zeroizing::new(vec![0; client_stream.read_u8().await? as usize]);
+        client_stream.read_exact(&mut password).await?;
+        let user_ok = constant_time_eq::constant_time_eq(&user, expected.username.as_bytes());
+        let password_ok =
+            constant_time_eq::constant_time_eq(&password, expected.password.as_bytes());
+        Ok(user_ok & password_ok)
+    }
+    .await
+    .unwrap_or(false);
+    client_stream
+        .write_all(&[1, u8::from(!verified)])
+        .await
+        .map_err(|e| format!("Failed writing authentication result: {}", e))?;
+    if !verified {
+        return Err("Proxy authentication failed".into());
+    }
+    Ok(())
+}
+
+async fn handle_client(
+    mut client_stream: TcpStream,
+    expected: &BridgeCredentials,
+    upstream: &Upstream,
+) -> Result<(), String> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        authenticate(&mut client_stream, expected),
+    )
+    .await
+    .map_err(|_| "Proxy authentication timed out")??;
 
     // 2. SOCKS5 Request
     let mut req_header = [0u8; 4];
@@ -149,7 +235,7 @@ async fn handle_client(
                 .read_exact(&mut ip)
                 .await
                 .map_err(|e| format!("Failed reading IPv4: {}", e))?;
-            format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
+            Ipv4Addr::from(ip).to_string()
         }
         0x03 => {
             // Domain
@@ -173,12 +259,7 @@ async fn handle_client(
                 .read_exact(&mut ip)
                 .await
                 .map_err(|e| format!("Failed reading IPv6: {}", e))?;
-            // Format IPv6 cleanly
-            let mut parts = vec![];
-            for chunk in ip.chunks(2) {
-                parts.push(format!("{:x}{:02x}", chunk[0], chunk[1]));
-            }
-            format!("[{}]", parts.join(":"))
+            format!("[{}]", Ipv6Addr::from(ip))
         }
         _ => {
             client_stream
@@ -196,29 +277,44 @@ async fn handle_client(
         .map_err(|e| format!("Failed reading target port: {}", e))?;
     let target_port = u16::from_be_bytes(port_buf);
 
-    log::debug!(
-        "Client {} requesting connection to {}:{}",
-        client_addr,
-        target_host,
-        target_port
-    );
+    if target_port == 0
+        || (req_header[3] == 0x03 && validate_connect_target(&target_host, target_port).is_err())
+    {
+        client_stream
+            .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await
+            .ok();
+        return Err("Invalid proxy destination".into());
+    }
 
     // 3. Connect to upstream HTTP/HTTPS proxy
-    let upstream_stream = TcpStream::connect((upstream_host, upstream_port))
+    let upstream_stream = TcpStream::connect((upstream.host.as_str(), upstream.port))
         .await
         .map_err(|e| format!("Failed to connect to upstream proxy: {}", e))?;
 
-    let mut upstream_boxed: BoxedStream = if upstream_scheme == "https" {
+    let mut upstream_boxed: BoxedStream = if upstream.scheme == "https" {
         // HTTPS connection to the proxy: wrap in rustls
         let mut root_store = rustls::RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-        let config = rustls::ClientConfig::builder()
+        #[cfg(feature = "native-e2e")]
+        if let Some(cert) = &upstream.fixture_root {
+            root_store.add(cert.clone()).map_err(|e| e.to_string())?;
+        }
+
+        // Both providers are linked. Match reqwest without changing the
+        // process default or the certificate verification policy.
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
             .with_root_certificates(root_store)
             .with_no_client_auth();
 
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let server_name = rustls::pki_types::ServerName::try_from(upstream_host.to_string())
+        let server_name = rustls::pki_types::ServerName::try_from(upstream.host.clone())
             .map_err(|e| format!("Invalid DNS name: {}", e))?
             .to_owned();
 
@@ -233,15 +329,22 @@ async fn handle_client(
     };
 
     // 4. Send HTTP CONNECT request
-    let mut connect_req = format!(
+    let mut connect_req = Zeroizing::new(format!(
         "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\nProxy-Connection: Keep-Alive\r\n",
         target_host, target_port, target_host, target_port
-    );
+    ));
 
-    if !upstream_username.is_empty() {
-        let auth = format!("{}:{}", upstream_username, upstream_password);
-        let encoded = BASE64_STANDARD.encode(auth);
-        connect_req.push_str(&format!("Proxy-Authorization: Basic {}\r\n", encoded));
+    if !upstream.username.is_empty() {
+        let auth = Zeroizing::new(format!(
+            "{}:{}",
+            upstream.username,
+            upstream.password.as_str()
+        ));
+        let encoded = Zeroizing::new(BASE64_STANDARD.encode(auth.as_bytes()));
+        connect_req.push_str("Proxy-Authorization: Basic ");
+        connect_req.reserve(encoded.len() + 4);
+        connect_req.push_str(&encoded);
+        connect_req.push_str("\r\n");
     }
     connect_req.push_str("\r\n");
 
@@ -249,6 +352,7 @@ async fn handle_client(
         .write_all(connect_req.as_bytes())
         .await
         .map_err(|e| format!("Failed to send CONNECT request: {}", e))?;
+    drop(connect_req);
     upstream_boxed
         .flush()
         .await
@@ -273,12 +377,12 @@ async fn handle_client(
 
     let response_str = String::from_utf8_lossy(&response_headers);
     if !response_str.starts_with("HTTP/1.1 200") && !response_str.starts_with("HTTP/1.0 200") {
-        let status = response_str.lines().next().unwrap_or("Unknown status");
+        // Upstream status text is untrusted and may echo proxy credentials.
         client_stream
             .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             .await
             .ok();
-        return Err(format!("Proxy connection rejected: {}", status));
+        return Err("Proxy connection rejected".into());
     }
 
     // 5. Send SOCKS5 success reply to client

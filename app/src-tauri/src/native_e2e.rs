@@ -3850,7 +3850,9 @@ impl Driver {
                 let port = self
                     .network
                     .effective_proxy_url()
-                    .and_then(|url| url.strip_prefix("socks5://127.0.0.1:")?.parse::<u16>().ok());
+                    .and_then(|url| reqwest::Url::parse(&url).ok())
+                    .filter(|url| url.scheme() == "socks5" && url.host_str() == Some("127.0.0.1"))
+                    .and_then(|url| url.port());
                 Ok(json!(port))
             }
             "traffic_proxy_matches" => Ok(json!(
