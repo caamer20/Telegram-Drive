@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a reproducible reliability or usability problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. For vulnerabilities or suspected credential exposure, follow [SECURITY.md](https://github.com/caamer20/Telegram-Drive/blob/main/SECURITY.md) instead.
+        Use test data. Remove identifiers, private filenames and paths, file contents, credentials, payment details and recovery material from all text and attachments.
+  - type: input
+    id: version
+    attributes:
+      label: Telegram Drive version and installation type
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system, version and architecture
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the smallest sequence of actions that triggers the problem with test data.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Include any error message after removing private details.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true

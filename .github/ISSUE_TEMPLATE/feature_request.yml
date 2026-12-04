@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a change to an application workflow.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This request is public. Leave out personal data, credentials and recovery material.
+        For vulnerabilities or suspected credential exposure, follow [SECURITY.md](https://github.com/caamer20/Telegram-Drive/blob/main/SECURITY.md) instead.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Name the platform and explain where the current workflow falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What should change?
+      description: Describe the behavior you would like and how it would help.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: Describe anything you have tried and any trade-offs for existing users.

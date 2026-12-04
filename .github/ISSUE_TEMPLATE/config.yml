@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Private security reports
+    url: https://github.com/caamer20/Telegram-Drive/blob/main/SECURITY.md
+    about: Follow the security policy to arrange private disclosure with the maintainer.
+  - name: Questions and discussion
+    url: https://github.com/caamer20/Telegram-Drive/discussions
+    about: Ask for help or discuss ideas with other users.
