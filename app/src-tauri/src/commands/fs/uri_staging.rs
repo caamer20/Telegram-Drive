@@ -1,0 +1,914 @@
+//! Local transfer sources, temporary files and protected stream preparation.
+
+use crate::bandwidth::BandwidthManager;
+use crate::commands::utils::map_error;
+use crate::crypto::envelope::encrypt_reader::{EncryptingReader, EncryptionSession};
+use crate::crypto::envelope::header::{EnvelopeHeader, KeySlotEntry};
+use crate::crypto::envelope::key_slot::{wrap_dek, KeySlotContext};
+use crate::crypto::registry::EncryptedFileRecord;
+use crate::crypto::secret::{SecretBytes, SecretKey};
+use crate::crypto::{kdf, policy, random};
+use crate::db::DbConnection;
+use crate::resumable_upload::{ResumableUpload, TelegramSink, UploadError};
+use crate::vpn_optimizer::NetworkConfig;
+use crate::TelegramState;
+use base64::Engine;
+use grammers_client::types::Peer;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use tauri::{Emitter, State};
+use tokio::sync::oneshot;
+
+use super::{
+    cmd_upload_file_inner, protection_mode_from_header, resolve_remote_envelope,
+    stage_local_source, unwrap_slot_dek, ProgressPayload, SentParts, UploadProtectionMode,
+    VideoUploadMode,
+};
+
+// Local source normalization and temporary file ownership.
+pub(super) enum SourceKind {
+    File,
+    Folder,
+}
+
+#[allow(clippy::too_many_arguments)] // Mirrors the Tauri endpoint inside its captured account scope.
+pub(super) async fn cmd_upload_file_owned(
+    path: String,
+    folder_id: Option<i64>,
+    transfer_id: Option<String>,
+    protection_mode: Option<String>,
+    prompt_token: Option<u64>,
+    protect_metadata: Option<bool>,
+    video_upload_mode: Option<String>,
+    video_filename_caption: Option<bool>,
+    sync_path: Option<String>,
+    app_handle: tauri::AppHandle,
+    state: State<'_, TelegramState>,
+    bw_state: State<'_, Arc<BandwidthManager>>,
+    net_config: State<'_, std::sync::Arc<NetworkConfig>>,
+    crypto_state: State<'_, crate::crypto::state::CryptoState>,
+    db_pool: State<'_, DbConnection>,
+) -> Result<String, String> {
+    let (path, temp_cache_path) = stage_local_source(path, SourceKind::File)?;
+
+    let result = cmd_upload_file_inner(
+        path.clone(),
+        folder_id,
+        transfer_id,
+        protection_mode,
+        prompt_token,
+        protect_metadata,
+        video_upload_mode,
+        video_filename_caption,
+        sync_path,
+        None,
+        app_handle,
+        state,
+        bw_state,
+        net_config,
+        crypto_state,
+        db_pool,
+    )
+    .await;
+
+    if let Some(ref cache_path) = temp_cache_path {
+        let _ = tokio::fs::remove_file(cache_path).await;
+        log::info!("Removed temporary upload cache file: {}", cache_path);
+    }
+
+    result
+}
+
+pub(super) fn url_decode(s: &str) -> String {
+    let mut result = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    result.push(byte);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        result.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&result).into_owned()
+}
+
+pub(super) fn normalize_uri_path(raw_path: &str) -> String {
+    let decoded = url_decode(raw_path);
+    log::info!("URL Decoded path: {}", decoded);
+    let mut cleaned = decoded;
+    if cleaned.starts_with("raw%3/") {
+        cleaned = cleaned.replace("raw%3/", "/");
+    }
+    if cleaned.starts_with("raw://") {
+        cleaned = cleaned.replace("raw://", "/");
+    } else if cleaned.starts_with("file://") {
+        cleaned = cleaned.replace("file://", "");
+    } else if cleaned.starts_with("raw:") {
+        cleaned = cleaned.replace("raw:", "");
+    }
+    if !cleaned.starts_with("content://") {
+        cleaned = cleaned.replace("//", "/");
+    }
+    log::info!("Cleaned absolute path: {}", cleaned);
+    cleaned
+}
+
+pub(crate) struct PartialFileGuard {
+    path: std::path::PathBuf,
+    armed: bool,
+}
+
+impl PartialFileGuard {
+    pub(crate) fn new(path: std::path::PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartialFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub(crate) fn create_private_partial_file(path: &std::path::Path) -> Result<std::fs::File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map_err(|error| error.to_string())
+}
+
+pub(super) fn download_partial_path(
+    destination: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let destination_name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("download");
+    Ok(parent.join(format!(
+        ".{}.{}.tdpart",
+        destination_name,
+        uuid::Uuid::new_v4()
+    )))
+}
+
+// Video inspection and captions.
+pub(super) fn inferred_mime_type(path: &str) -> &'static str {
+    match std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "txt" => "text/plain",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(desktop)]
+pub(super) async fn prepare_video_upload_metadata(
+    source: &str,
+    name: &str,
+    mode: VideoUploadMode,
+    account: &crate::workspace::AccountGuard,
+    cancel: &mut oneshot::Receiver<()>,
+    resource: Option<std::path::PathBuf>,
+    bandwidth: Arc<BandwidthManager>,
+) -> Result<Option<crate::desktop_video_upload::VideoUploadMetadata>, String> {
+    crate::desktop_video_upload::prepare_for_account(
+        source,
+        name,
+        mode == VideoUploadMode::Media,
+        inferred_mime_type(name),
+        resource,
+        bandwidth,
+        account,
+        cancel,
+    )
+    .await
+}
+
+#[cfg(not(desktop))]
+pub(super) fn is_mp4_family_video(path: &str) -> bool {
+    matches!(
+        std::path::Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "mp4" | "m4v" | "mov"
+    )
+}
+
+#[cfg(not(desktop))]
+#[derive(Clone, Copy)]
+pub(super) struct VideoUploadMetadata {
+    pub(super) duration: std::time::Duration,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) mime_type: &'static str,
+}
+
+#[cfg(not(desktop))]
+pub(super) async fn inspect_mp4_video(
+    source_path: &str,
+    upload_name: &str,
+) -> Result<VideoUploadMetadata, String> {
+    let source_path = source_path.to_string();
+    let parsed = tokio::task::spawn_blocking(move || {
+        let mut source = std::fs::File::open(&source_path).map_err(|error| {
+            format!("Could not open the video for metadata inspection: {error}")
+        })?;
+        let context = mp4parse::read_mp4(&mut source)
+            .map_err(|error| format!("Could not read MP4 video metadata: {error}"))?;
+        let track = context
+            .tracks
+            .iter()
+            .find(|track| track.track_type == mp4parse::TrackType::Video)
+            .ok_or_else(|| "The selected file does not contain a video track".to_string())?;
+
+        let duration_secs = match (track.duration.as_ref(), track.timescale.as_ref()) {
+            (Some(duration), Some(timescale)) if timescale.0 > 0 => {
+                duration.0 as f64 / timescale.0 as f64
+            }
+            _ => 0.0,
+        };
+        let track_header = track
+            .tkhd
+            .as_ref()
+            .ok_or_else(|| "The video does not contain display dimensions".to_string())?;
+        let mut width = track_header.width >> 16;
+        let mut height = track_header.height >> 16;
+        if track_header.matrix.b != 0 || track_header.matrix.c != 0 {
+            std::mem::swap(&mut width, &mut height);
+        }
+        if width == 0 || height == 0 {
+            return Err("The video has invalid display dimensions".to_string());
+        }
+        Ok::<_, String>((duration_secs, width, height))
+    })
+    .await
+    .map_err(|error| format!("Video metadata inspection failed: {error}"))?
+    .map_err(|error| {
+        format!(
+            "[VIDEO_METADATA_UNAVAILABLE] {error}. Choose File mode to upload this video without an inline preview"
+        )
+    })?;
+    Ok(VideoUploadMetadata {
+        duration: if parsed.0.is_finite() && parsed.0 >= 0.0 {
+            std::time::Duration::from_secs_f64(parsed.0)
+        } else {
+            std::time::Duration::ZERO
+        },
+        width: i32::try_from(parsed.1).unwrap_or(i32::MAX),
+        height: i32::try_from(parsed.2).unwrap_or(i32::MAX),
+        mime_type: inferred_mime_type(upload_name),
+    })
+}
+
+/// Telegram's regular-account media caption limit is 1024 characters.
+/// Keep Unicode scalars intact and count UTF-16 units conservatively, without
+/// applying Markdown/HTML parsing to literal filenames. Encrypted uploads never
+/// use this caption path: their metadata stays inside the encrypted envelope.
+#[cfg(desktop)]
+pub(super) fn video_filename_caption_text(filename: &str, enabled: Option<bool>) -> String {
+    crate::desktop_video_upload::caption(filename, enabled)
+}
+
+// Progress, cancellation and resumable transfer streams.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TelegramCooldownPayload {
+    operation: &'static str,
+    retry_at: u64,
+    seconds: u64,
+    active: bool,
+}
+
+pub(super) async fn wait_for_telegram_cooldown(
+    app: &tauri::AppHandle,
+    operation: &'static str,
+    seconds: u64,
+) {
+    let retry_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+        + seconds.saturating_mul(1_000);
+    let _ = app.emit(
+        "telegram-cooldown",
+        TelegramCooldownPayload {
+            operation,
+            retry_at,
+            seconds,
+            active: true,
+        },
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+    let _ = app.emit(
+        "telegram-cooldown",
+        TelegramCooldownPayload {
+            operation,
+            retry_at,
+            seconds: 0,
+            active: false,
+        },
+    );
+}
+
+/// Async reader wrapper that tracks bytes read for progress reporting.
+/// Wraps a tokio File and counts how many bytes have been consumed.
+pub(super) struct ProgressReader {
+    inner: tokio::io::BufReader<tokio::fs::File>,
+    bytes_read: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ProgressReader {
+    pub(super) async fn new(
+        path: &str,
+    ) -> Result<(Self, u64, std::sync::Arc<std::sync::atomic::AtomicU64>), String> {
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(|e| e.to_string())?;
+        let metadata = file.metadata().await.map_err(|e| e.to_string())?;
+        let size = metadata.len();
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let reader = Self {
+            inner: tokio::io::BufReader::new(file),
+            bytes_read: counter.clone(),
+        };
+        Ok((reader, size, counter))
+    }
+}
+
+impl ProgressReader {
+    /// Open `path` counting into `counter`, which survives a restart of the
+    /// same upload so progress is reported continuously.
+    pub(super) async fn with_counter(
+        path: &str,
+        counter: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> Result<(Self, u64), String> {
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(|e| e.to_string())?;
+        let size = file.metadata().await.map_err(|e| e.to_string())?.len();
+        Ok((
+            Self {
+                inner: tokio::io::BufReader::new(file),
+                bytes_read: counter,
+            },
+            size,
+        ))
+    }
+}
+
+impl tokio::io::AsyncRead for ProgressReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let result = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = &result {
+            let after = buf.filled().len();
+            let delta = (after - before) as u64;
+            self.bytes_read
+                .fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
+        }
+        result
+    }
+}
+
+/// Stops a background task when the operation that started it ends.
+pub(super) struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Report an upload's progress from the bytes its reader has consumed.
+pub(super) fn spawn_upload_progress(
+    app: &tauri::AppHandle,
+    cancelled: Arc<tokio::sync::RwLock<HashSet<String>>>,
+    transfer_id: &str,
+    total_bytes: u64,
+    counter: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> Option<AbortOnDrop> {
+    if transfer_id.is_empty() {
+        return None;
+    }
+    let app = app.clone();
+    let transfer_id = transfer_id.to_string();
+    Some(AbortOnDrop(tokio::spawn(async move {
+        let mut last_bytes = 0u64;
+        let mut last_time = std::time::Instant::now();
+        let mut idle_reported = false;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let current = counter.load(std::sync::atomic::Ordering::Relaxed);
+            let now = std::time::Instant::now();
+            // While nothing moves (waiting on Telegram, or finished reading)
+            // one report of zero speed is enough.
+            if current != last_bytes || !idle_reported {
+                let elapsed = now.duration_since(last_time).as_secs_f64();
+                let speed = if elapsed > 0.0 {
+                    (current.saturating_sub(last_bytes) as f64 / elapsed) as u64
+                } else {
+                    0
+                };
+                let percent = if total_bytes == 0 {
+                    0
+                } else {
+                    ((current as f64 / total_bytes as f64) * 100.0).min(99.0) as u8
+                };
+                let _ = app.emit(
+                    "upload-progress",
+                    ProgressPayload {
+                        id: transfer_id.clone(),
+                        percent,
+                        uploaded_bytes: current.min(total_bytes),
+                        total_bytes,
+                        speed_bytes_per_sec: speed,
+                    },
+                );
+                idle_reported = current == last_bytes;
+            }
+            last_bytes = current;
+            last_time = now;
+            if cancelled.read().await.contains(&transfer_id) {
+                break;
+            }
+        }
+    })))
+}
+
+static UPLOAD_CANCELLATIONS: OnceLock<Mutex<HashMap<String, oneshot::Sender<()>>>> =
+    OnceLock::new();
+
+pub(super) fn get_upload_cancellations() -> &'static Mutex<HashMap<String, oneshot::Sender<()>>> {
+    UPLOAD_CANCELLATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Lets `cmd_cancel_transfer` stop an upload for as long as it is running.
+pub(super) struct UploadCancellation {
+    transfer_id: String,
+    /// Keeps the channel open for an upload nobody can address.
+    _unaddressed: Option<oneshot::Sender<()>>,
+}
+
+impl UploadCancellation {
+    pub(super) fn register(transfer_id: &str) -> (Self, oneshot::Receiver<()>) {
+        let (sender, receiver) = oneshot::channel();
+        let unaddressed = if transfer_id.is_empty() {
+            Some(sender)
+        } else {
+            get_upload_cancellations()
+                .lock()
+                .unwrap()
+                .insert(transfer_id.to_string(), sender);
+            None
+        };
+        (
+            Self {
+                transfer_id: transfer_id.to_string(),
+                _unaddressed: unaddressed,
+            },
+            receiver,
+        )
+    }
+}
+
+impl Drop for UploadCancellation {
+    fn drop(&mut self) {
+        if !self.transfer_id.is_empty() {
+            get_upload_cancellations()
+                .lock()
+                .unwrap()
+                .remove(&self.transfer_id);
+        }
+    }
+}
+
+/// Send `reader`, positioned at the first byte, to Telegram. A resumable
+/// upload skips the parts an earlier attempt delivered.
+#[allow(clippy::too_many_arguments)] // Carries the upload source, cancellation and account-bound traffic policy.
+pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
+    client: &grammers_client::Client,
+    resumable: Option<&ResumableUpload>,
+    reader: &mut R,
+    total_bytes: u64,
+    remote_name: String,
+    envelope_header: Option<&[u8]>,
+    cancel: &mut oneshot::Receiver<()>,
+    traffic: crate::traffic::Traffic,
+) -> Result<SentParts, String> {
+    let upload = async {
+        match resumable {
+            Some(resumable) => {
+                let sink = crate::resumable_upload::PacedSink {
+                    sink: TelegramSink(client.clone()),
+                    traffic: traffic.clone(),
+                };
+                match resumable
+                    .upload(&sink, reader, total_bytes, &remote_name, envelope_header)
+                    .await
+                {
+                    Ok(parts) => {
+                        let resumed = parts.resumed_parts > 0;
+                        if resumed {
+                            log::info!(
+                                "Upload continued after {} of {} parts",
+                                parts.resumed_parts,
+                                parts.total_parts
+                            );
+                        }
+                        Ok(SentParts::Done {
+                            file: parts.into_uploaded(),
+                            resumed,
+                        })
+                    }
+                    Err(UploadError::Stale(reason)) => {
+                        log::info!("Upload starts over: {reason}");
+                        Ok(SentParts::Restart)
+                    }
+                    Err(UploadError::Failed(error)) => Err(error),
+                }
+            }
+            None => {
+                let mut reader = crate::traffic::Reader::new(reader, traffic.clone());
+                client
+                    .upload_stream(&mut reader, total_bytes as usize, remote_name)
+                    .await
+                    .map(|file| SentParts::Done {
+                        file,
+                        resumed: false,
+                    })
+                    .map_err(map_error)
+            }
+        }
+    };
+    tokio::select! {
+        result = upload => result,
+        _ = cancel => Ok(SentParts::Cancelled),
+    }
+}
+
+// TDENC2 stream preparation and resumed publication.
+#[derive(Serialize)]
+struct ProtectedFileMetadata<'a> {
+    schema_version: u16,
+    original_name: &'a str,
+    mime_type: &'a str,
+    /// Where Folder Sync keeps this file, relative to its mapped folder. A
+    /// protected file's caption and remote name say nothing about it, so the
+    /// path travels inside the encrypted metadata. Earlier releases ignore
+    /// the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync_path: Option<&'a str>,
+}
+
+/// Build the production vault slot for a TDENC2 upload.
+pub(crate) fn vault_encryption_slot(
+    wrapping_key: &SecretKey,
+    file_uuid: &[u8; 16],
+    dek: &SecretKey,
+) -> Result<KeySlotEntry, String> {
+    let ctx = KeySlotContext {
+        file_uuid,
+        format_version: policy::FORMAT_VERSION,
+    };
+    let salt = random::random_salt();
+    let slot_kind = policy::SlotKind::Vault as u8;
+    let slot_id = 0;
+    let file_wrapping_key =
+        kdf::derive_file_wrapping_key(wrapping_key, file_uuid, &salt, slot_kind, slot_id)
+            .map_err(|e| format!("Failed to derive file wrapping key: {}", e))?;
+    let (wrapped_dek, wrap_nonce) = wrap_dek(
+        &ctx,
+        dek,
+        &file_wrapping_key,
+        slot_kind,
+        slot_id,
+        policy::KdfAlgorithm::HkdfSha256 as u16,
+        0,
+        0,
+        0,
+        &salt,
+    )
+    .map_err(|e| format!("Failed to wrap DEK: {}", e))?;
+    Ok(KeySlotEntry {
+        kind: slot_kind,
+        slot_id,
+        kdf_algorithm: policy::KdfAlgorithm::HkdfSha256 as u16,
+        argon2_memory_kib: 0,
+        argon2_iterations: 0,
+        argon2_parallelism: 0,
+        salt,
+        wrap_nonce,
+        wrapped_dek,
+    })
+}
+
+/// Continue the envelope an interrupted upload began, but only if it is the
+/// envelope this upload would create: the same size, protection and protected
+/// metadata, with every key slot opened by the credentials supplied now.
+/// Otherwise the upload gets a new envelope with new keys.
+fn resumed_envelope_session(
+    header_bytes: &[u8],
+    plaintext_size: u64,
+    protection_mode: UploadProtectionMode,
+    vault_key: Option<&SecretKey>,
+    prompt_passphrase: Option<&SecretBytes>,
+    metadata_plaintext: &[u8],
+) -> Option<EncryptionSession> {
+    let header = EnvelopeHeader::parse(header_bytes).ok()?;
+    if header.core.total_plaintext_length != plaintext_size
+        || header.core.chunk_size != policy::DEFAULT_CHUNK_SIZE
+        || protection_mode_from_header(&header).ok()? != protection_mode.registry_name()
+    {
+        return None;
+    }
+    let mut dek: Option<SecretKey> = None;
+    for slot in &header.key_slots {
+        let unwrapped = unwrap_slot_dek(&header, slot, vault_key, prompt_passphrase)?;
+        if dek
+            .as_ref()
+            .is_some_and(|dek| dek.expose() != unwrapped.expose())
+        {
+            return None;
+        }
+        dek = Some(unwrapped);
+    }
+    let dek = dek?;
+    if header.verify_and_decrypt_metadata(&dek).ok()? != metadata_plaintext {
+        return None;
+    }
+    EncryptionSession::from_header(header_bytes.to_vec(), dek).ok()
+}
+
+/// A new envelope: fresh keys, wrapped for the vault and/or a file passphrase.
+fn new_envelope_session(
+    plaintext_size: u64,
+    protection_mode: UploadProtectionMode,
+    vault_key: Option<&SecretKey>,
+    prompt_passphrase: Option<&SecretBytes>,
+    metadata_plaintext: Vec<u8>,
+) -> Result<EncryptionSession, String> {
+    let dek = SecretKey::new(random::random_key());
+    let file_uuid = random::random_uuid();
+    let nonce_prefix = random::random_nonce_prefix();
+    let ctx = KeySlotContext {
+        file_uuid: &file_uuid,
+        format_version: policy::FORMAT_VERSION,
+    };
+    let mut key_slots = Vec::with_capacity(
+        if protection_mode == UploadProtectionMode::VaultAndPassphrase {
+            2
+        } else {
+            1
+        },
+    );
+
+    if let Some(wrapping_key) = vault_key {
+        key_slots.push(vault_encryption_slot(wrapping_key, &file_uuid, &dek)?);
+    }
+
+    if let Some(passphrase) = prompt_passphrase {
+        let salt = random::random_salt();
+        let slot_kind = policy::SlotKind::Passphrase as u8;
+        let slot_id = if key_slots.is_empty() { 0 } else { 1 };
+        let memory_kib = policy::ARGON2_MEMORY_FLOOR_KIB;
+        let iterations = policy::ARGON2_ITERATIONS_FLOOR;
+        let parallelism = policy::ARGON2_PARALLELISM_FLOOR;
+        let file_wrapping_key = kdf::derive_passphrase_key(
+            passphrase.expose(),
+            &salt,
+            memory_kib,
+            iterations,
+            parallelism,
+        )
+        .map_err(|e| format!("Failed to derive passphrase key: {}", e))?;
+        let (wrapped_dek, wrap_nonce) = wrap_dek(
+            &ctx,
+            &dek,
+            &file_wrapping_key,
+            slot_kind,
+            slot_id,
+            policy::KdfAlgorithm::Argon2id as u16,
+            memory_kib,
+            iterations,
+            parallelism,
+            &salt,
+        )
+        .map_err(|e| format!("Failed to wrap DEK: {}", e))?;
+        key_slots.push(KeySlotEntry {
+            kind: slot_kind,
+            slot_id,
+            kdf_algorithm: policy::KdfAlgorithm::Argon2id as u16,
+            argon2_memory_kib: memory_kib,
+            argon2_iterations: iterations,
+            argon2_parallelism: parallelism,
+            salt,
+            wrap_nonce,
+            wrapped_dek,
+        });
+    }
+
+    EncryptionSession::new_with_keys(
+        plaintext_size,
+        key_slots,
+        metadata_plaintext,
+        dek,
+        file_uuid,
+        nonce_prefix,
+    )
+    .map_err(|e| format!("Failed to create encryption session: {}", e))
+}
+
+/// The readable stream of one protected upload, with what identifies it.
+pub(crate) struct ProtectedUploadStream<R: tokio::io::AsyncRead + Unpin> {
+    pub reader: EncryptingReader<R>,
+    pub header: Vec<u8>,
+    pub file_uuid: [u8; 16],
+    pub remote_name: String,
+    pub ciphertext_size: u64,
+    /// The envelope continues one that an interrupted upload began.
+    pub continued: bool,
+}
+
+/// Encode what a protected file keeps inside its envelope about itself.
+pub(crate) fn protected_metadata_bytes(
+    path: &str,
+    protect_metadata: bool,
+    sync_path: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    if !protect_metadata {
+        return Ok(Vec::new());
+    }
+    let original_name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Encrypted file");
+    serde_json::to_vec(&ProtectedFileMetadata {
+        schema_version: 1,
+        original_name,
+        mime_type: inferred_mime_type(path),
+        sync_path,
+    })
+    .map_err(|e| format!("Failed to encode protected metadata: {}", e))
+}
+
+fn prepare_protected_envelope(
+    plaintext_size: u64,
+    protection_mode_name: &str,
+    vault_key: Option<&SecretKey>,
+    prompt_passphrase: Option<&SecretBytes>,
+    metadata_plaintext: Vec<u8>,
+    recorded_header: Option<&[u8]>,
+) -> Result<(EncryptionSession, bool), String> {
+    let protection_mode = UploadProtectionMode::parse(Some(protection_mode_name))?;
+    let continued_session = recorded_header.and_then(|header| {
+        resumed_envelope_session(
+            header,
+            plaintext_size,
+            protection_mode,
+            vault_key,
+            prompt_passphrase,
+            &metadata_plaintext,
+        )
+    });
+    let continued = continued_session.is_some();
+    let session = match continued_session {
+        Some(session) => session,
+        None => new_envelope_session(
+            plaintext_size,
+            protection_mode,
+            vault_key,
+            prompt_passphrase,
+            metadata_plaintext,
+        )?,
+    };
+    Ok((session, continued))
+}
+
+fn attach_protected_envelope<R: tokio::io::AsyncRead + Unpin>(
+    plaintext: R,
+    session: EncryptionSession,
+    continued: bool,
+) -> ProtectedUploadStream<R> {
+    let file_uuid = session.file_uuid;
+    let header = session.header_bytes.clone();
+    let ciphertext_size = session.total_ciphertext_length;
+    let b32_name = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(file_uuid);
+    let remote_name = format!("tdrive_{}.tdenc", &b32_name[..b32_name.len().min(32)]);
+    ProtectedUploadStream {
+        reader: EncryptingReader::new(plaintext, session),
+        header,
+        file_uuid,
+        remote_name,
+        ciphertext_size,
+        continued,
+    }
+}
+
+/// Prepare fresh/resumed passphrase slots on the bounded blocking pool, then
+/// attach the application's async reader without moving file I/O to that pool.
+#[allow(clippy::too_many_arguments)] // Same independent inputs as the synchronous compatibility wrapper.
+pub(crate) async fn protected_upload_stream_off_worker<R: tokio::io::AsyncRead + Unpin>(
+    plaintext: R,
+    plaintext_size: u64,
+    protection_mode_name: &str,
+    vault_key: Option<&SecretKey>,
+    prompt_passphrase: Option<&SecretBytes>,
+    metadata_plaintext: Vec<u8>,
+    recorded_header: Option<&[u8]>,
+) -> Result<ProtectedUploadStream<R>, String> {
+    let mode = protection_mode_name.to_string();
+    let vault_key = vault_key.cloned();
+    let passphrase = prompt_passphrase.cloned();
+    let header = recorded_header.map(<[u8]>::to_vec);
+    let (session, continued) = kdf::blocking(move || {
+        prepare_protected_envelope(
+            plaintext_size,
+            &mode,
+            vault_key.as_ref(),
+            passphrase.as_ref(),
+            metadata_plaintext,
+            header.as_deref(),
+        )
+    })
+    .await??;
+    Ok(attach_protected_envelope(plaintext, session, continued))
+}
+
+/// A retry can have produced a fresh encryption session even when Telegram
+/// acknowledges the original post. Populate its registry entry from the
+/// accepted message's bounded header, never from the replacement ciphertext.
+pub(super) async fn recovered_upload_envelope(
+    account: &crate::workspace::AccountGuard,
+    client: &grammers_client::Client,
+    peer: &Peer,
+    folder_id: Option<i64>,
+    message_id: i32,
+) -> Result<EncryptedFileRecord, String> {
+    account.validate()?;
+    let messages = client
+        .get_messages_by_id(peer, &[message_id])
+        .await
+        .map_err(map_error)?;
+    account.validate()?;
+    let message = messages
+        .into_iter()
+        .flatten()
+        .find(|m| m.id() == message_id && m.peer_ref().id == peer.id())
+        .ok_or("The previously accepted encrypted message is unavailable")?;
+    let media = message
+        .media()
+        .ok_or("The previously accepted upload has no media")?;
+    resolve_remote_envelope(
+        account,
+        client,
+        folder_id,
+        message_id,
+        &media,
+        message.text(),
+    )
+    .await?
+    .ok_or("The previously accepted upload has no encrypted envelope".into())
+}
