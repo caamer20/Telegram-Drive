@@ -1,8 +1,9 @@
-import type { CustomTheme } from '../theme/themeEngine';
+import { type CustomTheme, expandShortHex, sanitizePalette } from '../theme/themeEngine';
 import type { Theme, ThemePreference } from '../types/settings';
 
 const THEME_KEY = 'theme';
 const THEME_PREFERENCE_KEY = 'theme-preference';
+const PALETTE_KEYS = ['bg', 'surface', 'primary', 'secondary', 'text', 'subtext', 'border', 'hover'] as const;
 const USER_THEMES_KEY = 'user-themes';
 const ACTIVE_CUSTOM_THEME_KEY = 'active-custom-theme-id';
 
@@ -44,8 +45,7 @@ function isCustomTheme(value: unknown): value is CustomTheme {
   }
   const palette = theme.palette;
   if (!palette || typeof palette !== 'object') return false;
-  return (['bg', 'surface', 'primary', 'secondary', 'text', 'subtext', 'border', 'hover'] as const)
-    .every(key => typeof palette[key] === 'string');
+  return PALETTE_KEYS.every(key => typeof palette[key] === 'string');
 }
 
 export function readUserThemes(storage?: Storage): CustomTheme[] {
@@ -53,7 +53,17 @@ export function readUserThemes(storage?: Storage): CustomTheme[] {
   if (!raw) return [];
   try {
     const themes: unknown = JSON.parse(raw);
-    return Array.isArray(themes) ? themes.filter(isCustomTheme) : [];
+    if (!Array.isArray(themes)) return [];
+    return themes.filter(isCustomTheme).map(theme => {
+      const palette = { ...theme.palette };
+      const shortHex: CustomTheme['shortHex'] = {};
+      for (const key of PALETTE_KEYS) {
+        const color = expandShortHex(palette[key]);
+        shortHex[key] = color !== palette[key] || theme.shortHex?.[key] === true;
+        palette[key] = color;
+      }
+      return { ...theme, shortHex, palette: sanitizePalette(palette, theme.isDark) };
+    });
   } catch {
     return [];
   }

@@ -18,6 +18,7 @@ export interface CustomTheme {
   isDark: boolean;
   palette: ThemeColorPalette;
   isBuiltin?: boolean;
+  shortHex?: Partial<Record<keyof ThemeColorPalette, boolean>>;
 }
 
 const STYLE_ID = 'dynamic-theme';
@@ -28,10 +29,53 @@ function parseHex(color: string): [number, number, number] | null {
   return [0, 2, 4].map(offset => parseInt(value.slice(offset, offset + 2), 16)) as [number, number, number];
 }
 
+// Base tokens from App.css, with opaque equivalents for the quiet separators.
+const dark: ThemeColorPalette = {
+  bg: '#101114', surface: '#1b1c20', primary: '#2aabee', secondary: '#63a9ff',
+  text: '#f7f7f5', subtext: '#b2b3ba', border: '#323336', hover: '#28282c',
+};
+const light: ThemeColorPalette = {
+  bg: '#f5f5f2', surface: '#fbfbf9', primary: '#0e78ad', secondary: '#2479c8',
+  text: '#1b1c1f', subtext: '#5d6068', border: '#e5e5e3', hover: '#f0f0ee',
+};
+
+function parseRgb(value: string): [number, number, number, number] | null {
+  const match = /^(rgb|rgba)\( *(\d{1,3}) *, *(\d{1,3}) *, *(\d{1,3}) *(?:, *(0|1|0?\.\d+|1\.0+) *)?\)$/i.exec(value);
+  if (!match || (match[1].toLowerCase() === 'rgba') !== (match[5] !== undefined)) return null;
+  const [, , r, g, b, a = '1'] = match;
+  return Math.max(+r, +g, +b) <= 255 ? [+r, +g, +b, +a] : null;
+}
+
+function sanitizeCssColor(value: string, fallback: string): string {
+  return typeof value === 'string' && (/^#[0-9a-f]{6}$/i.test(value) || parseRgb(value)) ? value : fallback;
+}
+
+export function sanitizePalette(palette: ThemeColorPalette, isDark: boolean): ThemeColorPalette {
+  const safe = { ...(isDark ? dark : light) };
+  for (const key of Object.keys(safe) as (keyof ThemeColorPalette)[]) {
+    safe[key] = sanitizeCssColor(palette[key], safe[key]);
+  }
+  return safe;
+}
+
+// Older editor versions stored the three-digit spelling in the palette.
+export function expandShortHex(input: string): string {
+  return /^#[a-f0-9]{3}$/i.test(input) ? '#' + input.slice(1).replace(/./g, '$&$&') : input;
+}
+
+function over(color: string, background: string): string {
+  const rgba = parseRgb(color);
+  if (!rgba || rgba[3] === 1) return color;
+  const base = parseHex(background) ?? parseRgb(background);
+  if (!base) return color;
+  const channels = [0, 1, 2].map(i => Math.round(base[i] + rgba[3] * (rgba[i] - base[i])));
+  return `rgb(${channels.join(',')})`;
+}
+
 function relativeLuminance(color: string): number | null {
-  const rgb = parseHex(color);
+  const rgb = parseHex(color) ?? parseRgb(color);
   if (!rgb) return null;
-  const linear = rgb.map(value => {
+  const linear = rgb.slice(0, 3).map(value => {
     const channel = value / 255;
     return channel <= 0.03928 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
   });
@@ -48,7 +92,7 @@ export function contrastRatio(foreground: string, background: string): number {
 }
 
 function accessibleText(preferred: string, backgrounds: string[], minimum = 4.5): string {
-  if (backgrounds.every(background => contrastRatio(preferred, background) >= minimum)) return preferred;
+  if (backgrounds.every(bg => contrastRatio(over(preferred, bg), bg) >= minimum)) return preferred;
   const candidates = ['#ffffff', '#101114'];
   return candidates.sort((left, right) => (
     Math.min(...backgrounds.map(background => contrastRatio(right, background)))
@@ -56,21 +100,21 @@ function accessibleText(preferred: string, backgrounds: string[], minimum = 4.5)
   ))[0];
 }
 
-export function ensureAccessiblePalette(palette: ThemeColorPalette): ThemeColorPalette {
-  const text = accessibleText(palette.text, [palette.bg, palette.surface]);
-  const subtext = accessibleText(palette.subtext, [palette.bg, palette.surface]);
+export function ensureAccessiblePalette(palette: ThemeColorPalette, isDark = true): ThemeColorPalette {
+  const bg = over(palette.bg, isDark ? dark.bg : light.bg);
+  const surface = over(palette.surface, bg);
+  const text = accessibleText(palette.text, [bg, surface]);
+  const subtext = accessibleText(palette.subtext, [bg, surface]);
   // Translucent legacy borders describe quiet surface separators, not text or
   // focus indicators. Preserve those overlays rather than treating an rgba
   // value as failed hex parsing and turning every separator solid white.
-  const border = !parseHex(palette.border) || contrastRatio(palette.border, palette.surface) >= 3
+  const border = !parseHex(palette.border) || contrastRatio(palette.border, surface) >= 3
     ? palette.border
-    : accessibleText(palette.border, [palette.surface], 3);
+    : accessibleText(palette.border, [surface], 3);
   return { ...palette, text, subtext, border };
 }
 
 function contrastText(color: string): string {
-  // Preserve the existing foreground for CSS colors outside the hex parser.
-  if (!parseHex(color)) return '#ffffff';
   const dark = contrastRatio('#07141b', color);
   const light = contrastRatio('#ffffff', color);
   // Mid-tone accents can fall in the gap between off-black and white.
@@ -79,76 +123,61 @@ function contrastText(color: string): string {
   return dark > light ? '#07141b' : '#ffffff';
 }
 
-/**
- * Inject a `<style>` block that overrides the @theme CSS variables,
- * and toggle the .dark/.light class on <html>.
- */
-export function applyTheme(theme: CustomTheme): void {
-  const root = document.documentElement;
-  root.classList.add('custom-theme');
-
-  // Toggle dark/light class
-  if (theme.isDark) {
-    root.classList.add('dark');
-    root.classList.remove('light');
-  } else {
-    root.classList.add('light');
-    root.classList.remove('dark');
-  }
-
-  // Build CSS variable overrides
-  const p = ensureAccessiblePalette(theme.palette);
-  root.dataset.themeContrastAdjusted = p.text !== theme.palette.text || p.subtext !== theme.palette.subtext || p.border !== theme.palette.border ? 'true' : 'false';
-  const accentContrast = contrastText(p.primary);
-  const css = `:root.custom-theme {
-  --color-app-canvas: ${p.bg};
-  --color-app-sidebar: color-mix(in srgb, ${p.surface} 90%, ${p.bg});
-  --color-app-surface: ${p.surface};
-  --color-app-surface-raised: color-mix(in srgb, ${p.surface} 94%, ${p.text});
-  --color-app-surface-sunken: color-mix(in srgb, ${p.bg} 88%, #000000);
-  --color-app-accent: ${p.primary};
-  --color-app-accent-hover: color-mix(in srgb, ${p.primary} 86%, ${p.text});
-  --color-app-accent-soft: color-mix(in srgb, ${p.primary} 15%, transparent);
-  --color-app-accent-contrast: ${accentContrast};
-  --color-app-text: ${p.text};
-  --color-app-text-secondary: ${p.subtext};
-  --color-app-text-tertiary: color-mix(in srgb, ${p.subtext} 72%, transparent);
-  --color-app-border-subtle: color-mix(in srgb, ${p.border} 62%, transparent);
-  --color-app-border: ${p.border};
-  --color-app-border-strong: color-mix(in srgb, ${p.border} 72%, ${p.text});
-  --color-app-hover: ${p.hover};
-  --color-app-selected: color-mix(in srgb, ${p.primary} 12%, transparent);
-  --color-app-overlay: rgba(6, 7, 10, ${theme.isDark ? '0.66' : '0.42'});
-  --color-telegram-bg: ${p.bg};
-  --color-telegram-surface: ${p.surface};
-  --color-telegram-primary: ${p.primary};
-  --color-telegram-secondary: ${p.secondary};
-  --color-telegram-text: ${p.text};
-  --color-telegram-subtext: ${p.subtext};
-  --color-telegram-border: ${p.border};
-  --color-telegram-hover: ${p.hover};
-  --color-telegram-glass-bg: ${theme.isDark ? p.surface : '#ffffff'};
-  --color-telegram-glass-border: ${theme.isDark ? '#ffffff' : '#000000'};
-}`;
-
-  // Replace or create the style element
-  let el = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
-  if (!el) {
-    el = document.createElement('style');
-    el.id = STYLE_ID;
-    document.head.appendChild(el);
-  }
-  el.textContent = css;
+function themeVariables(p: ThemeColorPalette, isDark: boolean) {
+  return {
+    '--color-app-canvas': p.bg,
+    '--color-app-sidebar': `color-mix(in srgb, ${p.surface} 90%, ${p.bg})`,
+    '--color-app-surface': p.surface,
+    '--color-app-surface-raised': `color-mix(in srgb, ${p.surface} 94%, ${p.text})`,
+    '--color-app-surface-sunken': `color-mix(in srgb, ${p.bg} 88%, #000000)`,
+    '--color-app-accent': p.primary,
+    '--color-app-accent-hover': `color-mix(in srgb, ${p.primary} 86%, ${p.text})`,
+    '--color-app-accent-soft': `color-mix(in srgb, ${p.primary} 15%, transparent)`,
+    '--color-app-accent-contrast': contrastText(over(p.primary, over(p.surface, over(p.bg, isDark ? dark.bg : light.bg)))),
+    '--color-app-text': p.text,
+    '--color-app-text-secondary': p.subtext,
+    '--color-app-text-tertiary': `color-mix(in srgb, ${p.subtext} 72%, transparent)`,
+    '--color-app-border-subtle': `color-mix(in srgb, ${p.border} 62%, transparent)`,
+    '--color-app-border': p.border,
+    '--color-app-border-strong': `color-mix(in srgb, ${p.border} 72%, ${p.text})`,
+    '--color-app-hover': p.hover,
+    '--color-app-selected': `color-mix(in srgb, ${p.primary} 12%, transparent)`,
+    '--color-app-overlay': `rgba(6, 7, 10, ${isDark ? '0.66' : '0.42'})`,
+    '--color-telegram-bg': p.bg,
+    '--color-telegram-surface': p.surface,
+    '--color-telegram-primary': p.primary,
+    '--color-telegram-secondary': p.secondary,
+    '--color-telegram-text': p.text,
+    '--color-telegram-subtext': p.subtext,
+    '--color-telegram-border': p.border,
+    '--color-telegram-hover': p.hover,
+    '--color-telegram-glass-bg': isDark ? p.surface : '#ffffff',
+    '--color-telegram-glass-border': isDark ? '#ffffff' : '#000000',
+  };
 }
 
-/**
- * Remove the injected style block so the base @theme values take effect.
- */
+const CUSTOM_THEME_VARS = Object.keys(themeVariables(dark, true));
+
+export function applyTheme(theme: CustomTheme): void {
+  const root = document.documentElement;
+  document.getElementById(STYLE_ID)?.remove();
+  root.classList.add('custom-theme');
+  root.classList.toggle('dark', theme.isDark);
+  root.classList.toggle('light', !theme.isDark);
+  const palette = sanitizePalette(theme.palette, theme.isDark);
+  const p = ensureAccessiblePalette(palette, theme.isDark);
+  root.dataset.themeContrastAdjusted = String(p.text !== palette.text || p.subtext !== palette.subtext || p.border !== palette.border);
+  for (const [name, value] of Object.entries(themeVariables(p, theme.isDark))) {
+    root.style.setProperty(name, value);
+  }
+}
+
 export function removeCustomTheme(): void {
-  document.documentElement.classList.remove('custom-theme');
-  delete document.documentElement.dataset.themeContrastAdjusted;
-  const el = document.getElementById(STYLE_ID);
-  if (el) el.remove();
+  const root = document.documentElement;
+  root.classList.remove('custom-theme');
+  delete root.dataset.themeContrastAdjusted;
+  for (const name of CUSTOM_THEME_VARS) root.style.removeProperty(name);
+  document.getElementById(STYLE_ID)?.remove();
 }
 
 /** Generate a unique ID for user-created themes. */

@@ -3,7 +3,7 @@ import { Check, Monitor, Moon, Palette, Plus, RotateCcw, Sparkles, Sun, Trash2 }
 import { useTranslation } from 'react-i18next';
 import { useConfirm } from '../../../context/ConfirmContext';
 import { useTheme } from '../../../context/ThemeContext';
-import { CustomTheme, ThemeColorPalette, generateThemeId } from '../../../theme/themeEngine';
+import { CustomTheme, ThemeColorPalette, expandShortHex, generateThemeId } from '../../../theme/themeEngine';
 import { getDefaultPalette } from '../../../theme/presets';
 
 const builtinThemeLabelKeys: Record<string, string> = {
@@ -94,8 +94,12 @@ export function ThemesTab() {
 
     const handlePaletteChange = (key: keyof ThemeColorPalette, value: string) => {
         if (!editingTheme || editingTheme.isBuiltin) return;
-        const newPalette = { ...editingTheme.palette, [key]: value };
-        updateCustomTheme(editingTheme.id, { palette: newPalette });
+        // Keep shorthand as an editor preference. The palette always uses full hex.
+        const color = expandShortHex(value);
+        updateCustomTheme(editingTheme.id, {
+            palette: { ...editingTheme.palette, [key]: color },
+            shortHex: { ...editingTheme.shortHex, [key]: color !== value },
+        });
     };
 
     const handleBaseToggle = (isDark: boolean) => {
@@ -165,9 +169,9 @@ export function ThemesTab() {
                             title={themeName(theme)}
                         >
                             <div className="flex h-12 overflow-hidden rounded-control">
-                                <div className="flex-1" style={{ background: theme.palette.bg }} />
-                                <div className="flex-1" style={{ background: theme.palette.surface }} />
-                                <div className="flex-1" style={{ background: theme.palette.primary }} />
+                                <div className="flex-1" style={{ backgroundColor: theme.palette.bg }} />
+                                <div className="flex-1" style={{ backgroundColor: theme.palette.surface }} />
+                                <div className="flex-1" style={{ backgroundColor: theme.palette.primary }} />
                             </div>
                             <p className="mt-1.5 truncate text-center text-metadata text-app-text-secondary">
                                 {themeName(theme)}
@@ -204,9 +208,9 @@ export function ThemesTab() {
                                 title={themeName(theme)}
                             >
                                 <div className="flex h-12 overflow-hidden rounded-control">
-                                    <div className="flex-1" style={{ background: theme.palette.bg }} />
-                                    <div className="flex-1" style={{ background: theme.palette.surface }} />
-                                    <div className="flex-1" style={{ background: theme.palette.primary }} />
+                                    <div className="flex-1" style={{ backgroundColor: theme.palette.bg }} />
+                                    <div className="flex-1" style={{ backgroundColor: theme.palette.surface }} />
+                                    <div className="flex-1" style={{ backgroundColor: theme.palette.primary }} />
                                 </div>
                                 <p className="mt-1.5 truncate text-center text-metadata text-app-text-secondary">
                                     {themeName(theme)}
@@ -291,7 +295,9 @@ export function ThemesTab() {
                                     <input
                                         id={`custom-theme-${key}`}
                                         type="text"
-                                        value={editingTheme.palette[key]}
+                                        value={editingTheme.shortHex?.[key] === true
+                                            ? editingTheme.palette[key].replace(/^#([a-f0-9])\1([a-f0-9])\2([a-f0-9])\3$/i, '#$1$2$3')
+                                            : editingTheme.palette[key]}
                                         onChange={event => handlePaletteChange(key, event.target.value)}
                                         className="quiet-control min-w-0 flex-1 border border-app-border bg-app-surface-sunken px-2.5 py-2 text-ui text-app-text focus:border-app-accent font-mono"
                                         maxLength={30}

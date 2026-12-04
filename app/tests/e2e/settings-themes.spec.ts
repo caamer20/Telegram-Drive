@@ -194,3 +194,40 @@ test('settings search focuses the specific control in a collapsed section withou
   await expect(toggle).toBeFocused();
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
 });
+
+test('restoring a palette cannot inject CSS rules or out-of-range colors', async ({ page }) => {
+  await desktopFixture(page);
+  await page.addInitScript(() => {
+    const rule = '#111111; } body { background-image: url(data:image/png;base64,AA==); } :root { --x: #000000';
+    localStorage.setItem('user-themes', JSON.stringify([{
+      id: 'restored', name: 'Restored', isDark: true, palette: {
+        bg: rule, border: rule, surface: 'rgb(256,0,0)', text: '#101114',
+        primary: '#abcdef', subtext: 'rgb(255,255,255)', secondary: 'rgba(1,2,3,1.1)',
+        hover: 'rgba(20,30,40,0.5)',
+      },
+    }]));
+    localStorage.setItem('active-custom-theme-id', 'restored');
+  });
+  await page.goto('/');
+  const root = page.locator('html');
+  await expect(root).toHaveClass(/custom-theme/);
+  expect(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundImage)).toBe('none');
+  await expect(page.locator('#dynamic-theme')).toHaveCount(0);
+  const value = (name: string) => root.evaluate((el, key) =>
+    getComputedStyle(el).getPropertyValue('--color-telegram-' + key).trim(), name);
+  expect(await value('bg')).toBe('#101114');
+  expect(await value('surface')).toBe('#1b1c20');
+  expect(await value('border')).toMatch(/^#[0-9a-f]{6}$/i);
+  expect(await value('secondary')).toBe('#63a9ff');
+  expect(await value('primary')).toBe('#abcdef');
+  expect(await value('hover')).toBe('rgba(20,30,40,0.5)');
+  expect(await value('text')).toBe('#ffffff');
+  expect(await value('subtext')).toBe('rgb(255,255,255)');
+
+  await openSettings(page);
+  await themes(page);
+  await settings(page).getByRole('button', { name: 'Reset to Default', exact: true }).click();
+  await expect(root).not.toHaveClass(/custom-theme/);
+  expect(await root.evaluate(el => Array.from((el as HTMLElement).style)
+    .filter(key => key.startsWith('--color-')))).toEqual([]);
+});
