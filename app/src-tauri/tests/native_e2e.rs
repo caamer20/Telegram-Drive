@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[path = "native_e2e/archive_bounds.rs"]
+mod archive_bounds;
 #[path = "native_e2e/export_journal.rs"]
 mod export_journal;
 #[cfg(unix)]
@@ -12995,5 +12997,33 @@ fn remote_upload_and_queue_reject_invalid_transfer_ids_before_other_work() {
         fixture.read("video-upload-scratch/escape.tmp"),
         b"untouched"
     );
+    app.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_bounds_encrypted_listing_never_downloads_ciphertext() {
+    // Only the Telegram message and transport are simulated. Use a fresh
+    // profile, a real account guard, and the public TDENC2 vector as payload.
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    fixture.write(".video-upload-fixture", b"");
+    std::fs::create_dir(fixture.path("video-upload-scratch")).unwrap();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"integration_prepare"}));
+    for (name, caption) in [("secret.zip", "TDENC2"), ("secret.zip.TDENC", "")] {
+        let result = app.ok(json!({
+            "command":"integration_archive_list", "name":name, "caption":caption
+        }));
+        assert_eq!(result["downloaded"], 0, "{result}");
+        assert!(
+            result["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("ENCRYPTED_PREVIEW_UNAVAILABLE"),
+            "{result}"
+        );
+    }
     app.stop();
 }

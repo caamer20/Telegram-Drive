@@ -444,6 +444,18 @@ async fn fixture_media(
     )
 }
 
+// Scoped to the requesting child command. No real Telegram runner is
+// started, so a cold-cache header probe cannot succeed unnoticed.
+tokio::task_local! {
+    pub(crate) static ARCHIVE_SOURCE: ArchiveSource;
+}
+
+pub(crate) struct ArchiveSource {
+    pub message: grammers_client::types::Message,
+    pub downloaded: Arc<AtomicU64>,
+    pub bytes: &'static [u8],
+}
+
 fn archive_fixture_chunks(
     source: PathBuf,
 ) -> impl futures::Stream<Item = Result<bytes::Bytes, String>> {
@@ -1704,6 +1716,7 @@ impl Driver {
             | "webdav_expire_root_index"
             | "release_retained_sessions"
             | "integration_prepare"
+            | "integration_archive_list"
             | "integration_remote_url"
             | "integration_enqueue_url"
             | "integration_rotate"
@@ -4455,6 +4468,7 @@ impl Driver {
                 request["now"].as_i64().ok_or("Missing now")?,
             ),
             "integration_prepare"
+            | "integration_archive_list"
             | "integration_remote_url"
             | "integration_enqueue_url"
             | "integration_rotate"
@@ -4487,6 +4501,45 @@ impl Driver {
                             crate::server_lifecycle::LocalServerLifecycle::new(),
                         ));
                         Ok(json!(true))
+                    }
+                    "integration_archive_list" => {
+                        use grammers_client::types::{Message, PeerMap};
+                        let session = crate::workspace::open_session(&data).map_err(error)?;
+                        crate::workspace::register_session(&data, &session)?;
+                        let pool = grammers_mtsender::SenderPool::new(session.clone(), 1);
+                        let client = grammers_client::Client::new(&pool);
+                        drop(pool);
+                        let state = app.state::<TelegramState>();
+                        *state.client.lock().await = Some(client.clone());
+                        *state.session.lock().await = Some(session);
+                        let bytes =
+                            include_bytes!("../test-support/crypto-vectors/current-envelope.tdenc");
+                        let downloaded = Arc::new(AtomicU64::new(0));
+                        let row = raw_inventory_row(&json!({
+                            "name":request["name"], "caption":request["caption"],
+                            "size":bytes.len(), "mime":"application/zip"
+                        }));
+                        let fixture = ArchiveSource {
+                            message: Message::from_raw(&client, row.0, None, &PeerMap::new([], [])),
+                            downloaded: downloaded.clone(),
+                            bytes,
+                        };
+                        let result = ARCHIVE_SOURCE
+                            .scope(
+                                fixture,
+                                crate::commands::archive::cmd_list_archive_contents(
+                                    1,
+                                    None,
+                                    app.clone(),
+                                    state,
+                                    app.state(),
+                                ),
+                            )
+                            .await;
+                        Ok(json!({
+                            "error":result.err(),
+                            "downloaded":downloaded.load(std::sync::atomic::Ordering::SeqCst)
+                        }))
                     }
                     "integration_remote_url" => {
                         // Exercise IPC without a live remote or Telegram session. A malformed

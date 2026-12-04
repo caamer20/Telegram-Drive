@@ -97,6 +97,8 @@ ed25519-dalek = "3.0"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 unrar = "0.5"
+# RAR_TEST exposes a bounded output callback through the locked native SDK.
+unrar_sys = "=0.5.8"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 dav-server = { version = "0.11", features = ["actix-compat"] }
