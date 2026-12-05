@@ -1,9 +1,11 @@
+use crate::bandwidth::{BandwidthManager, BandwidthReservation};
 use crate::commands::utils::preview_message;
 use crate::crypto::policy::{ensure_plaintext_media, PlaintextUse};
 use crate::mp4_utils;
 use crate::workspace::AccountGuard;
 use crate::TelegramState;
 use grammers_client::types::Media;
+use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
 #[derive(serde::Serialize)]
@@ -22,16 +24,36 @@ pub async fn cmd_get_video_metadata(
     folder_id: Option<i64>,
     state: State<'_, TelegramState>,
     app: AppHandle,
+    bw_state: State<'_, Arc<BandwidthManager>>,
 ) -> Result<VideoMetadata, String> {
     let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let account = AccountGuard::open(&root, None)?;
-    let client = { state.client.lock().await.clone() };
-    let client = client.ok_or_else(|| "Not connected to Telegram".to_string())?;
+    let (client, media) = plain_video(&state, &account, folder_id, message_id)
+        .await?
+        .ok_or("Not connected to Telegram")?;
+    probe_plain_metadata(&account, &client, &media, &bw_state).await
+}
 
-    let msg = preview_message(&client, &state, &account, folder_id, message_id).await?;
+/// Share the same checked remote identity across plain-video consumers.
+/// Offline callers may reuse a cache only when no protection is registered.
+pub(crate) async fn plain_video(
+    state: &TelegramState,
+    account: &AccountGuard,
+    folder_id: Option<i64>,
+    message_id: i32,
+) -> Result<Option<(grammers_client::Client, Media)>, String> {
+    let client = state.client.lock().await.clone();
+    let Some(client) = client else {
+        crate::workspace::envelope_cache::require_unregistered(
+            account, folder_id, message_id, None,
+        )
+        .await?;
+        return Ok(None);
+    };
+    let msg = preview_message(&client, state, account, folder_id, message_id).await?;
     let media = msg.media().ok_or("No media")?;
     ensure_plaintext_media(
-        &account,
+        account,
         &client,
         folder_id,
         message_id,
@@ -40,7 +62,17 @@ pub async fn cmd_get_video_metadata(
         PlaintextUse::Preview,
     )
     .await?;
-    probe_plain_metadata(&account, &client, &media).await
+    let Media::Document(doc) = &media else {
+        return Err("Not a document".into());
+    };
+    crate::workspace::envelope_cache::require_unregistered(
+        account,
+        folder_id,
+        message_id,
+        Some(doc.id()),
+    )
+    .await?;
+    Ok(Some((client, media)))
 }
 
 /// Probe only the document that passed the media policy. Resolving a message
@@ -49,12 +81,20 @@ pub(crate) async fn probe_plain_metadata(
     account: &AccountGuard,
     client: &grammers_client::Client,
     media: &Media,
+    bandwidth: &Arc<BandwidthManager>,
 ) -> Result<VideoMetadata, String> {
     account.validate()?;
     let Media::Document(document) = media else {
         return Err("Not a document".into());
     };
-    let buffer = download_bytes(account, client, media, document.size() as u64).await?;
+    let size = u64::try_from(document.size()).map_err(|_| "Invalid video length")?;
+    let limit = size.min(2 * 1024 * 1024);
+    let mut quota = ProbeQuota {
+        hold: BandwidthReservation::download(bandwidth.clone(), limit)?,
+        read: 0,
+    };
+    let buffer = download_bytes(account, client, media, limit as usize, &mut quota).await?;
+    drop(quota);
     account.validate()?;
     let meta = parse_mp4_metadata(&buffer)?;
     let (width, height) = mp4_utils::scan_video_tkhd_dimensions(&buffer);
@@ -79,14 +119,30 @@ struct ParsedMetadata {
     track_count: usize,
 }
 
+/// Even an interrupted probe consumed the bytes already delivered.
+struct ProbeQuota {
+    hold: BandwidthReservation,
+    read: u64,
+}
+impl Drop for ProbeQuota {
+    fn drop(&mut self) {
+        if self.read > 0 {
+            if self.hold.resize(self.read).is_err() {
+                log::error!("Cannot resize the video probe bandwidth reservation");
+            }
+            self.hold.commit();
+        }
+    }
+}
+
 /// Download at most the first 2 MB from a Telegram document.
 async fn download_bytes(
     account: &AccountGuard,
     client: &grammers_client::Client,
     media: &Media,
-    file_size: u64,
+    max_bytes: usize,
+    quota: &mut ProbeQuota,
 ) -> Result<Vec<u8>, String> {
-    let max_bytes = std::cmp::min(2 * 1024 * 1024, file_size) as usize;
     #[cfg(feature = "native-e2e")]
     if let Ok(bytes) = crate::native_e2e::PREVIEW_SOURCE.try_with(|source| {
         let length = max_bytes.min(source.bytes.len());
@@ -95,6 +151,7 @@ async fn download_bytes(
             .fetch_add(length as u64, std::sync::atomic::Ordering::SeqCst);
         source.bytes[..length].to_vec()
     }) {
+        quota.read = bytes.len() as u64;
         return Ok(bytes);
     }
     let mut buffer: Vec<u8> = Vec::with_capacity(max_bytes);
@@ -108,6 +165,7 @@ async fn download_bytes(
                 let remaining = max_bytes.saturating_sub(buffer.len());
                 let take = std::cmp::min(chunk.len(), remaining);
                 buffer.extend_from_slice(&chunk[..take]);
+                quota.read = buffer.len() as u64;
             }
             Ok(None) => break,
             Err(e) => return Err(format!("Download error: {e}")),

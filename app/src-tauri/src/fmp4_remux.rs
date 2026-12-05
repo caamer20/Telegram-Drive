@@ -92,12 +92,8 @@ pub async fn run_fmp4_remux(
             .map_err(|e| format!("Failed to create fMP4 output dir: {}", e))?;
     }
 
-    let mut cmd = tokio::process::Command::new(ffmpeg_path);
-    crate::process_util::hide_console(&mut cmd);
-    cmd.arg("-y") // Overwrite existing output
-        .arg("-i")
-        .arg(input_path)
-        .arg("-c")
+    let mut cmd = crate::transcode::ffmpeg_input(ffmpeg_path, input_path).await?;
+    cmd.arg("-c")
         .arg("copy") // Stream copy — no re-encode
         .arg("-movflags")
         .arg("frag_keyframe+empty_moov+default_base_moof")
@@ -239,6 +235,9 @@ pub async fn cmd_prepare_fmp4_stream(
         quality: "fmp4".into(),
     };
     let file_key = key.file_key();
+    let source =
+        crate::commands::video_metadata::plain_video(&state, &account, folder_id, message_id)
+            .await?;
     let url = format!("/fmp4/{file_key}/output.mp4");
     let (job, is_new) = manager.get_or_create_job(&key).await;
     if !is_new {
@@ -269,38 +268,7 @@ pub async fn cmd_prepare_fmp4_stream(
     }
 
     let setup: Result<_, String> = async {
-        let client = state
-            .client
-            .lock()
-            .await
-            .clone()
-            .ok_or("Not connected to Telegram")?;
-        let actual = client.get_me().await.map_err(|e| e.to_string())?;
-        if actual.bare_id() != account.owner {
-            return Err("ACCOUNT_CHANGED".into());
-        }
-        account.validate()?;
-        let peer =
-            crate::commands::utils::resolve_peer(&client, folder_id, &state.peer_cache).await?;
-        let message = client
-            .get_messages_by_id(&peer, &[message_id])
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .flatten()
-            .next()
-            .ok_or("Message not found")?;
-        let media = message.media().ok_or("No media")?;
-        crate::crypto::policy::ensure_plaintext_media(
-            &account,
-            &client,
-            folder_id,
-            message_id,
-            &media,
-            message.text(),
-            crate::crypto::policy::PlaintextUse::Preview,
-        )
-        .await?;
+        let (client, media) = source.ok_or("Not connected to Telegram")?;
         let ffmpeg = manager
             .ffmpeg_path
             .lock()
@@ -417,7 +385,7 @@ pub async fn cmd_get_fmp4_status(
     manager: tauri::State<'_, Arc<TranscodeManager>>,
     remux_state: tauri::State<'_, Fmp4RemuxState>,
 ) -> Result<Fmp4StatusResult, String> {
-    let account = manager.account_for_key(&file_key)?;
+    let account = manager.playback_account(&file_key).await?;
     // Check if output file already exists (ready)
     let output_path = manager
         .cache_root
@@ -515,8 +483,11 @@ async fn serve_fmp4(
     {
         return HttpResponse::BadRequest().body("Invalid file key");
     }
-    let account = match manager.account_for_key(&file_key) {
+    let account = match manager.playback_account(&file_key).await {
         Ok(account) => account,
+        Err(code) if code == crate::error_codes::ENCRYPTED_PREVIEW_UNAVAILABLE => {
+            return HttpResponse::Forbidden().body(code)
+        }
         Err(_) => return HttpResponse::Forbidden().body("Account changed"),
     };
     if !token_data.accepts(token) {

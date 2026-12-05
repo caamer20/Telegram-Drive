@@ -28,6 +28,8 @@ mod integrations;
 #[cfg(unix)]
 #[path = "native_e2e/local_staging.rs"]
 mod local_staging;
+#[path = "native_e2e/media_policy.rs"]
+mod media_policy;
 #[cfg(unix)]
 #[path = "native_e2e/multipart.rs"]
 mod multipart;

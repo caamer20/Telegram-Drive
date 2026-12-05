@@ -11,6 +11,10 @@
 //       720p/...
 //       1080p/...
 
+#[cfg(feature = "native-e2e")]
+#[path = "native_e2e/encoding_fixture.rs"]
+pub(crate) mod encoding_fixture;
+
 use crate::workspace::AccountGuard;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -237,6 +241,8 @@ pub struct TranscodeManager {
     cache_snapshot: Arc<RwLock<CacheSnapshot>>,
     cache_scan_in_flight: Arc<AtomicBool>,
     cache_scan_pending: Arc<AtomicBool>,
+    evicting: Arc<AtomicBool>,
+    registration: Arc<Mutex<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -245,6 +251,13 @@ struct CacheSnapshot {
     total_bytes: u64,
     last_scanned_at: Option<i64>,
     last_error: Option<String>,
+}
+
+struct EvictionLease(Arc<AtomicBool>);
+impl Drop for EvictionLease {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl TranscodeManager {
@@ -269,6 +282,8 @@ impl TranscodeManager {
             cache_snapshot: Arc::new(RwLock::new(CacheSnapshot::default())),
             cache_scan_in_flight: Arc::new(AtomicBool::new(false)),
             cache_scan_pending: Arc::new(AtomicBool::new(false)),
+            evicting: Arc::new(AtomicBool::new(false)),
+            registration: Arc::new(Mutex::new(())),
         }
     }
 
@@ -407,8 +422,9 @@ impl TranscodeManager {
         }
     }
 
-    /// Register before accessing any source/output. Cache mutation holds the same map lock.
+    /// Register before accessing any source/output. Eviction fences new registrations.
     pub async fn get_or_create_job(&self, key: &TranscodeKey) -> (Arc<Mutex<TranscodeJob>>, bool) {
+        let _registration = self.registration.lock().await;
         let mut jobs = self.jobs.lock().await;
         let job_id = key.job_id();
         if let Some(job) = jobs.get(&job_id) {
@@ -452,6 +468,27 @@ impl TranscodeManager {
         self.account(Some(parts[0]))
     }
 
+    pub(crate) async fn playback_account(&self, file_key: &str) -> Result<AccountGuard, String> {
+        let account = self.account_for_key(file_key)?;
+        let mut parts = file_key.rsplit('_');
+        let message = parts
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or("Invalid cache message")?;
+        let folder = parts
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or("Invalid cache folder")?;
+        crate::workspace::envelope_cache::require_unregistered(
+            &account,
+            (folder != 0).then_some(folder),
+            message,
+            None,
+        )
+        .await?;
+        Ok(account)
+    }
+
     /// Get a clone of the jobs map for status queries.
     pub async fn get_job_snapshot(&self) -> HashMap<String, Arc<Mutex<TranscodeJob>>> {
         self.jobs.lock().await.clone()
@@ -469,12 +506,14 @@ impl TranscodeManager {
 
     /// Get total cache size by walking the cache directory.
     pub fn total_cache_size(&self) -> u64 {
+        #[cfg(feature = "native-e2e")]
+        encoding_fixture::slow_filesystem(&self.cache_root);
         let mut total: u64 = 0;
         let walker = walkdir::WalkDir::new(&self.cache_root).min_depth(1);
         for entry in walker.into_iter().flatten() {
             if entry.file_type().is_file() {
                 if let Ok(meta) = entry.metadata() {
-                    total += meta.len();
+                    total = total.saturating_add(meta.len());
                 }
             }
         }
@@ -484,7 +523,14 @@ impl TranscodeManager {
     /// Evict oldest files until cache is under the limit.
     /// Never evict files that belong to active jobs.
     pub async fn evict_lru(&self) {
-        let jobs = self.jobs.lock().await;
+        if self.evicting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let lease = EvictionLease(self.evicting.clone());
+        // Prevent a new writer from acquiring a path after the snapshot.
+        // Status, cancellation and existing jobs remain independent.
+        let registration = self.registration.clone().lock_owned().await;
+        let jobs = self.get_job_snapshot().await;
         let mut protected = Vec::new();
         for job in jobs.values() {
             let job = job.lock().await;
@@ -496,7 +542,24 @@ impl TranscodeManager {
                 protected.push(self.cache_root.join("fmp4").join(job.key.file_key()));
             }
         }
-        let max = *self.max_cache_bytes.lock().await;
+        let max = self.get_max_cache_bytes().await;
+        let manager = self.clone();
+        // The worker owns both guards, even if the awaiting caller goes away.
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            let _registration = registration;
+            manager.evict_inactive(&protected, max);
+        })
+        .await
+        {
+            log::warn!("Streaming cache eviction stopped: {error}");
+        }
+    }
+
+    fn evict_inactive(&self, protected: &[PathBuf], max: u64) {
+        if !std::fs::symlink_metadata(&self.cache_root).is_ok_and(|m| m.file_type().is_dir()) {
+            return;
+        }
         let current = self.total_cache_size();
         if current <= max {
             return;
@@ -537,13 +600,13 @@ impl TranscodeManager {
             if let Err(e) = std::fs::remove_file(path) {
                 log::warn!("Transcode: Failed to evict {:?}: {}", path, e);
             } else {
-                freed += size;
+                freed = freed.saturating_add(*size);
                 log::debug!("Transcode: Evicted {:?} ({} bytes)", path, size);
             }
         }
 
         // Clean up empty directories
-        Self::clean_empty_dirs(&self.cache_root, 2);
+        Self::clean_empty_dirs(&self.cache_root, 2, protected);
 
         log::info!(
             "Transcode: LRU eviction complete. Freed {} bytes, target was {} bytes",
@@ -552,15 +615,21 @@ impl TranscodeManager {
         );
     }
 
-    fn clean_empty_dirs(path: &Path, depth: usize) {
+    fn clean_empty_dirs(path: &Path, depth: usize, protected: &[PathBuf]) {
         if depth == 0 {
             return;
         }
         if let Ok(entries) = std::fs::read_dir(path) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.is_dir() {
-                    Self::clean_empty_dirs(&p, depth - 1);
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    if protected.iter().any(|root| p.starts_with(root)) {
+                        continue;
+                    }
+                    Self::clean_empty_dirs(&p, depth - 1, protected);
+                    if protected.iter().any(|root| root.starts_with(&p)) {
+                        continue;
+                    }
                     if std::fs::read_dir(&p)
                         .map(|mut d| d.next().is_none())
                         .unwrap_or(false)
@@ -874,6 +943,50 @@ struct HlsVariant<'a> {
     duration_secs: Option<f64>,
 }
 
+/// Cached originals use .mp4 for every container. FFmpeg rejects the
+/// MOV-only options on Matroska/WebM, so inspect the actual leading box.
+pub(crate) async fn ffmpeg_input(
+    executable: &Path,
+    input: &Path,
+) -> Result<tokio::process::Command, String> {
+    use tokio::io::AsyncReadExt;
+    let mut header = [0; 8];
+    tokio::fs::File::open(input)
+        .await
+        .map_err(|e| e.to_string())?
+        .read_exact(&mut header)
+        .await
+        .map_err(|e| format!("Invalid video input: {e}"))?;
+    let mov = matches!(
+        &header[4..],
+        b"ftyp"
+            | b"moov"
+            | b"mdat"
+            | b"wide"
+            | b"free"
+            | b"skip"
+            | b"pnot"
+            | b"uuid"
+            | b"styp"
+            | b"pdin"
+    );
+    let mut cmd = tokio::process::Command::new(executable);
+    crate::process_util::hide_console(&mut cmd);
+    cmd.args([
+        "-y",
+        "-nostdin",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-max_alloc",
+        "268435456",
+    ]);
+    if mov {
+        cmd.args(["-enable_drefs", "0", "-use_absolute_path", "0"]);
+    }
+    cmd.arg("-i").arg(input);
+    Ok(cmd)
+}
+
 /// Run FFmpeg to generate a single HLS variant.
 async fn run_transcode(
     ffmpeg_path: &Path,
@@ -896,13 +1009,9 @@ async fn run_transcode(
     let playlist_path = output_dir.join("index.m3u8");
     let segment_pattern = output_dir.join("segment_%03d.ts");
 
-    let mut cmd = tokio::process::Command::new(ffmpeg_path);
-    crate::process_util::hide_console(&mut cmd);
-    cmd.arg("-y") // Overwrite
-        .arg("-i")
-        .arg(input_path)
-        // Explicit stream mapping: first video, optional audio, no subtitles/data
-        .arg("-map")
+    let mut cmd = ffmpeg_input(ffmpeg_path, input_path).await?;
+    // Explicit stream mapping: first video, optional audio, no subtitles/data
+    cmd.arg("-map")
         .arg("0:v:0")
         .arg("-map")
         .arg("0:a:0?")
@@ -1304,6 +1413,13 @@ pub async fn cmd_prepare_transcoded_stream(
         .iter()
         .find(|p| p.label == quality)
         .ok_or_else(|| format!("Unknown quality: {quality}"))?;
+    let source = crate::commands::video_metadata::plain_video(
+        &state,
+        &account,
+        (folder_id != 0).then_some(folder_id),
+        message_id,
+    )
+    .await?;
     let job_arc = loop {
         let (job, is_new) = manager.get_or_create_job(&key).await;
         if is_new {
@@ -1351,51 +1467,16 @@ pub async fn cmd_prepare_transcoded_stream(
         std::fs::remove_dir_all(&output_dir).map_err(|e| e.to_string())?;
     }
     let preparation = async {
-        let client = state
-            .client
-            .lock()
-            .await
-            .clone()
-            .ok_or("Not connected to Telegram")?;
-        let actual = client.get_me().await.map_err(|e| e.to_string())?;
-        if actual.bare_id() != account.owner {
-            return Err("ACCOUNT_CHANGED".into());
-        }
-        account.validate()?;
-        let peer = crate::commands::utils::resolve_peer(
-            &client,
-            if folder_id == 0 {
-                None
-            } else {
-                Some(folder_id)
-            },
-            &state.peer_cache,
-        )
-        .await?;
-        let message = client
-            .get_messages_by_id(&peer, &[message_id])
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .flatten()
-            .next()
-            .ok_or("Message not found")?;
-        let media = message.media().ok_or("No media")?;
-        crate::crypto::policy::ensure_plaintext_media(
+        let (client, media) = source.ok_or("Not connected to Telegram")?;
+        let duration = crate::commands::video_metadata::probe_plain_metadata(
             &account,
             &client,
-            (folder_id != 0).then_some(folder_id),
-            message_id,
             &media,
-            message.text(),
-            crate::crypto::policy::PlaintextUse::Preview,
+            &manager.bandwidth,
         )
-        .await?;
-        let duration =
-            crate::commands::video_metadata::probe_plain_metadata(&account, &client, &media)
-                .await
-                .ok()
-                .and_then(|metadata| metadata.duration_secs);
+        .await
+        .ok()
+        .and_then(|metadata| metadata.duration_secs);
         account.validate()?;
         Ok::<_, String>((client, media, duration))
     };
@@ -1469,6 +1550,12 @@ pub async fn cmd_get_transcode_status(
         JobPhase::Cancelled => ("cancelled".to_string(), 0.0, None, None),
     };
 
+    let key = job.key.file_key();
+    drop(job);
+    drop(jobs);
+    if playlist_url.is_some() {
+        manager.playback_account(&key).await?;
+    }
     Ok(TranscodeStatusResult {
         job_id,
         status: status_str,
@@ -1900,6 +1987,7 @@ pub async fn cmd_clear_transcode_cache(
     let cache_root = manager.cache_root.clone();
     // Keep registration locked until removal completes so a newly queued job
     // cannot start writing into a directory that is being cleared.
+    let _registration = manager.registration.lock().await;
     let jobs = manager.jobs.lock().await;
     for job in jobs.values() {
         let job = job.lock().await;
@@ -1941,6 +2029,7 @@ pub async fn cmd_get_master_playlist_info(
     let folder_id = folder_id.unwrap_or(0);
     let file_key = format!("{}_{}_{}", account.owner, folder_id, message_id);
 
+    manager.playback_account(&file_key).await?;
     let mut variants: Vec<MasterVariant> = Vec::new();
 
     for preset in QUALITY_PRESETS {
@@ -2061,8 +2150,11 @@ async fn serve_hls_file(
         return HttpResponse::Forbidden().body("Invalid or missing stream token");
     };
 
-    let account = match manager.account_for_key(file_key) {
+    let account = match manager.playback_account(file_key).await {
         Ok(account) => account,
+        Err(code) if code == crate::error_codes::ENCRYPTED_PREVIEW_UNAVAILABLE => {
+            return HttpResponse::Forbidden().body(code)
+        }
         Err(_) => return HttpResponse::Forbidden().body("Account changed"),
     };
     if !token_data.accepts(token) {
@@ -2143,8 +2235,11 @@ async fn hls_master_playlist(
         return HttpResponse::Forbidden().body("Invalid or missing stream token");
     };
 
-    let account = match manager.account_for_key(&file_key) {
+    let account = match manager.playback_account(&file_key).await {
         Ok(account) => account,
+        Err(code) if code == crate::error_codes::ENCRYPTED_PREVIEW_UNAVAILABLE => {
+            return HttpResponse::Forbidden().body(code)
+        }
         Err(_) => return HttpResponse::Forbidden().body("Account changed"),
     };
     if !token_data.accepts(token) {

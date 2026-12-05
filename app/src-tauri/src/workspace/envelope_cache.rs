@@ -59,6 +59,39 @@ pub fn read(store: &Store, identity: &RemoteEnvelopeIdentity) -> Result<Option<V
         .map(|entry| entry.header))
 }
 
+/// A caption or filename can change while the registered document
+/// stays the same. Cache-only callers cannot distinguish document versions
+/// and must not expose a rendition of a registered protected message.
+/// This is a denial check, never proof that a header authorizes decryption.
+pub(crate) async fn require_unregistered(
+    account: &super::AccountGuard,
+    folder: Option<i64>,
+    message: i32,
+    document: Option<i64>,
+) -> Result<(), String> {
+    let owner = account.clone();
+    tokio::task::spawn_blocking(move || {
+        owner.validate()?;
+        let store = Store::open(&owner.root, owner.owner)?;
+        if let Some(saved) =
+            store.record::<CachedHeader>("envelope-v1", &file_key(folder, message.into()))?
+        {
+            let id = saved.identity;
+            if id.owner != owner.owner
+                || id.folder != folder
+                || id.message != message
+                || document.is_none_or(|d| d == id.document)
+            {
+                return Err(crate::error_codes::ENCRYPTED_PREVIEW_UNAVAILABLE.into());
+            }
+        }
+        owner.validate()
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    account.validate()
+}
+
 pub fn write(
     store: &Store,
     identity: &RemoteEnvelopeIdentity,

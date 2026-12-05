@@ -12,6 +12,7 @@ mod profiles;
 pub(crate) mod remote_upload;
 pub(crate) mod upload_dedup;
 mod upload_order;
+mod video_preview;
 
 use crate::commands::{download_destination, TelegramState};
 use crate::crypto::{
@@ -1878,6 +1879,12 @@ impl Driver {
             "staging_root" | "log_start" | "log_emit" | "startup_failure_message" => {
                 self.dispatch_diagnostics(request).await
             }
+            "convert_video_cache" => {
+                crate::transcode::encoding_fixture::convert(&self.root, request["real"] == true)
+                    .await
+            }
+            "evict_video_cache" => crate::transcode::encoding_fixture::evict(&self.root).await,
+            "renamed_video_preview" => Box::pin(self.renamed_video()).await,
             "sync_seed_pair"
             | "sync_set_preferences"
             | "sync_cycle"
@@ -4698,6 +4705,7 @@ impl Driver {
                                         None,
                                         state,
                                         app.clone(),
+                                        app.state(),
                                     )
                                     .await
                                     .map(|metadata| json!(metadata))

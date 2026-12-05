@@ -179,6 +179,21 @@ fn video(root: &std::path::Path, args: &[String]) -> Result<(), Box<dyn std::err
         return Err("Output outside fixture".into());
     }
     let mode = std::fs::read_to_string(root.join("ffmpeg-mode"))?;
+    if mode == "conversion" {
+        let hls = output.extension().is_some_and(|ext| ext == "m3u8");
+        let label = if hls { "hls" } else { "fmp4" };
+        std::fs::write(root.join(format!("{label}-args")), args.join("\0"))?;
+        if hls {
+            std::fs::write(output.with_file_name("segment_000.ts"), b"fixture")?;
+            std::fs::write(
+                output,
+                "#EXTM3U\n#EXTINF:2,\nsegment_000.ts\n#EXT-X-ENDLIST\n",
+            )?;
+        } else {
+            std::fs::write(output, b"fixture")?;
+        }
+        return Ok(());
+    }
     std::fs::write(root.join("ffmpeg-pid"), std::process::id().to_string())?;
     let delay = std::env::var("TD_E2E_VIDEO_READY_DELAY_MS")
         .ok()
