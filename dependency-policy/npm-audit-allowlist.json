@@ -1,6 +1,6 @@
 {
-  "expires": "2026-12-30",
-  "reviewed": "2026-10-01",
+  "expires": "2027-03-05",
+  "reviewed": "2026-12-05",
   "advisories": {},
-  "policy": "Temporary reviewed baseline only. New advisories fail. The 2026-10-01 review cleared every prior entry with a compatible lockfile refresh and the PDF.js 6 upgrade, so the list is empty; add an entry only with a written rationale, and do not extend the expiry without explicit review."
+  "policy": "The 2026-12-05 review cleared GHSA-6jcc-5g8w-32mx with i18next 26.3.4. No exceptions remain. New advisories fail. Require a written rationale for each exception and explicit review before extending the expiry."
 }
