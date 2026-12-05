@@ -82,7 +82,7 @@ function relativeLuminance(color: string): number | null {
   return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
 
-export function contrastRatio(foreground: string, background: string): number {
+function contrastRatio(foreground: string, background: string): number {
   const foregroundLuminance = relativeLuminance(foreground);
   const backgroundLuminance = relativeLuminance(background);
   if (foregroundLuminance === null || backgroundLuminance === null) return 1;
@@ -100,7 +100,7 @@ function accessibleText(preferred: string, backgrounds: string[], minimum = 4.5)
   ))[0];
 }
 
-export function ensureAccessiblePalette(palette: ThemeColorPalette, isDark = true): ThemeColorPalette {
+function ensureAccessiblePalette(palette: ThemeColorPalette, isDark = true): ThemeColorPalette {
   const bg = over(palette.bg, isDark ? dark.bg : light.bg);
   const surface = over(palette.surface, bg);
   const text = accessibleText(palette.text, [bg, surface]);

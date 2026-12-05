@@ -4,7 +4,7 @@ import { type as operatingSystemType } from '@tauri-apps/plugin-os';
 
 export const SUPPORTER_STATUS_READ_ATTEMPTS = 3;
 
-export type SupporterState = 'loading' | 'inactive' | 'active' | 'needs_refresh' | 'expired' | 'revoked' | 'unavailable';
+type SupporterState = 'loading' | 'inactive' | 'active' | 'needs_refresh' | 'expired' | 'revoked' | 'unavailable';
 
 export interface SupporterStatus {
   state: SupporterState;

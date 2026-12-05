@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Settings } from '../types/settings';
 
-export const SYNCABLE_SETTING_KEYS = [
+const SYNCABLE_SETTING_KEYS = [
   'viewMode',
   'fileSortField',
   'fileSortDirection',
@@ -43,7 +43,7 @@ export const SYNCABLE_SETTING_KEYS = [
   'encryptionTempPolicy',
 ] as const satisfies readonly (keyof Settings)[];
 
-export type SyncableSettings = Pick<Settings, (typeof SYNCABLE_SETTING_KEYS)[number]>;
+type SyncableSettings = Pick<Settings, (typeof SYNCABLE_SETTING_KEYS)[number]>;
 
 export interface SettingsSyncStatus {
   available: boolean;
@@ -52,13 +52,13 @@ export interface SettingsSyncStatus {
   current_device: boolean;
 }
 
-export interface SettingsSyncDownload {
+interface SettingsSyncDownload {
   settings: Partial<SyncableSettings>;
   updated_at: number;
   device_id: string;
 }
 
-export function pickSyncableSettings(settings: Settings): SyncableSettings {
+function pickSyncableSettings(settings: Settings): SyncableSettings {
   return Object.fromEntries(
     SYNCABLE_SETTING_KEYS.map(key => [key, settings[key]]),
   ) as SyncableSettings;

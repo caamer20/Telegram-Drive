@@ -3,9 +3,9 @@ import { open } from '@tauri-apps/plugin-shell';
 import { useTranslation } from 'react-i18next';
 import { isWindowsPlatform } from '../../utils/platform';
 
-export const FFMPEG_WINDOWS_DOWNLOAD_URL = 'https://ffmpeg.org/download.html#build-windows';
+const FFMPEG_WINDOWS_DOWNLOAD_URL = 'https://ffmpeg.org/download.html#build-windows';
 
-export async function openFfmpegWindowsDownloads(): Promise<void> {
+async function openFfmpegWindowsDownloads(): Promise<void> {
   try {
     await open(FFMPEG_WINDOWS_DOWNLOAD_URL);
   } catch {

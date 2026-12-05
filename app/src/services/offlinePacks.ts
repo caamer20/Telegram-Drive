@@ -2,9 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import type { WorkspaceFile } from './workspace';
 import { normalizeListedFile } from './fileListRefresh';
 
-export type OfflineItemStatus = 'pending' | 'downloading' | 'ready' | 'error' | 'unsupported' | 'cancelled' | 'expired';
-export type OfflinePackStatus = 'paused' | 'queued' | 'running' | 'waiting' | 'ready' | 'error' | 'cancelled' | 'expired';
-export interface OfflinePackItem { file: WorkspaceFile; status: OfflineItemStatus; downloadedBytes: number; error: string | null }
+type OfflineItemStatus = 'pending' | 'downloading' | 'ready' | 'error' | 'unsupported' | 'cancelled' | 'expired';
+type OfflinePackStatus = 'paused' | 'queued' | 'running' | 'waiting' | 'ready' | 'error' | 'cancelled' | 'expired';
+interface OfflinePackItem { file: WorkspaceFile; status: OfflineItemStatus; downloadedBytes: number; error: string | null }
 export interface OfflinePack {
   id: string; ownerId: string; name: string; wifiOnly: boolean; expiresAt: number | null;
   createdAt: number; updatedAt: number; status: OfflinePackStatus; waitingReason: string | null;

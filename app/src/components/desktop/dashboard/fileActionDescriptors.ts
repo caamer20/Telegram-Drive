@@ -1,9 +1,9 @@
 import type { TelegramFile, TelegramFolder } from '../../../types';
 import { isMediaFile, isPdfFile } from '../../../utils';
 
-export type FilePreviewAction = 'open' | 'play' | 'view_pdf' | 'preview';
+type FilePreviewAction = 'open' | 'play' | 'view_pdf' | 'preview';
 
-export interface FileActionDescriptor {
+interface FileActionDescriptor {
   isFolder: boolean;
   canShare: boolean;
   canMove: boolean;

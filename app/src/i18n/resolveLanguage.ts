@@ -1,11 +1,11 @@
 import { SupportedLanguage, LanguagePreference, findLanguageInfo } from './languages';
 
-export function normalizeLocale(input: string): string {
+function normalizeLocale(input: string): string {
   if (!input) return 'en';
   return input.trim();
 }
 
-export function resolveSupportedLanguage(input: string | readonly string[]): SupportedLanguage {
+function resolveSupportedLanguage(input: string | readonly string[]): SupportedLanguage {
   const list = Array.isArray(input) ? input : [input as string];
   for (const raw of list) {
     if (!raw) continue;

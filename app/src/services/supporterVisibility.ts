@@ -1,8 +1,8 @@
-export const SUPPORTER_PROMPT_INTERVAL_MS = 7 * 24 * 60 * 60 * 1_000;
+const SUPPORTER_PROMPT_INTERVAL_MS = 7 * 24 * 60 * 60 * 1_000;
 export const SPONSOR_AD_INTERVAL_MS = 15 * 60 * 1_000;
 export const SUPPORTER_VALUE_MOMENT_EVENT = 'telegram-drive-supporter-value-moment';
 
-export type SupporterValueMoment = 'upload_completed' | 'download_completed';
+type SupporterValueMoment = 'upload_completed' | 'download_completed';
 export type SupporterPromptTrigger = 'weekly' | 'ad_dismissed' | SupporterValueMoment;
 
 interface SupporterVisibilityStatus {
@@ -34,7 +34,7 @@ export function announceSupporterValueMoment(moment: SupporterValueMoment): void
   window.dispatchEvent(new CustomEvent(SUPPORTER_VALUE_MOMENT_EVENT, { detail: { moment } }));
 }
 
-export function isSupporterPromptDue(
+function isSupporterPromptDue(
   status: SupporterVisibilityStatus,
   lastShownAt: number,
   now = Date.now(),

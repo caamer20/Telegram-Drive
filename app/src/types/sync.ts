@@ -31,7 +31,7 @@ export interface SyncStatus {
 
 export type SyncDirection = SyncPair['syncDirection'];
 
-export interface SyncPreferences {
+interface SyncPreferences {
   ignorePatterns: string[];
   propagateDeletions: boolean;
   pauseOnConflicts: boolean;
@@ -59,7 +59,7 @@ export interface SyncPreviewRequest {
 
 export type SyncPreviewAction = 'upload' | 'download' | 'delete_local' | 'delete_remote' | 'conflict' | 'skip';
 
-export interface SyncPreviewOperation {
+interface SyncPreviewOperation {
   action: SyncPreviewAction;
   relativePath: string;
   detail: string;
@@ -83,15 +83,6 @@ export interface SyncPairSaveOptions {
   preferences: SyncPreferences;
   previewToken: string;
   isActive: boolean;
-}
-
-export interface SyncLogEntry {
-  id: number;
-  pairId: number | null;
-  action: string;
-  relativePath: string | null;
-  detail: string | null;
-  createdAt: number;
 }
 
 export interface SyncConflict {

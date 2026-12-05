@@ -20,7 +20,7 @@ const ActivityPanel = lazy(() => import('./ActivityPanel').then(module => ({ def
 const control = 'min-h-11 rounded-xl border border-telegram-border bg-telegram-surface px-3 text-sm';
 
 export type WorkspaceHubTab = 'library' | 'timeline' | 'watch' | 'offline' | 'cleanup' | 'activity' | 'storage';
-export interface WorkspaceHubProps { folders: TelegramFolder[]; initialKeys?: string[]; initialTab?: WorkspaceHubTab; initialQuery?: string; onClose: () => void; onOpen: (file: TelegramFile, orderedFiles?: TelegramFile[], localPath?: string) => void; onFolder: (id: number | null) => void }
+interface WorkspaceHubProps { folders: TelegramFolder[]; initialKeys?: string[]; initialTab?: WorkspaceHubTab; initialQuery?: string; onClose: () => void; onOpen: (file: TelegramFile, orderedFiles?: TelegramFile[], localPath?: string) => void; onFolder: (id: number | null) => void }
 
 export function WorkspaceHub({ folders, initialKeys = [], initialTab = 'library', initialQuery = '', onClose, onOpen, onFolder }: WorkspaceHubProps) {
     const { t } = useTranslation();

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { desktopFixture, openSettings } from './desktop-413-fixture';
+import { desktopFixture as desktopWithWebDav } from './desktop-fixture';
 
 const presets = [
   ['default-dark', 'Default Dark'], ['charcoal', 'Charcoal'], ['nord', 'Nord'],
@@ -193,6 +194,74 @@ test('settings search focuses the specific control in a collapsed section withou
   const toggle = settings(page).getByRole('switch', {name:label,exact:true});
   await expect(toggle).toBeFocused();
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
+});
+
+test('settings search focuses controls across lazy network tabs', async ({ page }) => {
+  await desktopWithWebDav(page);
+  await page.goto('/');
+  await openSettings(page);
+  const nav = settings(page).getByRole('navigation');
+  const search = nav.getByRole('searchbox');
+  for (const [tab, label] of [
+    ['general', 'Enable API Server'],
+    ['proxy', 'Enable Proxy'],
+    ['vpn', 'VPN Mode'],
+    ['webdav', 'Enable WebDAV server'],
+    ['general', 'Enable API Server'],
+  ]) {
+    await search.fill(label);
+    await nav.getByRole('button', { name: label, exact: true }).press('Enter');
+    const pane = settings(page).locator(`[data-settings-pane="${tab}"]`);
+    await expect(pane.getByRole('switch', { name: label, exact: true })).toBeFocused({ timeout: 2500 });
+  }
+});
+
+test('a pending WebDAV credential belongs only to its open settings session', async ({ page }) => {
+  await desktopWithWebDav(page);
+  await page.goto('/');
+  await openSettings(page);
+  await page.evaluate(() => {
+    const host = window as any;
+    const invoke = host.__TAURI_INTERNALS__.invoke;
+    host.__TAURI_INTERNALS__.invoke = (command: string, ...args: unknown[]) => {
+      if (command !== 'cmd_regenerate_webdav_token') return invoke(command, ...args);
+      return new Promise(resolve => {
+        host.deliverWebDav = (url: string) => {
+          delete host.deliverWebDav;
+          resolve({ token: 'disposable', url });
+        };
+      });
+    };
+  });
+  const dialog = settings(page);
+  const openDav = async () => {
+    await dialog.getByRole('button', { name: 'Advanced', exact: true }).click();
+    await dialog.getByRole('button', { name: /^WebDAV/ }).click();
+  };
+  const rotate = async () => {
+    await dialog.getByRole('button', { name: 'Regenerate', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Regenerate WebDAV link?' })
+      .getByRole('button', { name: 'Regenerate', exact: true }).click();
+    await page.waitForFunction(() => typeof (window as any).deliverWebDav === 'function');
+  };
+  const first = 'http://127.0.0.1:8551/dav/first-disposable/';
+  const late = 'http://127.0.0.1:8551/dav/late-disposable/';
+  await openDav();
+  await rotate();
+  await dialog.getByRole('button', { name: 'General', exact: true }).click();
+  await expect(dialog.locator('[data-settings-pane=webdav]')).toHaveCount(0);
+  await page.evaluate(url => (window as any).deliverWebDav(url), first);
+  await openDav();
+  await expect(dialog.getByText(first, { exact: true })).toBeVisible();
+  await rotate();
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await openSettings(page);
+  await openDav();
+  await page.evaluate(url => (window as any).deliverWebDav(url), late);
+  await expect(dialog.getByRole('button', { name: 'Regenerate', exact: true })).toBeEnabled();
+  await expect(dialog.getByText(first, { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText(late, { exact: true })).toHaveCount(0);
 });
 
 test('restoring a palette cannot inject CSS rules or out-of-range colors', async ({ page }) => {

@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import i18n from '../../../i18n';
 
 export type AuthStep = 'setup' | 'phone' | 'code' | 'password';
-export type CodeDelivery =
+type CodeDelivery =
   | 'telegram_app'
   | 'sms'
   | 'call'

@@ -6,18 +6,18 @@ import { formatBytes } from '../utils';
 
 type ListedFile = TelegramFile & { icon_type?: TelegramFile['type'] };
 
-export interface FolderLoadChunk {
+interface FolderLoadChunk {
   ownerId: string;
   folderId: number | null;
   requestId: string;
   files: ListedFile[];
 }
 
-export interface FolderLoadResult extends FolderLoadChunk {
+interface FolderLoadResult extends FolderLoadChunk {
   complete: boolean;
 }
 
-export function isCurrentFolderLoadChunk(
+function isCurrentFolderLoadChunk(
   payload: FolderLoadChunk,
   folderId: number | null,
   requestId: string,
@@ -36,7 +36,7 @@ export function normalizeListedFile(
   };
 }
 
-export function mergeFileChunk(
+function mergeFileChunk(
   files: Map<number, TelegramFile>,
   chunk: Array<TelegramFile & { icon_type?: TelegramFile['type'] }>,
 ): TelegramFile[] {

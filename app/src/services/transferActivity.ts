@@ -9,7 +9,7 @@ export interface ActivityJob extends DesktopTransferJob {
   errorCategory?: TransferErrorCategory | null;
   persistencePending?: boolean;
 }
-export interface LegacyTransfer {
+interface LegacyTransfer {
   id: string;
   filename: string;
   direction: TransferDirection;
@@ -19,7 +19,7 @@ export interface LegacyTransfer {
   totalBytes: number;
   canAdopt: boolean;
 }
-export interface TransferActivitySnapshot {
+interface TransferActivitySnapshot {
   ownerId: string;
   totalJobs?: number;
   jobs: ActivityJob[];
@@ -31,7 +31,7 @@ export const protectedActivityMetadata = (job: DesktopTransferJob): boolean =>
   || Boolean(job.protectMetadata && job.protectionMode !== 'standard')
   || ['waiting_for_unlock', 'encrypting', 'decrypting'].includes(job.status);
 
-export function projectActivityJob(job: ActivityJob): ActivityJob {
+function projectActivityJob(job: ActivityJob): ActivityJob {
   return protectedActivityMetadata(job) ? {
     ...job, filename: '', path: undefined, url: undefined, savePath: undefined, tempZipPath: undefined,
     error: undefined, totalBytes: 0, transferredBytes: 0, speedBytesPerSec: 0,

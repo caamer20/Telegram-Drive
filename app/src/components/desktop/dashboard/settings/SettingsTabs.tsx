@@ -1,5 +1,5 @@
 import {useTranslation} from 'react-i18next';
-import { lazy, useEffect, useState, type ReactNode } from 'react';
+import { lazy, useEffect, useState } from 'react';
 import { Bug, Cloud, Database, Globe, HardDrive, Megaphone, Shield, Zap, Clipboard, Loader2, RefreshCw, Upload, Download } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-shell';
 import { toast } from 'sonner';
@@ -18,32 +18,6 @@ import i18n from '../../../../i18n';
 import { LazyFeatureBoundary } from '../../../shared/LazyFeatureBoundary';
 
 const SupporterSettingsSection = lazy(() => import('./SupporterSettingsSection').then(module => ({ default: module.SupporterSettingsSection })));
-
-
-
-interface SettingsTabFrameProps {
-  children: ReactNode;
-}
-
-export function GeneralSettingsTab({ children }: SettingsTabFrameProps) {
-  return <div className="w-full space-y-6">{children}</div>;
-}
-
-export function ProxySettingsTab({ children }: SettingsTabFrameProps) {
-  return <section className="w-full space-y-3">{children}</section>;
-}
-
-export function VpnSettingsTab({ children }: SettingsTabFrameProps) {
-  return <section className="w-full space-y-3">{children}</section>;
-}
-
-export function WebDavSettingsTab({ children }: SettingsTabFrameProps) {
-  return <section className="w-full space-y-4">{children}</section>;
-}
-
-export function SharingSettingsTab({ children }: SettingsTabFrameProps) {
-  return <section className="w-full space-y-4">{children}</section>;
-}
 
 interface PrivacySettingsTabProps {
   crashReportingEnabled: boolean;

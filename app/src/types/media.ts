@@ -45,7 +45,7 @@ export interface TranscodeCapabilities {
   mode: 'hls' | 'original';
 }
 
-export interface QualityVariant {
+interface QualityVariant {
   label: string;
   height: number;
   available: boolean;
@@ -59,21 +59,13 @@ export interface TranscodePrepareResult {
   error: string | null;
 }
 
-export interface TranscodeStatusResult {
-  job_id: string;
-  status: 'pending' | 'caching' | 'transcoding' | 'ready' | 'error' | 'cancelled';
-  progress: number;
-  error: string | null;
-  playlist_url: string | null;
-}
-
 export interface MasterPlaylistInfo {
   file_key: string;
   variants: MasterVariant[];
   master_playlist_url: string | null;
 }
 
-export interface MasterVariant {
+interface MasterVariant {
   bandwidth: number;
   resolution: string;
   quality: string;

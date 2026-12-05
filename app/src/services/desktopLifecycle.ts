@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export type DesktopCloseBehavior = 'background' | 'quit';
+type DesktopCloseBehavior = 'background' | 'quit';
 export type NotificationPermission = 'granted' | 'denied' | 'prompt' | 'unavailable';
 
 export interface DesktopPreferences {
@@ -38,7 +38,7 @@ export const DEFAULT_DESKTOP_PREFERENCES: DesktopPreferences = {
   lockOnSleep: true,
 };
 
-export function normalizeDesktopPreferences(
+function normalizeDesktopPreferences(
   value?: Partial<DesktopPreferences> | null,
 ): DesktopPreferences {
   const merged = { ...DEFAULT_DESKTOP_PREFERENCES, ...value };

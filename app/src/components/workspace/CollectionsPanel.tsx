@@ -6,8 +6,8 @@ import { WorkspaceThumbnail } from './MediaTimeline';
 
 const OrganizationPortability = lazy(() => import('./OrganizationPortability'));
 
-export const collectionIcons = { folder: Folder, heart: Heart, plane: Plane, briefcase: Briefcase, film: Film, book: BookOpen };
-export const collectionColors = { blue: '#60a5fa', green: '#4ade80', amber: '#fbbf24', rose: '#fb7185', violet: '#a78bfa', slate: '#94a3b8' };
+const collectionIcons = { folder: Folder, heart: Heart, plane: Plane, briefcase: Briefcase, film: Film, book: BookOpen };
+const collectionColors = { blue: '#60a5fa', green: '#4ade80', amber: '#fbbf24', rose: '#fb7185', violet: '#a78bfa', slate: '#94a3b8' };
 const control = 'min-h-11 w-full rounded-xl border border-telegram-border bg-telegram-surface px-3 text-sm';
 
 export function CollectionsPanel({ ownerId, files, collections, searches, active, onSelect, onSearch, onEditSearch, mutate, reportError }: {

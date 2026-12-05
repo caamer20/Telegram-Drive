@@ -1,19 +1,24 @@
 import {useTranslation} from 'react-i18next';
-import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { X, ChevronLeft, ChevronRight, AlertTriangle, Loader2, RefreshCw, StopCircle, Maximize2, Minimize2, Volume2, VolumeX, Volume1, Play, Activity, Trash2, Zap } from 'lucide-react';
+import { lazy, useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { X, ChevronLeft, ChevronRight, AlertTriangle, Loader2, RefreshCw, StopCircle, Maximize2, Minimize2, Volume2, VolumeX, Volume1, Play, Zap } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { toast } from 'sonner';
 import type Hls from 'hls.js';
 import { TelegramFile, StreamingQuality, TranscodePrepareResult, TranscodeJobPhase, TranscodeCapabilities, MasterPlaylistInfo, qualityLabel, HLS_QUALITIES } from '../../../types';
 import { useAdaptiveStreaming } from '../../../hooks/useAdaptiveStreaming';
-import { QualitySelector } from '../../shared/QualitySelector';
+import { LazyFeatureBoundary } from '../../shared/LazyFeatureBoundary';
 import { FfmpegInstallNotice } from '../../shared/FfmpegInstallNotice';
 import { buildAuthenticatedHlsUrl } from '../../../services/hlsPlayback';
 import { shouldHandleMediaShortcut } from '../../../services/mediaKeyboard';
 import type { DesktopPlayback } from '../../../hooks/useDesktopPlayback';
 import { PlaybackControls } from '../playback/PlaybackControls';
 import i18n from '../../../i18n';
+
+const QualitySelector = lazy(() => import('../../shared/QualitySelector').then(module => ({
+    default: module.QualitySelector,
+})));
+const MediaPlayerStats = lazy(() => import('./MediaPlayerStats'));
 
 interface AdaptiveMediaPlayerProps {
     file: TelegramFile;
@@ -287,7 +292,6 @@ export function AdaptiveMediaPlayer({
     const [debugOverlay, setDebugOverlay] = useState(() => {
         try { return localStorage.getItem('debug_overlay') === '1'; } catch { return false; }
     });
-    const [debugBufferedSecs, setDebugBufferedSecs] = useState(0);
 
     const toggleDebugOverlay = useCallback(() => {
         setDebugOverlay(prev => {
@@ -327,18 +331,6 @@ export function AdaptiveMediaPlayer({
             if (isCurrent()) setClearingCache(false);
         }
     }, [file.id, activeFolderId, playback?.ownerId, log]);
-
-    // Poll buffered seconds
-    useEffect(() => {
-        if (!debugOverlay) return;
-        const interval = setInterval(() => {
-            const video = (playbackMode === 'hls' ? hlsVideoRef.current : mseVideoRef.current);
-            if (video && video.buffered.length > 0) {
-                setDebugBufferedSecs(video.buffered.end(video.buffered.length - 1) - video.currentTime);
-            }
-        }, 1000);
-        return () => clearInterval(interval);
-    }, [debugOverlay, playbackMode]);
 
     // Track resolution from MSE track info
     useEffect(() => {
@@ -949,6 +941,23 @@ export function AdaptiveMediaPlayer({
     // Build the effective quality label
     const effectiveQuality: StreamingQuality = isHlsMode ? (hlsQuality || 'original') : currentQuality;
 
+    // Suspend only the controls. Switching layouts or opening diagnostics
+    // must not suspend the playing media element.
+    const qualitySelector = !useFallback && displayPhase !== 'error' && displayPhase !== 'failed' && (
+        <LazyFeatureBoundary nonModal>
+            <QualitySelector
+                currentQuality={effectiveQuality}
+                onChange={handleQualityChange}
+                adaptiveMode={adaptiveMode}
+                onToggleAdaptive={() => setAdaptiveMode(!adaptiveMode)}
+                measuredSpeedKbps={measuredKbps}
+                transcodeCapabilities={transcodeCapabilities}
+                variantStates={hlsVariantStates}
+                sourceHeight={sourceHeight}
+            />
+        </LazyFeatureBoundary>
+    );
+
     return (
         <div
             className={`viewer-overlay fixed inset-0 z-[200] animate-in fade-in duration-150 ${isFullscreen ? 'p-0' : 'flex items-center justify-center p-4'}`}
@@ -1129,55 +1138,21 @@ export function AdaptiveMediaPlayer({
 
                     {/* Debug overlay (lower-left, toggle with D key) */}
                     {debugOverlay && (
-                        <div className={`absolute z-40 pointer-events-none ${isFullscreen ? 'bottom-20 left-4' : 'bottom-4 left-4'}`}>
-                            <div className="px-3 py-2 rounded-lg bg-black/80 backdrop-blur-sm border border-white/10 text-[10px] font-mono text-white/80 shadow-xl space-y-1">
-                                <div className="flex items-center gap-2 text-[11px] font-semibold text-white/60 mb-0.5">
-                                    <Activity className="w-3 h-3" />
-                                    {i18n.t('viewer.debug')}
-                                </div>
-                                <div className="flex justify-between gap-4">
-                                    <span className="text-white/40">{i18n.t("playback.speed")}</span>
-                                    <span>{isHlsMode ? '—' : measuredKbps > 999 ? `${(measuredKbps / 1000).toFixed(1)} Mbps` : `${Math.round(measuredKbps)} Kbps`}</span>
-                                </div>
-                                <div className="flex justify-between gap-4">
-                                    <span className="text-white/40">{i18n.t('viewer.cap')}</span>
-                                    <span>{effectiveQuality === 'original' ? i18n.t("settings.unlimited") : `${qualityLabel(effectiveQuality, i18n.t('settings.original'))}${!transcodeCapabilities?.available ? ' (throttle)' : ''}`}</span>
-                                </div>
-                                <div className="flex justify-between gap-4">
-                                    <span className="text-white/40">{i18n.t('viewer.buffered')}</span>
-                                    <span>{debugBufferedSecs.toFixed(1)}s</span>
-                                </div>
-                                <div className="flex justify-between gap-4">
-                                    <span className="text-white/40">{i18n.t('viewer.mode')}</span>
-                                    <span className={isHlsMode ? 'text-emerald-400' : effectiveQuality !== 'original' && !transcodeCapabilities?.available ? 'text-amber-400' : 'text-white/60'}>
-                                        {isHlsMode ? 'HLS' : effectiveQuality !== 'original' && !transcodeCapabilities?.available ? 'Bandwidth capped' : i18n.t("settings.original")}
-                                    </span>
-                                </div>
-                                {(sourceResolution || playingResolution) && (
-                                    <div className="flex justify-between gap-4">
-                                        <span className="text-white/40">{i18n.t("common.size")}</span>
-                                        <span>
-                                            {playingResolution ? `${playingResolution.w}×${playingResolution.h}` : ''}
-                                            {playingResolution && sourceResolution && (playingResolution.w !== sourceResolution.w || playingResolution.h !== sourceResolution.h)
-                                                ? ` (src: ${sourceResolution.w}×${sourceResolution.h})`
-                                                : sourceResolution ? ` ${sourceResolution.w}×${sourceResolution.h}` : ''}
-                                        </span>
-                                    </div>
-                                )}
-                                {/* Clear transcode cache button */}
-                                <div className="pt-1.5 mt-1 border-t border-white/5">
-                                    <button
-                                        onClick={handleClearTranscodeCache}
-                                        disabled={clearingCache}
-                                        className="pointer-events-auto flex items-center gap-1.5 text-[9px] text-red-400/60 hover:text-red-400 transition-colors disabled:opacity-50"
-                                        title={`Clear all transcoded HLS variants for ${file.name}`}
-                                    >
-                                        <Trash2 className="w-3 h-3" />
-                                        {clearingCache ? i18n.t("settings.clearing") : 'Clear Transcodes'}
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
+                        <LazyFeatureBoundary nonModal>
+                            <MediaPlayerStats
+                                videoRef={isHlsMode ? hlsVideoRef : mseVideoRef}
+                                isFullscreen={isFullscreen}
+                                isHlsMode={isHlsMode}
+                                measuredKbps={measuredKbps}
+                                effectiveQuality={effectiveQuality}
+                                canTranscode={!!transcodeCapabilities?.available}
+                                playingResolution={playingResolution}
+                                sourceResolution={sourceResolution}
+                                fileName={file.name}
+                                clearingCache={clearingCache}
+                                onClearCache={handleClearTranscodeCache}
+                            />
+                        </LazyFeatureBoundary>
                     )}
 
                 </div>
@@ -1224,18 +1199,7 @@ export function AdaptiveMediaPlayer({
 
                             <div className="flex items-center gap-2">
                                 {/* Quality selector in fullscreen */}
-                                {!useFallback && (
-                                    <QualitySelector
-                                        currentQuality={effectiveQuality}
-                                        onChange={handleQualityChange}
-                                        adaptiveMode={adaptiveMode}
-                                        onToggleAdaptive={() => setAdaptiveMode(!adaptiveMode)}
-                                        measuredSpeedKbps={measuredKbps}
-                                        transcodeCapabilities={transcodeCapabilities}
-                                        variantStates={hlsVariantStates}
-                                        sourceHeight={sourceHeight}
-                                    />
-                                )}
+                                {qualitySelector}
 
                                 {/* Exit fullscreen */}
                                 <button
@@ -1293,18 +1257,7 @@ export function AdaptiveMediaPlayer({
                         }`}>
                             {isHlsMode ? 'HLS' : effectiveQuality !== 'original' && !transcodeCapabilities?.available ? 'Throttled' : i18n.t("settings.original")}
                         </span>
-                    {!useFallback && displayPhase !== 'error' && displayPhase !== 'failed' && (
-                        <QualitySelector
-                            currentQuality={effectiveQuality}
-                            onChange={handleQualityChange}
-                            adaptiveMode={adaptiveMode}
-                            onToggleAdaptive={() => setAdaptiveMode(!adaptiveMode)}
-                            measuredSpeedKbps={measuredKbps}
-                            transcodeCapabilities={transcodeCapabilities}
-                            variantStates={hlsVariantStates}
-                            sourceHeight={sourceHeight}
-                        />
-                    )}
+                        {qualitySelector}
                     </div>
                 </div>}
 

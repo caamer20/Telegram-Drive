@@ -5,7 +5,7 @@ import type { Settings } from '../types/settings';
 const SETTINGS_FILE = 'settings.json';
 const SETTINGS_KEY = 'settings';
 
-export interface SettingsStore {
+interface SettingsStore {
   get<T>(key: string): Promise<T | null | undefined>;
   set(key: string, value: unknown): Promise<void>;
   save(): Promise<void>;
@@ -43,7 +43,7 @@ export async function resolveLegacyProxyPassword(action: 'import' | 'clear'): Pr
   });
 }
 
-export function mergeStoredSettings(defaults: Settings, stored?: Partial<Settings> | null): Settings {
+function mergeStoredSettings(defaults: Settings, stored?: Partial<Settings> | null): Settings {
   const merged = { ...defaults, ...stored };
   merged.strictUploadOrder = stored?.strictUploadOrder === true;
   merged.showExistingFolderTip = stored?.showExistingFolderTip !== false;

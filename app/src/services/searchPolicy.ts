@@ -10,8 +10,8 @@ const EXTENSIONS_BY_TYPE: Readonly<Record<Exclude<SearchTypeFacet, 'all' | 'othe
   archive: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz'],
 };
 
-export const SMALL_FILE_LIMIT_BYTES = 10 * 1024 * 1024;
-export const MEDIUM_FILE_LIMIT_BYTES = 100 * 1024 * 1024;
+const SMALL_FILE_LIMIT_BYTES = 10 * 1024 * 1024;
+const MEDIUM_FILE_LIMIT_BYTES = 100 * 1024 * 1024;
 export const MILLISECONDS_PER_DAY = 86_400_000;
 
 export function classifyFileExtension(extension: string): Exclude<SearchTypeFacet, 'all'> {

@@ -1,6 +1,13 @@
 @import "tailwindcss";
 
 /* stylelint-disable at-rule-no-unknown */
+/* Black and white stay constant across themes. Inlining them lets Tailwind
+   fold opacity variants without duplicating color-mix fallback rules. */
+@theme inline {
+  --color-black: #000;
+  --color-white: #fff;
+}
+
 /* Quiet Utility semantic theme. Legacy telegram-* tokens remain as aliases so
    stored custom themes and incrementally migrated components keep working. */
 @theme {

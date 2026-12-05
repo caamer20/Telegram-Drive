@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { TelegramFile } from '../types';
-import { DEFAULT_SEARCH_FILTERS, filterAndRankFiles, type FileSearchFilters } from './fileSearch';
+import { DEFAULT_SEARCH_FILTERS, type FileSearchFilters } from './fileSearch';
 import { normalizeListedFile } from './fileListRefresh';
 
 export interface WorkspaceFile extends TelegramFile {
@@ -15,7 +15,7 @@ export interface SavedSearch {
     id: string; name: string; query: string; filters: FileSearchFilters; tags: string[];
     folderKey?: string | null; collectionId?: string | null; favoritesOnly?: boolean;
 }
-export interface WorkspaceSnapshot {
+interface WorkspaceSnapshot {
     ownerId: string;
     files: WorkspaceFile[];
     collections: Collection[];
@@ -86,17 +86,11 @@ export function savedSearchFolder(search: SavedSearch): number | null | 'all' {
     const id = Number(search.folderKey);
     return Number.isSafeInteger(id) && id > 0 ? id : 'all';
 }
-export function workspaceFileKey(file: Pick<TelegramFile, 'id' | 'folder_id'>, fallback: number | null = null): string {
+function workspaceFileKey(file: Pick<TelegramFile, 'id' | 'folder_id'>, fallback: number | null = null): string {
     const folder = file.folder_id === undefined ? fallback : file.folder_id;
     return `${folder === null ? 'saved' : folder}:${file.id}`;
 }
-export function filterWorkspaceFiles(files: WorkspaceFile[], query: string, filters: FileSearchFilters, collection: string | null, tags: string[], folder: number | null | 'all' = 'all'): WorkspaceFile[] {
-    const candidates = files.filter(file => (!collection || file.collectionIds.includes(collection))
-        && tags.every(tag => file.tags.some(value => value.toLocaleLowerCase() === tag.toLocaleLowerCase()))
-        && (folder === 'all' || file.folder_id === folder));
-    return filterAndRankFiles(candidates, query, filters) as WorkspaceFile[];
-}
-export function timelineMonth(file: TelegramFile): string {
+function timelineMonth(file: TelegramFile): string {
     const date = new Date(file.created_at || '');
     return Number.isFinite(date.valueOf()) ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` : 'unknown';
 }

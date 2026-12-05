@@ -1,4 +1,4 @@
-export type HapticTone = 'selection' | 'success' | 'warning' | 'error';
+type HapticTone = 'selection' | 'success' | 'warning' | 'error';
 
 export function triggerHaptic(tone: HapticTone = 'selection') {
   if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;

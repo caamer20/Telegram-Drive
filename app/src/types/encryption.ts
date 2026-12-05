@@ -53,7 +53,7 @@ export interface EncryptionCapabilities {
 
 export type EncryptionCapabilityState = 'loading' | 'ready' | 'blocked' | 'disabled' | 'error';
 
-export interface CryptoInventoryEntry {
+interface CryptoInventoryEntry {
   envelope_version: number;
   file_count: number;
   ciphertext_bytes: number;

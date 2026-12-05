@@ -7,7 +7,7 @@ import {
     type PlaybackFile, type PlaybackMutation, type PlaybackSnapshot,
 } from '../../../services/playbackHistory';
 
-export interface ContinueWatchingShelfProps {
+interface ContinueWatchingShelfProps {
     ownerId: string;
     onPlay: (file: TelegramFile, options?: { restart?: boolean }) => void;
 }

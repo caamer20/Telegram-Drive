@@ -1,15 +1,18 @@
 import {useTranslation} from 'react-i18next';
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { lazy, Suspense, type RefObject, useEffect, useState, useRef, useCallback } from 'react';
 import { X, ChevronLeft, ChevronRight, Maximize2, Minimize2 } from 'lucide-react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { TelegramFile } from '../../../types';
 import { isVideoFile, isAudioFile } from '../../../utils';
-import { AdaptiveMediaPlayer } from './AdaptiveMediaPlayer';
 import { shouldHandleMediaShortcut } from '../../../services/mediaKeyboard';
-import { useDesktopPlayback } from '../../../hooks/useDesktopPlayback';
+import { type DesktopPlayback, useDesktopPlayback } from '../../../hooks/useDesktopPlayback';
 import { PlaybackControls } from '../playback/PlaybackControls';
 import i18n from '../../../i18n';
+
+const AdaptiveMediaPlayer = lazy(() => import('./AdaptiveMediaPlayer').then(module => ({
+    default: module.AdaptiveMediaPlayer,
+})));
 
 interface StreamInfo {
     token: string;
@@ -36,7 +39,8 @@ function isMp4Video(name: string): boolean {
     return name.toLowerCase().endsWith('.mp4');
 }
 
-export function MediaPlayer({ file, onClose, onNext, onPrev, currentIndex, totalItems, activeFolderId, ownerId, restart, onPlayFile, localPath }: MediaPlayerProps) {
+export function MediaPlayer(props: MediaPlayerProps) {
+    const { file, activeFolderId, ownerId, restart, onPlayFile, localPath } = props;
     useTranslation();
     const [streamInfo, setStreamInfo] = useState<StreamInfo | null>(null);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -102,14 +106,54 @@ export function MediaPlayer({ file, onClose, onNext, onPrev, currentIndex, total
         ? `${streamInfo.base_url}/stream/${folderIdParam}/${file.id}?token=${encodeURIComponent(streamInfo.token)}${streamCredential}`
         : null;
 
+    // Only remote MP4s need the adaptive player and MP4 parser. While they
+    // load, keep navigation available without starting a second stream.
+    const adaptiveUrl = !localPath && isMp4Video(file.name) ? streamUrl : null;
+    const nativePlayer = (
+        <NativeMediaPlayer
+            {...props}
+            streamUrl={adaptiveUrl ? null : streamUrl}
+            playback={playback}
+            containerRef={containerRef}
+            isFullscreen={isFullscreen}
+            toggleFullscreen={toggleFullscreen}
+        />
+    );
+    if (!adaptiveUrl) return nativePlayer;
+    return (
+        <Suspense fallback={nativePlayer}>
+            <AdaptiveMediaPlayer
+                file={file}
+                streamUrl={adaptiveUrl}
+                activeFolderId={sourceFolder}
+                onClose={props.onClose}
+                onNext={props.onNext}
+                onPrev={props.onPrev}
+                currentIndex={props.currentIndex}
+                totalItems={props.totalItems}
+                playback={playback}
+            />
+        </Suspense>
+    );
+}
+
+interface NativeMediaPlayerProps extends MediaPlayerProps {
+    streamUrl: string | null;
+    playback: DesktopPlayback;
+    containerRef: RefObject<HTMLDivElement | null>;
+    isFullscreen: boolean;
+    toggleFullscreen: () => Promise<void>;
+}
+
+function NativeMediaPlayer({
+    file, onClose, onNext, onPrev, currentIndex, totalItems, localPath,
+    streamUrl, playback, containerRef, isFullscreen, toggleFullscreen,
+}: NativeMediaPlayerProps) {
     const isVideo = isVideoFile(file.name);
     const isAudio = isAudioFile(file.name);
-    const isMp4 = isMp4Video(file.name);
 
+    // This listener unmounts when the adaptive player takes over.
     useEffect(() => {
-        // The adaptive child owns its own controls. Keeping this listener alive
-        // while it is mounted toggles playback twice for a single keypress.
-        if (isMp4 && streamUrl && !localPath) return;
         const handleKeyDown = (e: KeyboardEvent) => {
             if (!shouldHandleMediaShortcut(e)) return;
 
@@ -156,24 +200,7 @@ export function MediaPlayer({ file, onClose, onNext, onPrev, currentIndex, total
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [isMp4, streamUrl, localPath, onClose, onNext, onPrev, toggleFullscreen]);
-
-    // MP4 files: use adaptive streaming with quality controls + throttling
-    if (isMp4 && streamUrl && !localPath) {
-        return (
-            <AdaptiveMediaPlayer
-                file={file}
-                streamUrl={streamUrl}
-                activeFolderId={sourceFolder}
-                onClose={onClose}
-                onNext={onNext}
-                onPrev={onPrev}
-                currentIndex={currentIndex}
-                totalItems={totalItems}
-                playback={playback}
-            />
-        );
-    }
+    }, [containerRef, onClose, onNext, onPrev, toggleFullscreen]);
 
     return (
         <div className={`viewer-overlay fixed inset-0 z-[200] animate-in fade-in duration-150 ${isFullscreen ? 'p-0' : 'flex items-center justify-center p-4'}`} onClick={onClose}>

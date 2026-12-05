@@ -19,7 +19,7 @@ function usesNativeArrow(element: HTMLElement, key: string): boolean {
   return ['number','range','date','datetime-local','month','week','time','radio'].includes(element.type);
 }
 
-export function findSpatialCandidate(
+function findSpatialCandidate(
   current: DOMRect,
   candidates: Array<{ element: HTMLElement; rect: DOMRect }>,
   direction: Direction,

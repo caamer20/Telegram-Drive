@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export interface InstallationInfo {
+interface InstallationInfo {
     managedByPackageManager: boolean;
     packageManager: 'pacman' | null;
 }

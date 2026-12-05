@@ -32,7 +32,7 @@ function normalized(value: string): string {
 }
 
 /** Returns a lower score for a better fuzzy match, or null when not matched. */
-export function fuzzyScore(name: string, query: string): number | null {
+function fuzzyScore(name: string, query: string): number | null {
     const candidate = normalized(name);
     const needle = normalized(query.trim());
     if (!needle) return 0;

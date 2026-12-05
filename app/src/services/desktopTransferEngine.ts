@@ -55,7 +55,7 @@ export interface DesktopTransferJob {
     updatedAt: number;
 }
 
-export interface DesktopTransferRequest {
+interface DesktopTransferRequest {
     id: string;
     ownerId?: string | null;
     direction: TransferDirection;

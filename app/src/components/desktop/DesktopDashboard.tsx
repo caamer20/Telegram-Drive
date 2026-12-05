@@ -29,13 +29,12 @@ import { formatBytes, isMediaFile, isPdfFile, isArchiveFile, isImageFile, copyTo
 import { Sidebar } from './dashboard/Sidebar';
 import { TopBar } from './dashboard/TopBar';
 import { FileExplorer, type SortDirection, type SortField } from './dashboard/FileExplorer';
-import { TransferCenter } from './dashboard/TransferCenter';
 import { ExternalDropBlocker } from './dashboard/ExternalDropBlocker';
 import type { SettingsTab } from './dashboard/SettingsModal';
 import { DesktopAdBanner } from './dashboard/DesktopAdBanner';
 import { LazyFeatureBoundary } from '../shared/LazyFeatureBoundary';
 import { SyncDashboard } from './sync/SyncDashboard';
-import { Files, Link, Copy, Check, X, Loader2, Share2 } from 'lucide-react';
+import { Files } from 'lucide-react';
 
 // Hooks
 import { useTelegramConnection } from '../../hooks/useTelegramConnection';
@@ -57,6 +56,8 @@ import { fileQueryKey, invalidateFolderFileQueries, refreshFolderFiles, updateFi
 import { getAdjacentPreview, previewFileKey, samePreviewFile as sameFile } from '../../services/previewNavigation';
 import i18n from '../../i18n';
 
+const LazyTransferCenter = lazy(() => import('./dashboard/TransferCenter').then(module => ({ default: module.TransferCenter })));
+const LazyBulkShareResults = lazy(() => import('./dashboard/BulkShareResults').then(module => ({ default: module.BulkShareResults })));
 const LazyRenameFolderModal = lazy(() => import('./dashboard/RenameFolderModal').then(module => ({ default: module.RenameFolderModal })));
 const LazyShareDialog = lazy(() => import('./dashboard/ShareDialog').then(module => ({ default: module.ShareDialog })));
 const RemoteUploadModal = lazy(() => import('./dashboard/RemoteUploadModal').then(module => ({ default: module.RemoteUploadModal })));
@@ -362,6 +363,11 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
 
     const { uploadQueue, handleManualUpload, handleFolderUpload, handleDropUpload, handleUrlUpload, clearFinished: clearUploads, cancelAll: cancelUploads, pauseAll: pauseUploads, resumeAll: resumeUploads, cancelItem: cancelUploadItem, retryItem: retryUploadItem, retryFailed: retryFailedUploads, retryingFailed: retryingFailedUploads } = useFileUpload(activeFolderId, store, undefined, undefined, accountId ?? undefined);
     const { downloadQueue, queueDownload, queueBulkDownload, clearFinished: clearDownloads, cancelAll: cancelDownloads, pauseAll: pauseDownloads, resumeAll: resumeDownloads, cancelItem: cancelDownloadItem, retryItem: retryDownloadItem } = useFileDownload(store, undefined, undefined, accountId ?? undefined);
+
+    // Keep the user's sort and expanded state across empty queues. Native
+    // navigation can also request the panel before any transfers arrive.
+    const transferCenterRequested = useRef(false);
+    if (transferCenterOpenRequest || uploadQueue.length || downloadQueue.length) transferCenterRequested.current = true;
 
     useEffect(() => {
         if (!settingsLoaded || !accountId || driveGuideProgressFor(settings, accountId)) return;
@@ -1177,26 +1183,30 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             )}
 
 
-            <TransferCenter
-                openRequest={transferCenterOpenRequest}
-                uploads={uploadQueue}
-                downloads={downloadQueue}
-                folders={folders}
-                onClearUploads={clearUploads}
-                onCancelUploads={cancelUploads}
-                onPauseUploads={pauseUploads}
-                onResumeUploads={resumeUploads}
-                onCancelUpload={cancelUploadItem}
-                onRetryUpload={retryUploadItem}
-                onRetryFailedUploads={() => void retryFailedUploads()}
-                retryingFailedUploads={retryingFailedUploads}
-                onClearDownloads={clearDownloads}
-                onCancelDownloads={cancelDownloads}
-                onPauseDownloads={pauseDownloads}
-                onResumeDownloads={resumeDownloads}
-                onCancelDownload={cancelDownloadItem}
-                onRetryDownload={retryDownloadItem}
-            />
+            {transferCenterRequested.current && (
+                <LazyFeatureBoundary nonModal>
+                    <LazyTransferCenter
+                        openRequest={transferCenterOpenRequest}
+                        uploads={uploadQueue}
+                        downloads={downloadQueue}
+                        folders={folders}
+                        onClearUploads={clearUploads}
+                        onCancelUploads={cancelUploads}
+                        onPauseUploads={pauseUploads}
+                        onResumeUploads={resumeUploads}
+                        onCancelUpload={cancelUploadItem}
+                        onRetryUpload={retryUploadItem}
+                        onRetryFailedUploads={() => void retryFailedUploads()}
+                        retryingFailedUploads={retryingFailedUploads}
+                        onClearDownloads={clearDownloads}
+                        onCancelDownloads={cancelDownloads}
+                        onPauseDownloads={pauseDownloads}
+                        onResumeDownloads={resumeDownloads}
+                        onCancelDownload={cancelDownloadItem}
+                        onRetryDownload={retryDownloadItem}
+                    />
+                </LazyFeatureBoundary>
+            )}
 
             {settingsModuleRequested.current && (
                 <LazyFeatureBoundary>
@@ -1295,81 +1305,17 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 /></LazyFeatureBoundary>
             )}
 
-            {/* Bulk Share Results Modal */}
             {bulkShareLinks && (
-                <div
-                    className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm"
-                    onClick={() => setBulkShareLinks(null)}
-                >
-                    <div
-                        className="bg-telegram-surface border border-telegram-border rounded-xl w-[500px] max-h-[70vh] shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150"
-                        onClick={e => e.stopPropagation()}
-                    >
-                        <div className="p-4 border-b border-telegram-border flex items-center justify-between">
-                            <h3 className="text-telegram-text font-medium flex items-center gap-2">
-                                <Link className="w-5 h-5 text-telegram-primary" />
-                                {i18n.t('common.action_count', { action: i18n.t('files.share_link'), count: bulkShareLinks.length })}
-                            </h3>
-                            <button onClick={() => setBulkShareLinks(null)} className="text-telegram-subtext hover:text-telegram-text">
-                                <X className="w-5 h-5" />
-                            </button>
-                        </div>
-
-                        {bulkShareLoading ? (
-                            <div className="flex flex-col items-center justify-center py-16 space-y-3">
-                                <Loader2 className="w-8 h-8 text-telegram-primary animate-spin" />
-                                <p className="text-sm text-telegram-subtext">{i18n.t('navigation_copy.generating_links')}</p>
-                            </div>
-                        ) : (
-                            <div className="flex-1 overflow-y-auto p-4 space-y-2 min-h-0">
-                                {bulkShareLinks.map(({ file, link }) => {
-                                    const isCopied = bulkShareCopied.has(link);
-                                    return (
-                                        <div
-                                            key={file.id}
-                                            className="p-3 rounded-lg bg-telegram-hover/30 border border-telegram-border/30 space-y-2"
-                                        >
-                                            <p className="text-xs font-semibold text-telegram-text truncate">{file.name}</p>
-                                            <div className="flex gap-2">
-                                                <input
-                                                    type="text"
-                                                    readOnly
-                                                    value={link}
-                                                    className="flex-1 bg-telegram-bg border border-telegram-border rounded-lg px-2.5 py-1.5 text-xs text-telegram-text focus:outline-none select-all truncate"
-                                                />
-                                                <button
-                                                    onClick={() => handleCopyBulkLink(link)}
-                                                    className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-center transition-all flex-shrink-0 ${
-                                                        isCopied
-                                                            ? 'bg-emerald-500 border-emerald-500 text-white'
-                                                            : 'bg-telegram-hover border-telegram-border text-telegram-text hover:bg-white/10'
-                                                    }`}
-                                                >
-                                                    {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                                                </button>
-                                                {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
-                                                    <button
-                                                        onClick={() => handleNativeShareBulkLink(file, link)}
-                                                        className="px-2.5 py-1.5 rounded-lg bg-telegram-primary/20 hover:bg-telegram-primary/30 text-telegram-primary border border-telegram-primary/30 transition-all flex items-center justify-center flex-shrink-0"
-                                                    >
-                                                        <Share2 className="w-3.5 h-3.5" />
-                                                    </button>
-                                                )}
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        )}
-
-                        <button
-                            onClick={() => setBulkShareLinks(null)}
-                            className="w-full px-4 py-2.5 border-t border-telegram-border bg-telegram-hover/20 hover:bg-telegram-hover/40 text-telegram-text text-sm font-medium transition-colors"
-                        >
-                            {i18n.t("settings.done")}
-                        </button>
-                    </div>
-                </div>
+                <LazyFeatureBoundary>
+                    <LazyBulkShareResults
+                        links={bulkShareLinks}
+                        loading={bulkShareLoading}
+                        copied={bulkShareCopied}
+                        onClose={() => setBulkShareLinks(null)}
+                        onCopy={handleCopyBulkLink}
+                        onShare={handleNativeShareBulkLink}
+                    />
+                </LazyFeatureBoundary>
             )}
                 <DragOverlay dropAnimation={null}>
                     {internalDrag && internalDrag.ownerId === accountId && (

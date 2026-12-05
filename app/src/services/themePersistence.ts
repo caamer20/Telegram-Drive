@@ -12,7 +12,7 @@ function storageOrDefault(storage?: Storage): Storage | null {
   return typeof localStorage === 'undefined' ? null : localStorage;
 }
 
-export function readStorageValue(key: string, storage?: Storage): string | null {
+function readStorageValue(key: string, storage?: Storage): string | null {
   try {
     return storageOrDefault(storage)?.getItem(key) ?? null;
   } catch {
@@ -20,7 +20,7 @@ export function readStorageValue(key: string, storage?: Storage): string | null 
   }
 }
 
-export function writeStorageValue(key: string, value: string, storage?: Storage): void {
+function writeStorageValue(key: string, value: string, storage?: Storage): void {
   try {
     storageOrDefault(storage)?.setItem(key, value);
   } catch {

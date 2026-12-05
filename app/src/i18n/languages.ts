@@ -2,7 +2,7 @@ export type SupportedLanguage = 'en' | 'es' | 'ru' | 'uk-UA' | 'pl-PL' | 'fa-IR'
 
 export type LanguagePreference = 'system' | SupportedLanguage;
 
-export interface LanguageInfo {
+interface LanguageInfo {
   code: SupportedLanguage;
   nativeLabel: string;
   englishLabel: string;

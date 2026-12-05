@@ -33,9 +33,9 @@ export interface QueueItem {
   videoFilenameCaption?: boolean;
 }
 
-export type DroppedPathRejectionReason = 'directory' | 'missing' | 'unreadable' | 'unsupported';
+type DroppedPathRejectionReason = 'directory' | 'missing' | 'unreadable' | 'unsupported';
 
-export interface DroppedPathRejection {
+interface DroppedPathRejection {
   path: string;
   reason: DroppedPathRejectionReason;
 }

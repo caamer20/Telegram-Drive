@@ -40,7 +40,7 @@ interface Mp4MovieInfo {
     brands: string[];
 }
 
-export type PlayerPhase =
+type PlayerPhase =
     | 'initializing'
     | 'loading'
     | 'ready'
@@ -140,7 +140,7 @@ function hasMovieHeaderChild(view: DataView, start: number, end: number): boolea
     return false;
 }
 
-export function extractMoovAtom(
+function extractMoovAtom(
     data: ArrayBuffer,
     dataOffset: number,
 ): { moovData: ArrayBuffer; moovOffset: number } | null {
@@ -188,7 +188,7 @@ function mseSupported(): boolean {
     return typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E,mp4a.40.2"');
 }
 
-export interface UseAdaptiveStreamingResult {
+interface UseAdaptiveStreamingResult {
     videoRef: React.RefObject<HTMLVideoElement | null>;
     phase: PlayerPhase;
     error: string | null;

@@ -12,7 +12,7 @@ let owner: string | null = null;
 let measuring = 0;
 const measurementQueue: Array<() => void> = [];
 
-export const getImageCacheKey = (fileId: number, folderId?: number | null): string =>
+const getImageCacheKey = (fileId: number, folderId?: number | null): string =>
     JSON.stringify([owner, folderId ?? 'home', fileId]);
 const keyFor = (variant: Variant, fileId: number, folderId?: number | null) => `${variant}:${getImageCacheKey(fileId, folderId)}`;
 const normalizeAssetSource = (value: string): string => /^(?:data:|blob:|asset:|https?:)/i.test(value) ? value : convertFileSrc(value);

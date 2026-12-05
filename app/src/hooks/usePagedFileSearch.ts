@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { TelegramFile } from '../types';
 
-export interface SearchPage<Cursor, File extends TelegramFile = TelegramFile> {
+interface SearchPage<Cursor, File extends TelegramFile = TelegramFile> {
     files: File[];
     next: Cursor | null;
     complete: boolean;

@@ -3,7 +3,7 @@ import type { VideoUploadMode } from '../types/settings';
 
 const TELEGRAM_MEDIA_VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'mov']);
 
-export function supportsTelegramMediaUpload(path: string): boolean {
+function supportsTelegramMediaUpload(path: string): boolean {
   const cleanPath = path.split(/[?#]/, 1)[0];
   const extension = cleanPath.split('.').pop()?.toLowerCase();
   return Boolean(extension && TELEGRAM_MEDIA_VIDEO_EXTENSIONS.has(extension));

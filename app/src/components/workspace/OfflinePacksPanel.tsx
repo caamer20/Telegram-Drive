@@ -8,7 +8,7 @@ import { formatBytes } from '../../utils';
 
 const ExportPackButton = lazy(() => import('./ExportPackButton'));
 
-export interface OfflinePacksPanelProps {
+interface OfflinePacksPanelProps {
   ownerId: string;
   selectedFiles: WorkspaceFile[];
   collectionName?: string;
