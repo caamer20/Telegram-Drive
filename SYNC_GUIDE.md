@@ -12,7 +12,7 @@ Telegram Drive compares three snapshots for every mapping:
 
 The Synced Tree is the safety anchor. A missing remote tree caused by an offline session or network failure is never treated as a set of deletions: reconciliation stops until Telegram can provide a valid remote snapshot. When both the local and remote versions changed since the Synced Tree, Telegram Drive records a conflict instead of overwriting either version.
 
-As an additional guard, a plan that would delete more than half of the Synced Tree is aborted. The files remain untouched, the sync status shows a warning, and the event is written to the sync log.
+As an additional guard, a plan that would delete at least two files and more than half of the Synced Tree is aborted. With deletion propagation enabled, removing the only file in a one-file mapping is allowed. Removing both files in a two-file mapping pauses sync. The files remain untouched, the sync status shows a warning, and the event is written to the sync log.
 
 ## Transfer safety and limits
 

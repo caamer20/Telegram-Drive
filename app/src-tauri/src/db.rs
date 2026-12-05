@@ -1,3 +1,4 @@
+pub(crate) use crate::crypto::registry::transaction;
 use crate::db_migrations;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -183,6 +184,22 @@ pub(crate) fn init_db_at(dir: &std::path::Path) -> Result<DbConnection, String> 
             .map_err(|error| error.to_string())
     })?;
 
+    // Per-connection setting. Never change a legacy database before schema
+    // inspection and its verified backup. Existing violations can still be
+    // repaired below, once both parent tables are known to exist.
+    conn.execute("PRAGMA foreign_keys = ON")
+        .map_err(|e| e.to_string())?;
+    let enforced = {
+        let mut query = conn
+            .prepare("PRAGMA foreign_keys")
+            .map_err(|e| e.to_string())?;
+        query.next().map_err(|e| e.to_string())? == sqlite::State::Row
+            && query.read::<i64, _>(0).map_err(|e| e.to_string())? == 1
+    };
+    if !enforced {
+        return Err("Database foreign-key enforcement is unavailable".into());
+    }
+
     // Run migration (also with retry for locked-database scenarios)
     {
         let mut last_err = String::new();
@@ -296,8 +313,7 @@ pub(crate) fn init_db_at(dir: &std::path::Path) -> Result<DbConnection, String> 
     }
 
     // Record an application-wide baseline only after the existing, additive
-    // initialization paths have completed. This release does not rename,
-    // remove, or rewrite user records.
+    // initialization paths have completed.
     {
         let mut last_err = String::new();
         for attempt in 0..MAX_DB_INIT_RETRIES {
@@ -439,6 +455,20 @@ pub(crate) fn init_db_at(dir: &std::path::Path) -> Result<DbConnection, String> 
 
     retry_initialization_step("share ownership migration", || {
         db_migrations::install_share_ownership(&conn)
+    })?;
+
+    // Before FK enforcement an older writer could leave baselines with no
+    // mapping, or a folder assigned to a deleted group. The repair is
+    // idempotent. Preserve every mapped baseline and every folder.
+    retry_initialization_step("foreign-key repair", || {
+        transaction(&conn, || {
+            conn.execute(
+                "DELETE FROM sync_state WHERE pair_id NOT IN (SELECT id FROM sync_pairs);
+             UPDATE folder_metadata SET group_id=NULL
+             WHERE group_id IS NOT NULL AND group_id NOT IN (SELECT id FROM groups);",
+            )
+            .map_err(|e| e.to_string())
+        })
     })?;
 
     log::info!("SQLite database initialized successfully using sqlite crate.");

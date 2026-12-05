@@ -577,6 +577,8 @@ fn plan_unchecked(
     operations
 }
 
+const MIN_MASS_DELETION_COUNT: usize = 2;
+
 pub fn enforce_mass_deletion(
     operations: Vec<SyncOperation>,
     synced: &SyncedTree,
@@ -585,7 +587,7 @@ pub fn enforce_mass_deletion(
         .iter()
         .filter(|operation| operation.is_delete())
         .count();
-    if !synced.is_empty() && deletes.saturating_mul(2) > synced.len() {
+    if deletes >= MIN_MASS_DELETION_COUNT && deletes.saturating_mul(2) > synced.len() {
         return Err(SyncError::MassDeletionProtection {
             deletes,
             synced_files: synced.len(),

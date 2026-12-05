@@ -49,6 +49,8 @@ mod profiles;
 mod remote_upload;
 #[path = "native_e2e/sync_paths.rs"]
 mod sync_paths;
+#[path = "native_e2e/sync_transactions.rs"]
+mod sync_transactions;
 #[path = "native_e2e/upload_order.rs"]
 mod upload_order;
 
