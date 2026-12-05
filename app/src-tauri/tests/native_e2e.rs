@@ -23,6 +23,9 @@ mod export_journal;
 #[path = "native_e2e/integrations.rs"]
 mod integrations;
 #[cfg(unix)]
+#[path = "native_e2e/local_staging.rs"]
+mod local_staging;
+#[cfg(unix)]
 #[path = "native_e2e/multipart.rs"]
 mod multipart;
 #[cfg(unix)]
@@ -105,6 +108,9 @@ impl Backend {
                 .env("XDG_DATA_HOME", root.join("data"))
                 .env("XDG_CACHE_HOME", root.join("cache"))
                 .env("XDG_CONFIG_HOME", root.join("config"));
+        }
+        if root.join("rest-scratch").is_dir() {
+            command.env("TMPDIR", root.join("rest-scratch"));
         }
         if root.join(".native-e2e-timezone").exists() {
             command.env(

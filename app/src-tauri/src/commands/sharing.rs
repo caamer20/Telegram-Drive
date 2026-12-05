@@ -65,6 +65,9 @@ pub async fn cmd_create_share(
     db_pool: State<'_, DbConnection>,
     state: State<'_, TelegramState>,
 ) -> Result<ShareInfo, String> {
+    if expiry_hours.is_some_and(|hours| !(1..=87_600).contains(&hours)) {
+        return Err("INVALID_EXPIRY: Choose 1 to 87600 hours, or no expiry".into());
+    }
     let root = app
         .path()
         .app_data_dir()
@@ -99,7 +102,14 @@ pub async fn cmd_create_share(
     account.validate()?;
     let token = generate_share_token();
     let created_at = crate::app_time::unix_seconds();
-    let expires_at = expiry_hours.map(|hours| created_at + hours * 3600);
+    let expires_at = expiry_hours
+        .map(|hours| {
+            hours
+                .checked_mul(3600)
+                .and_then(|seconds| created_at.checked_add(seconds))
+                .ok_or("INVALID_EXPIRY: Share expiry is out of range")
+        })
+        .transpose()?;
     let password = validate_share_password(password)?;
     // Bcrypt is deliberately completed on a blocking worker before the SQLite
     // connection is acquired, so expensive password work cannot hold the DB lock.

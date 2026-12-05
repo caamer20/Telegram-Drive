@@ -1,6 +1,6 @@
 use crate::api_catalog::{self, ApiFile, CatalogError};
 use crate::bandwidth::{BandwidthManager, BandwidthReservation};
-use crate::commands::fs::{move_files, MoveFailure};
+use crate::commands::fs::{move_files, MoveFailure, PartialFileGuard as TempFileGuard};
 use crate::commands::preview::THUMBNAIL_EXTS;
 use crate::commands::utils::{map_error, media_size, resolve_peer};
 use crate::commands::TelegramState;
@@ -334,7 +334,7 @@ async fn api_protected_response(
 struct CleanupStream {
     account: crate::workspace::AccountGuard,
     file: tokio::fs::File,
-    path: std::path::PathBuf,
+    _stage: TempFileGuard,
 }
 
 impl futures::Stream for CleanupStream {
@@ -369,15 +369,6 @@ impl futures::Stream for CleanupStream {
             Poll::Ready(Err(e)) => Poll::Ready(Some(Err(e))),
             Poll::Pending => Poll::Pending,
         }
-    }
-}
-
-impl Drop for CleanupStream {
-    fn drop(&mut self) {
-        let path = self.path.clone();
-        tokio::spawn(async move {
-            let _ = tokio::fs::remove_file(path).await;
-        });
     }
 }
 
@@ -941,14 +932,11 @@ fn archive_entry_name(name: String, used: &mut HashSet<String>) -> String {
 fn spawn_archive_writer(
     path: std::path::PathBuf,
     mut parts: tokio::sync::mpsc::Receiver<ArchivePart>,
-) -> tokio::task::JoinHandle<Result<(), String>> {
+) -> tokio::task::JoinHandle<Result<TempFileGuard, String>> {
     tokio::task::spawn_blocking(move || {
-        // `create_new` refuses to reuse an existing name instead of truncating it.
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| format!("ZIP_CREATE_FAILED: {}", e))?;
+        let file = crate::commands::fs::create_private_partial_file(&path)
+            .map_err(|e| format!("ZIP_CREATE_FAILED: {e}"))?;
+        let guard = TempFileGuard::new(path);
         let mut zip = zip::ZipWriter::new(file);
         while let Some(part) = parts.blocking_recv() {
             match part {
@@ -967,7 +955,7 @@ fn spawn_archive_writer(
         }
         zip.finish()
             .map_err(|e| format!("ZIP_FINISH_FAILED: {}", e))?;
-        Ok(())
+        Ok(guard)
     })
 }
 
@@ -1079,7 +1067,7 @@ async fn api_bulk_files(
             let mut names = HashSet::new();
             let mut selected = Vec::new();
             for mid in &ids {
-                let messages = match client.get_messages_by_id(&peer, &[*mid]).await {
+                let messages = match crate::commands::fs::mutation_messages(&client, &peer, &[*mid]).await {
                     Ok(m) => m,
                     Err(error) => {
                         return json_error(
@@ -1163,7 +1151,17 @@ async fn api_bulk_files(
                 let mut download_iter = client.iter_download(media);
                 let chunk_account = account.clone();
                 let chunk_network=net_config.clone();
+                #[cfg(feature = "native-e2e")]
+                let fixture = crate::native_e2e::multipart::lookup(&client, &peer, &[*mid])
+                    .and_then(|rows| rows.into_iter().flatten().next())
+                    .and_then(|message| crate::native_e2e::multipart::read(&peer, &message));
                 let chunks = async_stream::try_stream! {
+                    #[cfg(feature = "native-e2e")]
+                    if let Some(bytes) = fixture {
+                        yield bytes?;
+                        crate::native_e2e::multipart::wait_for_read(*mid).await?;
+                        return;
+                    }
                     while let Some(chunk) = download_iter.next().await.map_err(|error| error.to_string())? {
                         chunk_account.validate()?;
                         chunk_network.pacer.wait(&chunk_network,crate::traffic::Direction::Download,chunk.len(),||chunk_account.validate()).await?;
@@ -1193,16 +1191,16 @@ async fn api_bulk_files(
             }
             drop(parts);
             let written = writer.await;
-            let failure = failure.or_else(|| match written {
-                Ok(Ok(())) => None,
-                Ok(Err(e)) => Some(json_error("ARCHIVE_FAILED", &e, 500)),
-                Err(e) => Some(json_error("ARCHIVE_PANIC", &e.to_string(), 500)),
-            });
             if let Some(failure) = failure {
-                let _ = tokio::fs::remove_file(&temp_zip_path).await;
                 return failure;
             }
-
+            // The writer owns cleanup until it finishes. Transfer that same
+            // guard to the HTTP body only after the final account check.
+            let stage = match written {
+                Ok(Ok(guard)) => guard,
+                Ok(Err(e)) => return json_error("ARCHIVE_FAILED", &e, 500),
+                Err(e) => return json_error("ARCHIVE_PANIC", &e.to_string(), 500),
+            };
             let file = match tokio::fs::File::open(&temp_zip_path).await {
                 Ok(f) => f,
                 Err(e) => return json_error("OPEN_ZIP_FAILED", &e.to_string(), 500),
@@ -1213,7 +1211,7 @@ async fn api_bulk_files(
             let stream = CleanupStream {
                 account: account.clone(),
                 file,
-                path: temp_zip_path,
+                _stage: stage,
             };
 
             return HttpResponse::Ok()
@@ -1684,16 +1682,11 @@ async fn api_upload_file(
         rand::random::<u64>(),
         rand::random::<u64>()
     ));
-    // `create_new` refuses to reuse an existing name instead of truncating it.
-    let mut file = match tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp_path)
-        .await
-    {
-        Ok(f) => f,
-        Err(e) => return json_error("TEMP_FILE_CREATE_FAILED", &e.to_string(), 500),
+    let (file, _stage) = match crate::temp_artifacts::create_staging_file(temp_path.clone()).await {
+        Ok(value) => value,
+        Err(e) => return json_error("TEMP_FILE_CREATE_FAILED", &e, 500),
     };
+    let mut file = tokio::fs::File::from_std(file);
 
     let mut folder_id: Option<i64> = None;
     let mut filename = "file".to_string();
@@ -1707,7 +1700,6 @@ async fn api_upload_file(
             Ok(Some(field)) => field,
             Ok(None) => break,
             Err(error) => {
-                let _ = tokio::fs::remove_file(&temp_path).await;
                 return json_error("INVALID_MULTIPART", &error.to_string(), 400);
             }
         };
@@ -1718,7 +1710,6 @@ async fn api_upload_file(
 
         if name == "file" {
             if file_seen {
-                let _ = tokio::fs::remove_file(&temp_path).await;
                 return json_error("MULTIPLE_FILES", "Upload exactly one file per request", 400);
             }
             file_seen = true;
@@ -1727,7 +1718,6 @@ async fn api_upload_file(
                 if crate::multipart::classify(&filename, &filename)
                     != crate::multipart::Kind::Ordinary
                 {
-                    let _ = tokio::fs::remove_file(&temp_path).await;
                     return multipart_unavailable();
                 }
             }
@@ -1736,14 +1726,12 @@ async fn api_upload_file(
                 let data = match chunk {
                     Ok(d) => d,
                     Err(e) => {
-                        let _ = tokio::fs::remove_file(&temp_path).await;
                         return json_error("READ_ERROR", &e.to_string(), 400);
                     }
                 };
                 file_size = match file_size.checked_add(data.len() as u64) {
                     Some(total) if total <= TELEGRAM_MAX_FILE_SIZE => total,
                     _ => {
-                        let _ = tokio::fs::remove_file(&temp_path).await;
                         return json_error(
                             crate::error_codes::FILE_TOO_LARGE,
                             "File exceeds Telegram's upload size limit",
@@ -1752,13 +1740,11 @@ async fn api_upload_file(
                     }
                 };
                 if let Err(e) = file.write_all(&data).await {
-                    let _ = tokio::fs::remove_file(&temp_path).await;
                     return json_error("WRITE_ERROR", &e.to_string(), 500);
                 }
             }
         } else if name == "folder_id" {
             if folder_seen {
-                let _ = tokio::fs::remove_file(&temp_path).await;
                 return json_error("DUPLICATE_FOLDER_ID", "folder_id may be provided once", 400);
             }
             folder_seen = true;
@@ -1767,12 +1753,10 @@ async fn api_upload_file(
                 let data = match chunk {
                     Ok(d) => d,
                     Err(e) => {
-                        let _ = tokio::fs::remove_file(&temp_path).await;
                         return json_error("READ_ERROR", &e.to_string(), 400);
                     }
                 };
                 if bytes.len().saturating_add(data.len()) > MAX_MULTIPART_METADATA_BYTES {
-                    let _ = tokio::fs::remove_file(&temp_path).await;
                     return json_error("INVALID_FOLDER_ID", "folder_id is too long", 400);
                 }
                 bytes.extend_from_slice(&data);
@@ -1782,7 +1766,6 @@ async fn api_upload_file(
                 folder_id = match val_str.parse::<i64>() {
                     Ok(id) => Some(id),
                     Err(_) => {
-                        let _ = tokio::fs::remove_file(&temp_path).await;
                         return json_error(
                             "INVALID_FOLDER_ID",
                             "folder_id must be an integer",
@@ -1792,7 +1775,6 @@ async fn api_upload_file(
                 };
             }
         } else {
-            let _ = tokio::fs::remove_file(&temp_path).await;
             return json_error(
                 "UNKNOWN_MULTIPART_FIELD",
                 "Only file and folder_id fields are accepted",
@@ -1802,12 +1784,10 @@ async fn api_upload_file(
     }
 
     if !file_seen {
-        let _ = tokio::fs::remove_file(&temp_path).await;
         return json_error("FILE_REQUIRED", "A multipart file field is required", 400);
     }
 
     if let Err(e) = file.flush().await {
-        let _ = tokio::fs::remove_file(&temp_path).await;
         return json_error("WRITE_ERROR", &e.to_string(), 500);
     }
     drop(file);
@@ -1815,12 +1795,10 @@ async fn api_upload_file(
     let persisted_size = match tokio::fs::metadata(&temp_path).await {
         Ok(m) => m.len(),
         Err(e) => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
             return json_error("METADATA_ERROR", &e.to_string(), 500);
         }
     };
     if persisted_size != file_size {
-        let _ = tokio::fs::remove_file(&temp_path).await;
         return json_error("SIZE_MISMATCH", "Upload staging size did not match", 500);
     }
 
@@ -1828,7 +1806,6 @@ async fn api_upload_file(
         match BandwidthReservation::upload(bw_manager.get_ref().clone(), file_size) {
             Ok(reservation) => reservation,
             Err(error) => {
-                let _ = tokio::fs::remove_file(&temp_path).await;
                 return json_error(crate::error_codes::BANDWIDTH_LIMIT, &error, 400);
             }
         };
@@ -1836,7 +1813,6 @@ async fn api_upload_file(
     let peer = match resolve_peer(&client, folder_id, &tg_state.peer_cache).await {
         Ok(p) => p,
         Err(e) => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
             return json_error("PEER_ERROR", &e, 400);
         }
     };
@@ -1844,14 +1820,12 @@ async fn api_upload_file(
     let open_file = match tokio::fs::File::open(&temp_path).await {
         Ok(f) => f,
         Err(e) => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
             return json_error("OPEN_ERROR", &e.to_string(), 500);
         }
     };
 
     // The request body took time to arrive; the account may have changed.
     if let Some(error) = api_scope_error(&account) {
-        let _ = tokio::fs::remove_file(&temp_path).await;
         return error;
     }
     let open_file = crate::traffic::Reader::new(
@@ -1871,7 +1845,6 @@ async fn api_upload_file(
     let uploaded_file = match upload_res {
         Ok(uf) => uf,
         Err(e) => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
             return json_error("UPLOAD_FAILED", &map_error(e), 500);
         }
     };
@@ -1888,7 +1861,6 @@ async fn api_upload_file(
     for attempt in 0..=max_retries {
         // Never publish into a folder after the account that asked is gone.
         if let Some(error) = api_scope_error(&account) {
-            let _ = tokio::fs::remove_file(&temp_path).await;
             return error;
         }
         match client.send_message(&peer, message.clone()).await {
@@ -1926,8 +1898,6 @@ async fn api_upload_file(
             }
         }
     }
-
-    let _ = tokio::fs::remove_file(&temp_path).await;
 
     let msg = match sent_msg {
         Some(m) => m,

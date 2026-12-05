@@ -84,6 +84,19 @@ pub fn staging_file_path(
     Ok(candidate)
 }
 
+/// Keep creation and ownership in the same blocking task. A canceled
+/// request still drops the guard even if the file was opened after cancellation.
+pub(crate) async fn create_staging_file(
+    path: PathBuf,
+) -> Result<(std::fs::File, crate::commands::fs::PartialFileGuard), String> {
+    tokio::task::spawn_blocking(move || {
+        let file = crate::commands::fs::create_private_partial_file(&path)?;
+        Ok((file, crate::commands::fs::PartialFileGuard::new(path)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Name of the application's private staging directory inside the system
 /// temporary directory.
 const STAGING_DIRECTORY: &str = "telegram-drive-staging";

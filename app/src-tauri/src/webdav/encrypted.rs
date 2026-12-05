@@ -274,7 +274,7 @@ impl EncryptedRead {
         self.validate()?;
         #[cfg(feature = "native-e2e")]
         if self.fs.fixture_catalog {
-            use tokio::io::AsyncReadExt;
+            use tokio::io::{AsyncReadExt, AsyncSeekExt};
             while start >= 1048576 && self.account.root.join("webdav-record-hold").is_file() {
                 self.validate()?;
                 tokio::time::sleep(Duration::from_millis(10)).await;

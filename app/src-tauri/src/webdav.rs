@@ -20,7 +20,7 @@ use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 mod encrypted;
 use encrypted::{Consent, EncryptedRead, Exposure};
@@ -905,6 +905,9 @@ impl TelegramDavFs {
             .await
             .map_err(|_| FsError::GeneralFailure)?
             .len();
+        if size > upload_limit() {
+            return Err(FsError::InsufficientStorage);
+        }
         let mut reservation = BandwidthReservation::upload(self.bandwidth.clone(), size)
             .map_err(|_| FsError::InsufficientStorage)?;
         let client = self.client().await?;
@@ -1181,6 +1184,9 @@ impl DavFileSystem for TelegramDavFs {
                 if options.create_new && existing.is_some() {
                     return Err(FsError::Exists);
                 }
+                if options.size.is_some_and(|length| length > upload_limit()) {
+                    return Err(FsError::InsufficientStorage);
+                }
                 tokio::fs::create_dir_all(&self.staging_dir)
                     .await
                     .map_err(|_| FsError::GeneralFailure)?;
@@ -1189,18 +1195,11 @@ impl DavFileSystem for TelegramDavFs {
                     std::process::id(),
                     rand::random::<u64>()
                 ));
-                let mut file_options = tokio::fs::OpenOptions::new();
-                file_options.create_new(true).write(true);
-                #[cfg(unix)]
-                {
-                    file_options.mode(0o600);
-                }
-                let file = file_options
-                    .open(&temp_path)
+                let (file, stage) = crate::temp_artifacts::create_staging_file(temp_path.clone())
                     .await
                     .map_err(|_| FsError::GeneralFailure)?;
                 let metadata = DavMetadata {
-                    len: options.size.unwrap_or(0),
+                    len: 0,
                     modified: SystemTime::now(),
                     is_dir: false,
                     etag: None,
@@ -1210,7 +1209,9 @@ impl DavFileSystem for TelegramDavFs {
                     fs: self.clone(),
                     target_path: path,
                     temp_path,
-                    file,
+                    file: tokio::fs::File::from_std(file),
+                    _stage: stage,
+                    expected: options.size,
                     metadata,
                     committed: false,
                 }) as Box<dyn DavFile>);
@@ -1436,12 +1437,40 @@ enum TelegramDavFile {
         target_path: String,
         temp_path: PathBuf,
         file: tokio::fs::File,
+        _stage: crate::commands::fs::PartialFileGuard,
+        expected: Option<u64>,
         metadata: DavMetadata,
         committed: bool,
     },
 }
 
+fn upload_limit() -> u64 {
+    #[cfg(feature = "native-e2e")]
+    if crate::native_e2e::multipart::installed() {
+        return 16 * 1024;
+    }
+    crate::crypto::policy::TELEGRAM_MAX_FILE_SIZE
+}
+
 impl TelegramDavFile {
+    // Staged PUTs reject seek/append. Their position is exactly the number
+    // of bytes accepted, independent of any client-supplied length.
+    fn next_length(&self, count: usize) -> FsResult<u64> {
+        let Self::Write {
+            metadata,
+            committed: false,
+            ..
+        } = self
+        else {
+            return Err(FsError::Forbidden);
+        };
+        metadata
+            .len
+            .checked_add(count as u64)
+            .filter(|&length| length <= upload_limit())
+            .ok_or(FsError::InsufficientStorage)
+    }
+
     fn account(&self) -> &AccountGuard {
         match self {
             Self::ReadEncrypted { file, .. } => &file.account,
@@ -1471,21 +1500,6 @@ impl fmt::Debug for TelegramDavFile {
     }
 }
 
-impl Drop for TelegramDavFile {
-    fn drop(&mut self) {
-        if let Self::Write { temp_path, .. } = self {
-            let path = temp_path.clone();
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    let _ = tokio::fs::remove_file(path).await;
-                });
-            } else {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-}
-
 impl DavFile for TelegramDavFile {
     fn metadata(&mut self) -> FsFuture<'_, Box<dyn DavMetaData>> {
         Box::pin(async move {
@@ -1502,6 +1516,9 @@ impl DavFile for TelegramDavFile {
     }
 
     fn write_buf(&mut self, mut buffer: Box<dyn Buf + Send>) -> FsFuture<'_, ()> {
+        if let Err(error) = self.next_length(buffer.remaining()) {
+            return Box::pin(async move { Err(error) });
+        }
         let bytes = buffer.copy_to_bytes(buffer.remaining());
         self.write_bytes(bytes)
     }
@@ -1509,17 +1526,14 @@ impl DavFile for TelegramDavFile {
     fn write_bytes(&mut self, bytes: Bytes) -> FsFuture<'_, ()> {
         Box::pin(async move {
             self.account().validate().map_err(|_| FsError::Forbidden)?;
+            let next_length = self.next_length(bytes.len())?;
             let Self::Write { file, metadata, .. } = self else {
                 return Err(FsError::Forbidden);
             };
             file.write_all(&bytes)
                 .await
                 .map_err(|_| FsError::GeneralFailure)?;
-            metadata.len = metadata.len.max(
-                file.stream_position()
-                    .await
-                    .map_err(|_| FsError::GeneralFailure)?,
-            );
+            metadata.len = next_length;
             Ok(())
         })
     }
@@ -1610,6 +1624,8 @@ impl DavFile for TelegramDavFile {
                 file,
                 metadata,
                 committed,
+                expected,
+                ..
             } = self
             else {
                 return Ok(());
@@ -1617,6 +1633,9 @@ impl DavFile for TelegramDavFile {
             account.validate().map_err(|_| FsError::Forbidden)?;
             if *committed {
                 return Ok(());
+            }
+            if expected.is_some_and(|length| length != metadata.len) {
+                return Err(FsError::GeneralFailure);
             }
             file.flush().await.map_err(|_| FsError::GeneralFailure)?;
             *metadata = fs

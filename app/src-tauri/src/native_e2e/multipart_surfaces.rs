@@ -49,7 +49,7 @@ pub(super) async fn run(app: AppHandle, request: &Value) -> Result<Value, String
                 "unsafe.txt".into(),
                 10,
                 None,
-                None,
+                request["hours"].as_i64(),
                 app.state(),
                 app.state()
             )
