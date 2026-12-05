@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import {
     ArrowDown,
     ArrowUp,
@@ -66,7 +67,7 @@ interface TopBarProps {
 }
 
 export function TopBar({
-    currentFolderName,
+    currentFolderName: rawFolderName,
     fileCount,
     selectedIds,
     onShowMoveModal,
@@ -116,6 +117,7 @@ export function TopBar({
     const hasSelection = selectedIds.length > 0;
 
     const sortLabel = t(`common.${sortField}`);
+    const currentFolderName = sanitizeDisplayName(rawFolderName);
     const searchScopeLabel = searchFilters.scope === 'all' ? t('workspace.all_folders') : currentFolderName;
     const searchLabel = `${t('common.search_placeholder')} · ${searchScopeLabel}`;
 
@@ -129,7 +131,7 @@ export function TopBar({
                 <div className="flex min-w-0 flex-[0_1_12rem] items-center gap-1.5 text-ui">
                     <span className="shrink-0 text-app-text-tertiary">{t('common.files')}</span>
                     <span className="shrink-0 text-app-text-tertiary" aria-hidden="true">/</span>
-                    <span className="truncate font-medium text-app-text" title={currentFolderName}>{currentFolderName}</span>
+                    <span className="truncate font-medium text-app-text" title={currentFolderName}><bdi dir="auto">{currentFolderName}</bdi></span>
                 </div>
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
                     <SearchField
@@ -189,7 +191,7 @@ export function TopBar({
             <section className="space-y-3 border-b border-app-border-subtle px-4 pb-3 pt-4 md:px-6" aria-label={t('common.files')} onKeyDown={stopControlShortcuts}>
                 <div className="flex flex-wrap items-end justify-between gap-3">
                     <div className="min-w-0">
-                        <h1 className="truncate text-xl font-semibold tracking-[-0.01em] text-app-text" title={currentFolderName}>{currentFolderName}</h1>
+                        <h1 className="truncate text-xl font-semibold tracking-[-0.01em] text-app-text" title={currentFolderName}><bdi dir="auto">{currentFolderName}</bdi></h1>
                         <p className="mt-1 text-metadata text-app-text-secondary">
                             {fileCount === undefined ? t(`common.${sortField}`) : `${t('workspace.result_count', { count: fileCount })} · ${sortLabel}`}
                             <span className="ms-1" aria-hidden="true">{sortDirection === 'asc' ? '↑' : '↓'}</span>

@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import {useTranslation} from 'react-i18next';
 import { lazy, useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { X, ChevronLeft, ChevronRight, AlertTriangle, Loader2, RefreshCw, StopCircle, Maximize2, Minimize2, Volume2, VolumeX, Volume1, Play, Zap } from 'lucide-react';
@@ -1194,7 +1195,7 @@ export function AdaptiveMediaPlayer({
                                 </div>
 
                                 {/* File name */}
-                                <span className="text-sm text-white/80 truncate max-w-[200px]">{file.name}</span>
+                                <span className="text-sm text-white/80 truncate max-w-[200px]"><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></span>
                             </div>
 
                             <div className="flex items-center gap-2">
@@ -1228,7 +1229,7 @@ export function AdaptiveMediaPlayer({
                 {/* Bottom bar: file info + volume + quality selector (non-fullscreen) */}
                 {!isFullscreen && <div className="media-viewer-file-info w-full flex items-center justify-between gap-3">
                     <div className="min-w-0 flex-1 text-start">
-                        <h3 className="truncate text-ui font-medium text-white" title={file.name}>{file.name}</h3>
+                        <h3 className="truncate text-ui font-medium text-white" title={sanitizeDisplayName(file.name)}><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></h3>
                         <p className="flex items-center gap-2 text-badge text-white/40">
                             {isHlsMode && hlsQuality && (
                                 <span className="text-telegram-primary">{qualityLabel(hlsQuality, i18n.t('settings.original'))}</span>

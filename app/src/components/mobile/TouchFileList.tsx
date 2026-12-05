@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../utils/displayName';
 import {useTranslation} from 'react-i18next';
 import { useRef, useState, useCallback, useEffect, useMemo, type RefObject } from 'react';
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
@@ -230,7 +231,7 @@ export function TouchFileList({ files, isLoading, onDownload, onDelete, onPrevie
             <FileTypeIcon filename={file.name} />
           </div>
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-telegram-text truncate max-w-[150px] leading-snug">{file.name}</p>
+            <p className="text-xs font-semibold text-telegram-text truncate max-w-[150px] leading-snug"><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></p>
             <div className="flex items-center gap-2 mt-1">
               <span className="text-[10px] text-telegram-subtext/80 font-medium font-mono">{file.sizeStr}</span>
               <span className="w-1 h-1 bg-telegram-border rounded-full" />
@@ -247,7 +248,7 @@ export function TouchFileList({ files, isLoading, onDownload, onDelete, onPrevie
               setActionMenuFile(file);
             }}
             className="flex-shrink-0 p-2 rounded-xl hover:bg-telegram-hover/40 active:bg-telegram-hover/60 text-telegram-subtext/60 hover:text-telegram-subtext transition-all duration-200"
-            aria-label={i18n.t('common.action_name', { action: i18n.t('ui_copy.file_actions'), name: file.name })}
+            aria-label={i18n.t('common.action_name', { action: i18n.t('ui_copy.file_actions'), name: sanitizeDisplayName(file.name) })}
           >
             <MoreVertical className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -392,7 +393,7 @@ export function TouchFileList({ files, isLoading, onDownload, onDelete, onPrevie
                         onClick={() => { onBulkMove(folder.id); setShowMovePicker(false); }}
                         className="w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-semibold text-telegram-subtext hover:bg-white/5 transition-all duration-200"
                       >
-                        📁 {folder.name}
+                        📁 <bdi dir="auto">{sanitizeDisplayName(folder.name)}</bdi>
                       </button>
                     ))}
                   {folders.filter(f => f.id !== activeFolderId).length === 0 && (

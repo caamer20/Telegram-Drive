@@ -30,6 +30,7 @@ export async function desktopFixture(page: Page, options: {
   legacyNativeProxyPassword?: string;
   /** Base64 PDF listed as "Fixture report.pdf" and served through the preview command. */
   pdfBase64?: string;
+  pdfName?: string;
   rejectPdfStream?: boolean;
   heicBase64?: string;
   heicJpegBase64?: string;
@@ -341,7 +342,7 @@ export async function desktopFixture(page: Page, options: {
             const files = [{ ...file(42, args.folderId, owner), ...(state.inventoryName ? { name: state.inventoryName } : {}) }, ...state.extraFiles.filter((item: any) => item.ownerId === owner && item.folder_id === args.folderId)];
             if (options.extraPhoto) files.push({...file(43,args.folderId,owner),name:'Holiday second photo.jpg'});
             if (options.rejectPdfStream) files.push({ ...file(78, args.folderId, owner), name: 'Unavailable.pdf', file_ext: 'pdf', mime_type: 'application/pdf', size: 200 * 1024 * 1024, type: 'document' });
-            if (options.pdfBase64) files.push({ ...file(77, args.folderId, owner), name: options.multipleProfiles ? (owner === '101' ? 'secret-a.pdf' : 'work-b.pdf') : 'Fixture report.pdf', mime_type: 'application/pdf', file_ext: 'pdf', type: 'document' });
+            if (options.pdfBase64) files.push({ ...file(77, args.folderId, owner), name: options.multipleProfiles ? (owner === '101' ? 'secret-a.pdf' : 'work-b.pdf') : (options.pdfName ?? 'Fixture report.pdf'), mime_type: 'application/pdf', file_ext: 'pdf', type: 'document' });
             const result = { ownerId: owner, folderId: args.folderId, requestId: args.requestId, files };
             state.emit('folder-load-chunk', result);
             state.completedFileRequests.push({ ownerId: owner, requestId: args.requestId });

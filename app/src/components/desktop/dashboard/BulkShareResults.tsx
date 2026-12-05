@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { Check, Copy, Link, Loader2, Share2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ShareLink } from '../../../services/shareLinks';
@@ -47,7 +48,7 @@ export function BulkShareResults({ links, loading, copied, onClose, onCopy, onSh
                                     key={file.id}
                                     className="p-3 rounded-lg bg-telegram-hover/30 border border-telegram-border/30 space-y-2"
                                 >
-                                    <p className="text-xs font-semibold text-telegram-text truncate">{file.name}</p>
+                                    <p className="text-xs font-semibold text-telegram-text truncate"><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></p>
                                     <div className="flex gap-2">
                                         <input
                                             type="text"

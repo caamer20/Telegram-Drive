@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { Plus, HardDrive, Folder } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { TelegramFolder } from '../../../types';
@@ -24,7 +25,7 @@ export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, 
             <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="move-to-folder-title" tabIndex={-1} className="quiet-raised flex max-h-[80vh] w-80 flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
                 <div className="p-4 border-b border-telegram-border flex justify-between items-center">
                     <h3 id="move-to-folder-title" className="text-telegram-text font-medium truncate max-w-[220px]">
-                        {copy ? t('settings.dedup_copy') : fileName ? t('files.move_file_to_folder', { name: fileName }) : t('files.move_to_folder')}
+                        {copy ? t('settings.dedup_copy') : fileName ? t('files.move_file_to_folder', { name: sanitizeDisplayName(fileName) }) : t('files.move_to_folder')}
                     </h3>
                     <button type="button" onClick={onClose} aria-label={t('common.close')} className="text-telegram-subtext hover:text-telegram-text"><Plus className="w-5 h-5 rotate-45" /></button>
                 </div>
@@ -61,7 +62,7 @@ export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, 
                                 <div className="w-8 h-8 rounded bg-telegram-hover flex items-center justify-center text-telegram-text">
                                     <Folder className="w-4 h-4" />
                                 </div>
-                                <span className="font-medium">{f.name}</span>
+                                <span className="font-medium"><bdi dir="auto">{sanitizeDisplayName(f.name)}</bdi></span>
                             </button>
                         )
                     })}

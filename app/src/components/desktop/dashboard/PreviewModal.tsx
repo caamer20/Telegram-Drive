@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { useModalFocus } from '../../../hooks/useModalFocus';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, File, Maximize, Scan, X, ZoomIn, ZoomOut } from 'lucide-react';
@@ -452,7 +453,7 @@ export function PreviewModal({
     }, [onClose, onNext, onPrev, imagePreview, zoomImageTo, fitImage, showActualImageSize, panImageBy]);
 
     return (
-        <div ref={viewerRef} role="dialog" aria-modal="true" aria-label={file.name} className="viewer-overlay fixed inset-0 z-[150] flex items-center justify-center p-4" onClick={onClose}>
+        <div ref={viewerRef} role="dialog" aria-modal="true" aria-label={sanitizeDisplayName(file.name)} className="viewer-overlay fixed inset-0 z-[150] flex items-center justify-center p-4" onClick={onClose}>
             <div className="relative flex max-h-screen w-full max-w-5xl flex-col items-center justify-center" onClick={(event) => event.stopPropagation()}>
                 <button
                     onClick={onPrev}
@@ -530,7 +531,7 @@ export function PreviewModal({
                                     transition: imageInteracting ? 'none' : 'transform 160ms ease-out, opacity 200ms',
                                     willChange: 'transform',
                                 }}
-                                alt={file.name}
+                                alt={sanitizeDisplayName(file.name)}
                                 onLoad={(event) => {
                                     const image = event.currentTarget;
                                     const loadedFileId = file.id;
@@ -629,9 +630,9 @@ export function PreviewModal({
                 {!error && !imagePreview && !loading && fullSrc && (
                     <div className="viewer-panel max-w-md p-6 text-center text-white">
                         <File className="mx-auto mb-3 h-10 w-10 text-app-accent" />
-                        <h3 className="truncate text-app-title font-medium" title={file.name}>{file.name}</h3>
+                        <h3 className="truncate text-app-title font-medium" title={sanitizeDisplayName(file.name)}><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></h3>
                         <p className="mt-2 text-ui text-white/60">{i18n.t('viewer.preview_unsupported')}</p>
-                        <p className="mt-4 text-badge text-white/40">{i18n.t('viewer.file_type')} {file.name.split('.').pop()}</p>
+                        <p className="mt-4 text-badge text-white/40">{i18n.t('viewer.file_type')} <bdi dir="auto">{sanitizeDisplayName(file.name).split('.').pop()}</bdi></p>
                     </div>
                 )}
 
@@ -643,7 +644,7 @@ export function PreviewModal({
                     {onDownload && <button type="button" className="viewer-control" onClick={onDownload}>{t('files.download')}</button>}
                 </div>}
                 <div className="viewer-toolbar absolute -bottom-11 max-w-[min(80vw,40rem)] px-3 py-1.5 text-metadata text-white/70">
-                    <span className="min-w-0 truncate" title={file.name}>{file.name}</span>
+                    <span className="min-w-0 truncate" title={sanitizeDisplayName(file.name)}><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></span>
                     {typeof currentIndex === 'number' && typeof totalItems === 'number' && totalItems > 0 && (
                         <span className="ms-2 shrink-0 tabular-nums text-white/45">{currentIndex + 1}/{totalItems}</span>
                     )}

@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../utils/displayName';
 import { clearImageMemoryCaches } from '../../services/imagePreviewCache';
 import { renameKind, sourceFolder } from '../../services/fileIdentity';
 import { lazy, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
@@ -906,7 +907,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             old: t('common.old_files'),
             duplicates: t('common.duplicates'),
         } as const)[activeSmartView]
-        : currentFolderName;
+        : sanitizeDisplayName(currentFolderName);
 
     const updateActivityFlag = useCallback(async (file: TelegramFile, flag: 'favorite' | 'pinned') => {
         if (!accountId) return;
@@ -1333,7 +1334,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                     {internalDrag && internalDrag.ownerId === accountId && (
                         <div className="flex max-w-xs items-center gap-2 rounded-lg border border-app-accent/40 bg-app-surface px-3 py-2 text-sm font-medium text-app-text shadow-2xl">
                             <Files className="h-4 w-4 shrink-0 text-app-accent" />
-                            <span className="truncate">{internalDrag.label}</span>
+                            <span className="truncate"><bdi dir="auto">{sanitizeDisplayName(internalDrag.label)}</bdi></span>
                             {internalDrag.fileIds.length > 1 && (
                                 <span className="rounded-full bg-app-accent px-1.5 py-0.5 text-[10px] font-bold text-app-accent-contrast">
                                     {internalDrag.fileIds.length}

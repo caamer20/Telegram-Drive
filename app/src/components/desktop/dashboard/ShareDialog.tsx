@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, Check, Clock, Copy, ExternalLink, Globe2, KeyRound, Link, Loader2, MessageCircle, Server, Shield, X } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
@@ -105,7 +106,7 @@ function OwnedShareDialog({ ownerId, file, folders = [], activeFolderId = null, 
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-app-overlay p-4 backdrop-blur-sm" onMouseDown={onClose}>
             <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="share-title" tabIndex={-1} className="quiet-raised flex w-[min(480px,calc(100vw-2rem))] max-h-[85vh] flex-col overflow-hidden" onMouseDown={(event) => event.stopPropagation()}>
                 <header className="flex items-center justify-between border-b border-app-border-subtle px-5 py-4">
-                    <div className="flex min-w-0 items-center gap-2">{mode && <button onClick={() => { setMode(null); setShareInfo(null); setError(null); }} className="quiet-control p-1.5 text-app-text-secondary hover:text-app-text" aria-label="Back to sharing options"><ArrowLeft className="h-4 w-4" /></button>}<h2 id="share-title" className="truncate text-base font-semibold text-app-text">{t('files.share_link')}: “{file.name}”</h2></div>
+                    <div className="flex min-w-0 items-center gap-2">{mode && <button onClick={() => { setMode(null); setShareInfo(null); setError(null); }} className="quiet-control p-1.5 text-app-text-secondary hover:text-app-text" aria-label="Back to sharing options"><ArrowLeft className="h-4 w-4" /></button>}<h2 id="share-title" className="truncate text-base font-semibold text-app-text">{t('files.share_link')}: “<bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi>”</h2></div>
                     <button onClick={onClose} className="quiet-control p-2 text-app-text-secondary hover:text-app-text" aria-label={t('common.close')}><X className="h-4 w-4" /></button>
                 </header>
                 <div className="custom-scrollbar flex-1 overflow-y-auto p-5">

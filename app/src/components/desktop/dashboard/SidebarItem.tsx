@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { createPortal } from 'react-dom';
 import { MoreVertical, Globe, Pencil, Trash2, EyeOff, Eye, Link } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -96,7 +97,7 @@ export function SidebarItem({
                 }`}
         >
             <Icon className={`h-4 w-4 flex-shrink-0 ${active || isFileDragOver ? 'text-app-accent' : ''}`} />
-            {!collapsed && <span className="flex-1 truncate text-start">{label}</span>}
+            {!collapsed && <span className="flex-1 truncate text-start"><bdi dir="auto">{label}</bdi></span>}
             {isFileDragOver && dragCount > 1 && (
                 <span className="flex-shrink-0 px-1.5 py-0.5 bg-telegram-primary text-white text-[10px] font-bold rounded-full leading-none min-w-[18px] text-center">
                     {dragCount}
@@ -130,7 +131,7 @@ export function SidebarItem({
                     onContextMenu={(e) => e.preventDefault()}
                 >
                     <div className="mb-1 max-w-[216px] truncate border-b border-app-border-subtle px-3 py-2.5 text-ui font-medium text-app-text-secondary">
-                        {label}
+                        <bdi dir="auto">{label}</bdi>
                     </div>
 
                     {onRename && (
@@ -192,7 +193,7 @@ export function SidebarItem({
                                     className="quiet-menu-item min-h-10 gap-3 px-3 py-2 text-metadata"
                                 >
                                     <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: group.color_hex }} />
-                                    {group.name}
+                                    <bdi dir="auto">{sanitizeDisplayName(group.name)}</bdi>
                                 </button>
                             ))}
                         </>

@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Folder, MoreVertical, Check } from 'lucide-react';
@@ -23,6 +24,7 @@ export function FileListItem({
     file, selectedIds, onFileClick, handleContextMenu, disableDrag = false
 }: FileListItemProps) {
     const { t, i18n } = useTranslation();
+    const name = sanitizeDisplayName(file.name);
     const timestamp = Date.parse(file.created_at || '');
     const dateLabel = Number.isFinite(timestamp) ? new Date(timestamp).toLocaleDateString(i18n.resolvedLanguage, { month: 'short', day: 'numeric', year: 'numeric' }) : (file.created_at || '—');
     const { isFolder } = describeFileActions(file);
@@ -35,7 +37,7 @@ export function FileListItem({
     } = useDraggable({
         id: `telegram-file-${file.folder_id ?? 'home'}-${file.id}`,
         disabled: isFolder || disableDrag,
-        data: { kind: 'telegram-files', fileIds, label: file.name },
+        data: { kind: 'telegram-files', fileIds, label: name },
     });
     const {
         setNodeRef: setDroppableNodeRef,
@@ -79,7 +81,7 @@ export function FileListItem({
             onKeyDown={event => { if (!isFolder && event.target === event.currentTarget) listeners?.onKeyDown?.(event); }}
             aria-disabled={undefined}
             role="group"
-            aria-label={file.name}
+            aria-label={name}
             className={`group grid h-10 cursor-pointer grid-cols-[1.75rem_minmax(0,1fr)_2rem] items-center gap-3 border-b border-app-border-subtle px-3 transition-colors hover:bg-app-hover sm:grid-cols-[1.75rem_minmax(0,2fr)_6rem_8rem_2rem]
                 ${selectedIds.includes(file.id) ? 'bg-app-selected' : ''}
                 ${isFileDragOver ? 'bg-app-selected ring-2 ring-inset ring-app-accent' : ''}
@@ -89,7 +91,7 @@ export function FileListItem({
                 {isFolder ? <Folder className="h-4 w-4 text-app-accent" /> : <FileTypeIcon filename={file.name} className="h-4 w-4" />}
             </div>
             <div className="min-w-0 truncate text-ui font-medium text-app-text">
-                <span>{file.name}</span>
+                <bdi dir="auto" title={name}>{name}</bdi>
                 <EncryptionBadge state={file.encryption_state ?? 'plain'} className="ms-1.5 align-middle" />
                 <VideoMetaBadge metadata={videoMeta} isLoading={videoMetaLoading} />
                 {cachedQualities.length > 0 && (
@@ -114,7 +116,7 @@ export function FileListItem({
                         handleContextMenu(e, file);
                     }}
                     className="quiet-control flex h-7 w-7 items-center justify-center border border-transparent text-app-text-secondary hover:border-app-border hover:text-app-text"
-                    aria-label={t('workspace.file_actions', { name: file.name })}
+                    aria-label={t('workspace.file_actions', { name })}
                 >
                     <MoreVertical className="h-3.5 w-3.5" />
                 </button>

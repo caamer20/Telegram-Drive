@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import React, { useRef, useState } from 'react';
 import { X, Globe, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -83,7 +84,7 @@ export function RemoteUploadModal({ isOpen, onClose, folders, onUpload }: Remote
                                 <option value="">{t('common.saved_messages')}</option>
                                 {folders.map(folder => (
                                     <option key={folder.id} value={folder.id}>
-                                        {folder.name}
+                                        {sanitizeDisplayName(folder.name)}
                                     </option>
                                 ))}
                             </select>

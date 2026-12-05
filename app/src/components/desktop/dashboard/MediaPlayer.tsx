@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import {useTranslation} from 'react-i18next';
 import { lazy, Suspense, type RefObject, useEffect, useState, useRef, useCallback } from 'react';
 import { X, ChevronLeft, ChevronRight, Maximize2, Minimize2 } from 'lucide-react';
@@ -271,7 +272,7 @@ function NativeMediaPlayer({
                 </div>
 
                 {!isFullscreen && <div className="media-viewer-file-info w-full text-start">
-                    <h3 className="truncate text-ui font-medium text-white" title={file.name}>{file.name}</h3>
+                    <h3 className="truncate text-ui font-medium text-white" title={sanitizeDisplayName(file.name)}><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></h3>
                     <p className="text-metadata text-white/45">
                         {i18n.t(localPath ? 'playback.offline_source' : 'playback.remote_source')}
                         {typeof currentIndex === 'number' && typeof totalItems === 'number' && totalItems > 0 && (

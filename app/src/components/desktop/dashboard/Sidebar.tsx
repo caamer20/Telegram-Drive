@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import i18n from '../../../i18n';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, Database, type LucideIcon } from 'lucide-react';
@@ -81,7 +82,7 @@ function GroupTab({ id, groupId, label, colorHex, active, onClick, onEdit, isSor
                     style={{ backgroundColor: colorHex }}
                 />
             )}
-            <span className="truncate max-w-[80px]">{label}</span>
+            <span className="truncate max-w-[80px]"><bdi dir="auto">{label}</bdi></span>
             {onEdit && active && groupId !== 'all' && groupId !== null && (
                 <button
                     onClick={(e) => {
@@ -250,7 +251,7 @@ export function Sidebar({
                                         type="text"
                                         className="quiet-control h-8 w-full border border-app-border bg-app-surface-sunken/50 px-2 text-ui text-app-text outline-none"
                                         placeholder={t('common.enter_group_name')}
-                                        value={groupName}
+                                        value={sanitizeDisplayName(groupName)}
                                         onChange={e => setGroupName(e.target.value)}
                                     />
                                 </div>
@@ -342,7 +343,7 @@ export function Sidebar({
                                             key={group.id}
                                             id={`group-tab-${group.id}`}
                                             groupId={group.id}
-                                            label={group.name}
+                                            label={sanitizeDisplayName(group.name)}
                                             colorHex={group.color_hex}
                                             active={activeGroupId === group.id}
                                             onClick={() => setActiveGroupId(group.id)}
@@ -391,7 +392,7 @@ export function Sidebar({
                             <SidebarItem
                                 key={folder.id}
                                 icon={Folder}
-                                label={folder.name}
+                                label={sanitizeDisplayName(folder.name)}
                                 active={activeFolderId === folder.id && !activeSmartView}
                                 onClick={() => { onSmartViewChange?.(null); setActiveFolderId(folder.id); }}
                                 onDelete={() => onDelete(folder.id, folder.name)}

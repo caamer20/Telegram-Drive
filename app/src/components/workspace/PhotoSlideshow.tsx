@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../utils/displayName';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -121,8 +122,8 @@ export function PhotoSlideshow({ ownerId, files, initialKey, autoPlay = false, o
     if (!file) return null;
     return <div ref={panel} role="dialog" aria-modal="true" aria-label={t(autoPlay ? 'workspace.slideshow' : 'workspace.image_viewer')} tabIndex={-1} className="fixed inset-0 z-[90] flex flex-col bg-black text-white">
         <header className="flex items-center gap-3 px-4 pt-[max(1rem,env(safe-area-inset-top))]">
-            <div className="min-w-0 flex-1"><p className="truncate text-sm">{file.name}</p><p className="text-xs text-white/60" aria-live="polite">{index + 1} / {files.length}</p></div>
-            <button type="button" aria-label={t('workspace.favorite_file', { name: file.name })} aria-pressed={file.is_favorite} onClick={() => onFavorite(file)} className="min-h-11 min-w-11 rounded-xl hover:bg-white/10"><Star className={`mx-auto h-5 w-5 ${file.is_favorite ? 'fill-amber-400 text-amber-400' : ''}`} /></button>
+            <div className="min-w-0 flex-1"><p className="truncate text-sm"><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></p><p className="text-xs text-white/60" aria-live="polite">{index + 1} / {files.length}</p></div>
+            <button type="button" aria-label={t('workspace.favorite_file', { name: sanitizeDisplayName(file.name) })} aria-pressed={file.is_favorite} onClick={() => onFavorite(file)} className="min-h-11 min-w-11 rounded-xl hover:bg-white/10"><Star className={`mx-auto h-5 w-5 ${file.is_favorite ? 'fill-amber-400 text-amber-400' : ''}`} /></button>
             <button type="button" aria-label={t(fullscreen ? 'workspace.exit_fullscreen' : 'workspace.fullscreen')} onClick={() => void toggleFullscreen()} className="min-h-11 min-w-11 rounded-xl hover:bg-white/10">{fullscreen ? <Minimize className="mx-auto h-5 w-5" /> : <Maximize className="mx-auto h-5 w-5" />}</button>
             <button type="button" aria-label={t('common.close')} onClick={close} className="min-h-11 min-w-11 rounded-xl hover:bg-white/10"><X className="mx-auto h-5 w-5" /></button>
         </header>
@@ -141,7 +142,7 @@ export function PhotoSlideshow({ ownerId, files, initialKey, autoPlay = false, o
                 const dx = point.clientX - start.x; const dy = point.clientY - start.y;
                 if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) move(dx < 0 ? 1 : -1);
             }}>
-            {source ? <img key={identity} src={source} alt={file.name} className="max-h-full max-w-full object-contain" onLoad={() => setLoaded(true)} onError={() => { setAsset(null); setError(true); setLoaded(false); }} />
+            {source ? <img key={identity} src={source} alt={sanitizeDisplayName(file.name)} className="max-h-full max-w-full object-contain" onLoad={() => setLoaded(true)} onError={() => { setAsset(null); setError(true); setLoaded(false); }} />
                 : <div className="space-y-3 text-center"><p role={error ? 'alert' : 'status'} className="text-sm text-white/70">{t(error ? 'workspace.preview_failed' : 'common.loading')}</p>{error && <button type="button" onClick={() => setAttempt(value => value + 1)} className="min-h-11 rounded-xl bg-white/15 px-4 text-sm">{t('workspace.retry_preview')}</button>}</div>}
         </div>
         <footer className="flex flex-wrap items-center justify-center gap-2 px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">

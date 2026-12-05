@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { type RefObject, useEffect, useState } from 'react';
 import { Activity, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -75,7 +76,7 @@ export default function MediaPlayerStats({
                         onClick={onClearCache}
                         disabled={clearingCache}
                         className="pointer-events-auto flex items-center gap-1.5 text-[9px] text-red-400/60 hover:text-red-400 transition-colors disabled:opacity-50"
-                        title={`Clear all transcoded HLS variants for ${fileName}`}
+                        title={`Clear all transcoded HLS variants for ${sanitizeDisplayName(fileName)}`}
                     >
                         <Trash2 className="w-3 h-3" />
                         {clearingCache ? t("settings.clearing") : 'Clear Transcodes'}

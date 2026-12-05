@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../utils/displayName';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { Download, FolderOpen, Pause, Play, RefreshCw, Trash2 } from 'lucide-react';
@@ -74,7 +75,7 @@ export function OfflinePacksPanel({ ownerId, selectedFiles, collectionName, onOp
     }); }}>
       <label className="block text-sm">{text('name')}<input required maxLength={120} value={name} onChange={event => setName(event.target.value)} className={`${control} mt-1 w-full`} /></label>
       <p className="text-sm font-medium">{files.length ? text('selection', { count: files.length, size: formatBytes(required) }) : text('select_files')}</p>
-      {files.length > 0 && <details className="text-xs"><summary className="min-h-11 cursor-pointer py-3">{text('selected_list')}</summary><ol className="max-h-48 space-y-1 overflow-auto rounded-lg bg-telegram-bg p-2">{files.map(file => <li key={file.key} className="flex justify-between gap-3"><span className="truncate">{file.folderName} / {file.name}</span><span className="shrink-0">{formatBytes(file.size)}</span></li>)}</ol></details>}
+      {files.length > 0 && <details className="text-xs"><summary className="min-h-11 cursor-pointer py-3">{text('selected_list')}</summary><ol className="max-h-48 space-y-1 overflow-auto rounded-lg bg-telegram-bg p-2">{files.map(file => <li key={file.key} className="flex justify-between gap-3"><span className="truncate"><bdi dir="auto">{sanitizeDisplayName(file.folderName)}</bdi> / <bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></span><span className="shrink-0">{formatBytes(file.size)}</span></li>)}</ol></details>}
       {data && <p className="text-xs text-telegram-subtext">{text('free_space', { size: formatBytes(data.freeBytes), reserve: formatBytes(data.reserveBytes) })}</p>}
       {data && required + data.reserveBytes > data.freeBytes && <p className="text-xs text-amber-400">{text('low_space')}</p>}
       {protectedFiles && <p className="text-xs text-amber-400">{text('protected_note')}</p>}
@@ -91,9 +92,9 @@ export function OfflinePacksPanel({ ownerId, selectedFiles, collectionName, onOp
       const totals = offlinePackTotals(pack);
       const active = ['running', 'queued', 'waiting'].includes(pack.status);
       return <article key={pack.id} className="space-y-3 rounded-2xl border border-telegram-border p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="break-words font-semibold">{pack.name}</h3><span className={`text-xs ${pack.status === 'ready' ? 'text-green-500' : 'text-telegram-subtext'}`}>{status(pack.status)}</span></div>
+        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="break-words font-semibold"><bdi dir="auto">{sanitizeDisplayName(pack.name)}</bdi></h3><span className={`text-xs ${pack.status === 'ready' ? 'text-green-500' : 'text-telegram-subtext'}`}>{status(pack.status)}</span></div>
         <p className="text-xs">{text('progress', { ready: totals.readyFiles, count: totals.totalFiles, size: formatBytes(totals.downloadedBytes) })}</p>
-        <progress className="h-2 w-full accent-telegram-primary" max={Math.max(1, totals.totalBytes)} value={totals.downloadedBytes} aria-label={pack.name} />
+        <progress className="h-2 w-full accent-telegram-primary" max={Math.max(1, totals.totalBytes)} value={totals.downloadedBytes} aria-label={sanitizeDisplayName(pack.name)} />
         {pack.status === 'waiting' && <p role="status" className="text-xs text-amber-400">{waiting(pack.waitingReason)}</p>}
         {pack.expiresAt && <p className="text-xs text-telegram-subtext">{text('expires_at', { date: new Date(pack.expiresAt).toLocaleString() })}</p>}
         <div className="flex flex-wrap gap-2">
@@ -104,10 +105,10 @@ export function OfflinePacksPanel({ ownerId, selectedFiles, collectionName, onOp
         </div>
         <Suspense fallback={null}><ExportPackButton key={ownerId + pack.id} ownerId={ownerId} pack={pack} disabled={busy !== null} /></Suspense>
         {remove === pack.id && <div role="group" aria-label={text('remove_title')} className="space-y-2 rounded-xl border border-amber-400/40 p-3"><p className="text-sm font-semibold">{text('remove_title')}</p><p className="text-xs text-telegram-subtext">{text('remove_description')}</p><div className="flex gap-2"><button type="button" disabled={busy !== null} onClick={() => { packAction(pack, 'remove'); setRemove(null); }} className={control}>{text('remove_confirm')}</button><button type="button" onClick={() => setRemove(null)} className={control}>{text('back')}</button></div></div>}
-        {expanded === pack.id && <><ul className="space-y-2">{pack.files.slice(0, limit).map(item => <li key={item.file.key} className="rounded-xl bg-telegram-bg p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0 flex-1"><p className="break-words text-sm">{item.file.name}</p><p className="mt-1 text-xs text-telegram-subtext">{status(item.status)} · {formatBytes(item.downloadedBytes)} / {formatBytes(item.file.size)}</p></div><div className="flex shrink-0 flex-wrap gap-1">
-          {item.status === 'ready' && <button type="button" disabled={busy !== null} aria-label={`${text('open')} ${item.file.name}`} onClick={() => void perform(pack.id, async isCurrent => { const path = await offlinePackPath(ownerId, pack.id, item.file.key); if (isCurrent()) await onOpen(item.file, path, isCurrent); })} className={`${control} flex items-center gap-2`}><FolderOpen className="h-4 w-4" />{text('open')}</button>}
-          {['error', 'cancelled'].includes(item.status) && <button type="button" disabled={busy !== null} onClick={() => packAction(pack, 'retry_file', item.file.key)} className={control} aria-label={`${text('file_retry')} ${item.file.name}`}><RefreshCw className="h-4 w-4" /></button>}
-          {['pending', 'downloading'].includes(item.status) && <button type="button" disabled={busy !== null} onClick={() => packAction(pack, 'cancel_file', item.file.key)} className={control} aria-label={`${text('file_cancel')} ${item.file.name}`}>{text('file_cancel')}</button>}
+        {expanded === pack.id && <><ul className="space-y-2">{pack.files.slice(0, limit).map(item => <li key={item.file.key} className="rounded-xl bg-telegram-bg p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0 flex-1"><p className="break-words text-sm"><bdi dir="auto">{sanitizeDisplayName(item.file.name)}</bdi></p><p className="mt-1 text-xs text-telegram-subtext">{status(item.status)} · {formatBytes(item.downloadedBytes)} / {formatBytes(item.file.size)}</p></div><div className="flex shrink-0 flex-wrap gap-1">
+          {item.status === 'ready' && <button type="button" disabled={busy !== null} aria-label={`${text('open')} ${sanitizeDisplayName(item.file.name)}`} onClick={() => void perform(pack.id, async isCurrent => { const path = await offlinePackPath(ownerId, pack.id, item.file.key); if (isCurrent()) await onOpen(item.file, path, isCurrent); })} className={`${control} flex items-center gap-2`}><FolderOpen className="h-4 w-4" />{text('open')}</button>}
+          {['error', 'cancelled'].includes(item.status) && <button type="button" disabled={busy !== null} onClick={() => packAction(pack, 'retry_file', item.file.key)} className={control} aria-label={`${text('file_retry')} ${sanitizeDisplayName(item.file.name)}`}><RefreshCw className="h-4 w-4" /></button>}
+          {['pending', 'downloading'].includes(item.status) && <button type="button" disabled={busy !== null} onClick={() => packAction(pack, 'cancel_file', item.file.key)} className={control} aria-label={`${text('file_cancel')} ${sanitizeDisplayName(item.file.name)}`}>{text('file_cancel')}</button>}
         </div></div>{item.status === 'unsupported' && <p className="mt-2 text-xs text-amber-400">{text('protected_note')}</p>}</li>)}</ul>{pack.files.length > limit && <button type="button" className={control} onClick={() => setLimit(value => value + 100)}>{text('load_more')}</button>}</>}
       </article>;
     })}

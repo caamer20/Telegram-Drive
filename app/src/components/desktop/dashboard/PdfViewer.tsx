@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { useModalFocus } from '../../../hooks/useModalFocus';
 import {useTranslation} from 'react-i18next';
 import { useEffect, useState, useRef } from 'react';
@@ -15,6 +16,9 @@ import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import i18n from '../../../i18n';
 import { toast } from 'sonner';
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+// Older PDF.js builds honor this option. Version 6 removed the eval path
+// and its setting; spreading the option keeps both loaders compatible.
+const pdfOptions = { isEvalSupported: false };
 
 const PDF_CACHE_LIMIT_BYTES = 25 * 1024 * 1024;
 const PAGE_PREFETCH_ROOT_MARGIN = '1000px 0px';
@@ -38,6 +42,7 @@ interface PdfViewerProps {
 
 export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalItems, activeFolderId, localPath }: PdfViewerProps) {
     useTranslation();
+    const name = sanitizeDisplayName(file.name);
     const viewerRef = useRef<HTMLDivElement>(null);
     useModalFocus(viewerRef, onClose);
     const [pdf, setPdf] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -109,7 +114,7 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
                 ? `&credential=${encodeURIComponent(streamInfo.operation_token)}`
                 : '';
             const streamUrl = `${streamInfo.base_url}/stream/${folderIdParam}/${file.id}?token=${encodeURIComponent(streamInfo.token)}${credential}`;
-            activeLoadingTask = pdfjsLib.getDocument({ url: streamUrl });
+            activeLoadingTask = pdfjsLib.getDocument({ ...pdfOptions, url: streamUrl });
             activeLoadingTask.promise.then(finishPdfLoad, (err) => {
                 if (cancelled) return;
                 console.error("Error loading PDF stream:", err);
@@ -120,6 +125,7 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
 
         const loadLocalFile = (filePath: string) => {
             activeLoadingTask = pdfjsLib.getDocument({
+                ...pdfOptions,
                 url: convertFileSrc(filePath),
                 disableRange: true,
                 disableStream: true,
@@ -261,11 +267,11 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
     };
 
     return (
-        <div ref={viewerRef} role="dialog" aria-modal="true" aria-label={file.name} className="viewer-overlay fixed inset-0 z-[200] flex flex-col p-4 animate-in fade-in duration-150" onClick={onClose}>
+        <div ref={viewerRef} role="dialog" aria-modal="true" aria-label={name} className="viewer-overlay fixed inset-0 z-[200] flex flex-col p-4 animate-in fade-in duration-150" onClick={onClose}>
             {/* Header / Controls */}
             <div className="pointer-events-none absolute inset-x-0 top-0 z-50 flex items-center justify-between px-4 pt-[calc(1rem+env(safe-area-inset-top))] md:px-6">
                 <div className="viewer-toolbar pointer-events-auto px-2">
-                    <h3 className="max-w-[120px] truncate px-1 text-metadata font-medium text-white sm:max-w-xs" title={file.name}>{file.name}</h3>
+                    <h3 className="max-w-[120px] truncate px-1 text-metadata font-medium text-white sm:max-w-xs" title={name}><bdi dir="auto">{name}</bdi></h3>
                     <button
                         onClick={handleOpenExternally}
                         disabled={openingExternal}
@@ -363,15 +369,45 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
                 )}
             </div>
 
-            {/* Footer Navigation Info */}
-            <div className="viewer-toolbar pointer-events-none absolute bottom-4 start-1/2 -translate-x-1/2 px-3 py-1.5 text-metadata text-white/50 rtl:translate-x-1/2">
-                {typeof currentIndex === 'number' && typeof totalItems === 'number' && totalItems > 0 && (
-                    <span className="me-3 border-e border-white/20 pe-3">{i18n.t("settings.video_upload_file")} {currentIndex + 1} of {totalItems}</span>
-                )}
-                <span>{numPages} {numPages === 1 ? 'page' : 'pages'}</span>
-            </div>
+            <PdfCounters containerRef={containerRef} currentIndex={currentIndex}
+                totalItems={totalItems} numPages={numPages} />
         </div>
     );
+}
+
+// Keep scrolling updates inside the footer so a new page number does not
+// re-render every canvas in a long document.
+function PdfCounters({ containerRef, currentIndex, totalItems, numPages }: {
+    containerRef: React.RefObject<HTMLDivElement | null>;
+    currentIndex?: number;
+    totalItems?: number;
+    numPages: number;
+}) {
+    const { t, i18n } = useTranslation();
+    const format = new Intl.NumberFormat(i18n.resolvedLanguage).format;
+    const [page, setPage] = useState(1);
+    useEffect(() => {
+        setPage(1);
+        const container = containerRef.current;
+        if (!container || numPages < 2) return;
+        const update = () => {
+            const { left, top, width, height } = container.getBoundingClientRect();
+            const visible = document.elementFromPoint(left + width / 2, top + height / 2)
+                ?.closest<HTMLElement>('[data-page]');
+            if (container.scrollTop === 0) setPage(1);
+            else if (container.scrollTop + container.clientHeight >= container.scrollHeight - 1) setPage(numPages);
+            else if (visible && container.contains(visible)) setPage(Number(visible.dataset.page));
+        };
+        container.addEventListener('scroll', update, { passive: true });
+        return () => container.removeEventListener('scroll', update);
+    }, [containerRef, numPages]);
+
+    return <div className="viewer-toolbar pointer-events-none absolute bottom-4 start-1/2 -translate-x-1/2 px-3 py-1.5 text-metadata text-white/80 rtl:translate-x-1/2">
+        {currentIndex !== undefined && currentIndex >= 0 && totalItems !== undefined && totalItems > 0 && (
+            <span className="me-3 border-e border-white/20 pe-3">{t('settings.video_upload_file')} <bdi dir="ltr">{format(currentIndex + 1)} / {format(totalItems)}</bdi></span>
+        )}
+        {numPages > 0 && <span>{t('syncPreview.page', { current: format(page), total: format(numPages) })}</span>}
+    </div>;
 }
 
 // Individual Page Component — lazy-loaded via IntersectionObserver
@@ -486,6 +522,7 @@ function PdfPage({ pageNumber, pdf, scale }: { pageNumber: number; pdf: pdfjsLib
         <div
             ref={containerRef}
             role="region"
+            data-page={pageNumber}
             aria-label={i18n.t('syncPreview.page', { current: pageNumber, total: pdf.numPages })}
             tabIndex={0}
             className="relative my-2 flex flex-col items-center overflow-hidden rounded-control bg-white/5 shadow-[0_8px_28px_rgba(0,0,0,0.32)]"

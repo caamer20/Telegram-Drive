@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { useState, useRef, useEffect, useId } from 'react';
 import { Pencil, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -85,7 +86,7 @@ export function RenameFileModal({ fileName, localOnly, onRename, onClose }: Rena
                         ref={inputRef}
                         type="text"
                         aria-label={t('files.file_name')}
-                        value={name}
+                        dir="auto" value={sanitizeDisplayName(name)}
                         onChange={e => setName(e.target.value)}
                         onKeyDown={handleKeyDown}
                         maxLength={200}

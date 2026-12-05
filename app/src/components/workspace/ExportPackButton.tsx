@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../utils/displayName';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -132,7 +133,7 @@ export default function ExportPackButton({ ownerId, pack, selection, disabled }:
             <summary className="cursor-pointer">{t('workspace.selected_count', { count: files.length })}</summary>
             <ol className="ms-6 max-h-40 list-decimal overflow-auto py-1">
                 {files.slice(0, limit).map(file => <li key={file.key}>
-                    <bdi>{file.encryption_state === 'plain' ? file.name : t('settings.protected')}</bdi>
+                    <bdi dir="auto">{file.encryption_state === 'plain' ? sanitizeDisplayName(file.name) : t('settings.protected')}</bdi>
                 </li>)}
             </ol>
             {files.length > limit && <button type="button" className="quiet-control px-3" onClick={() => setLimit(limit + 50)}>

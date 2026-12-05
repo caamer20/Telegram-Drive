@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Bookmark, Check, ChevronDown, Clock, ListMusic, RotateCcw, SkipBack, SkipForward, Trash2 } from 'lucide-react';
@@ -62,8 +63,8 @@ export function PlaybackControls({ playback }: { playback: DesktopPlayback }) {
                 <h3 className="flex items-center gap-2 font-medium"><ListMusic className="h-4 w-4" />{t('playback.up_next', { count: playback.queue.length })}</h3>
                 {playback.queue.length === 0 && <p className="text-white/50">{t('playback.empty_queue')}</p>}
                 {playback.queue.map(item => <div key={`${item.folderId ?? 'saved'}:${item.messageId}`} className="flex items-center gap-2">
-                    <button type="button" disabled={!playback.canPlayQueue} className="min-w-0 flex-1 truncate text-start hover:text-white disabled:opacity-50" onClick={() => void playback.playQueued(item)}>{item.name}</button>
-                    <button type="button" className="viewer-control" aria-label={t('playback.remove_queue', { name: item.name })} onClick={() => void playback.removeQueued(item)}><Trash2 className="h-3.5 w-3.5" /></button>
+                    <button type="button" disabled={!playback.canPlayQueue} className="min-w-0 flex-1 truncate text-start hover:text-white disabled:opacity-50" onClick={() => void playback.playQueued(item)}><bdi dir="auto">{sanitizeDisplayName(item.name)}</bdi></button>
+                    <button type="button" className="viewer-control" aria-label={t('playback.remove_queue', { name: sanitizeDisplayName(item.name) })} onClick={() => void playback.removeQueued(item)}><Trash2 className="h-3.5 w-3.5" /></button>
                 </div>)}
             </section>
         </div>}

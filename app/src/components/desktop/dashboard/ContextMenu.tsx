@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import i18n from '../../../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Eye, HardDrive, Trash2, FolderOpen, Pencil, Play, FileText, Link, Copy, ArrowRightLeft, Star, Pin } from 'lucide-react';
@@ -81,7 +82,7 @@ export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPrevi
             onContextMenu={(e) => e.preventDefault()}
         >
             <div className="px-2 py-1.5 text-xs text-telegram-subtext font-medium truncate max-w-[180px] border-b border-telegram-border mb-1">
-                {file.name}
+                <bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi>
             </div>
 
             {!actions.isFolder && (

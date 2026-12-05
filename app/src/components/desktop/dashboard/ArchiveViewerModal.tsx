@@ -1,3 +1,4 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
 import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
@@ -127,7 +128,7 @@ export function ArchiveViewerModal({
 
     const extractAllTargetName = extractAllTargetFolderId === null
         ? t('common.saved_messages')
-        : folders.find(f => f.id === extractAllTargetFolderId)?.name ?? 'Current Folder';
+        : sanitizeDisplayName(folders.find(f => f.id === extractAllTargetFolderId)?.name ?? 'Current Folder');
 
     const handleExtractAll = async () => {
         if (extractAllBusy || !entries) return;
@@ -345,7 +346,7 @@ export function ArchiveViewerModal({
                 ref={panelRef}
                 role="dialog"
                 aria-modal="true"
-                aria-label={`Archive contents: ${file.name}`}
+                aria-label={`Archive contents: ${sanitizeDisplayName(file.name)}`}
                 tabIndex={-1}
                 className="quiet-raised flex max-h-[82vh] w-[min(640px,calc(100vw-2rem))] flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150"
                 onClick={e => e.stopPropagation()}
@@ -355,7 +356,7 @@ export function ArchiveViewerModal({
                     <div className="flex min-w-0 items-center gap-2.5">
                         <FileArchive className="h-5 w-5 shrink-0 text-app-accent" />
                         <div className="min-w-0">
-                            <h3 className="truncate text-ui font-medium text-app-text" title={file.name}>{file.name}</h3>
+                            <h3 className="truncate text-ui font-medium text-app-text" title={sanitizeDisplayName(file.name)}><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></h3>
                             <p className="text-badge text-app-text-tertiary">{file.sizeStr}</p>
                         </div>
                     </div>
@@ -461,7 +462,7 @@ export function ArchiveViewerModal({
                                                         className={`quiet-menu-item gap-2 text-start ${extractAllTargetFolderId === f.id ? 'bg-app-success/10 text-app-success' : 'text-app-text'}`}
                                                     >
                                                         <Folder className="w-3.5 h-3.5 shrink-0" />
-                                                        <span className="truncate">{f.name}</span>
+                                                        <span className="truncate"><bdi dir="auto">{sanitizeDisplayName(f.name)}</bdi></span>
                                                         {extractAllTargetFolderId === f.id && (
                                                             <span className="ms-auto h-1.5 w-1.5 shrink-0 rounded-full bg-app-success" />
                                                         )}
@@ -526,8 +527,8 @@ export function ArchiveViewerModal({
 
                                     {/* Name */}
                                     <div className="min-w-0 flex-1">
-                                        <p className="truncate text-ui text-app-text" title={entry.filename}>
-                                            {entry.is_dir ? entry.filename.replace(/\/$/, '') : entry.filename}
+                                        <p className="truncate text-ui text-app-text" title={sanitizeDisplayName(entry.filename)}>
+                                            <bdi dir="auto">{sanitizeDisplayName(entry.is_dir ? entry.filename.replace(/\/$/, '') : entry.filename)}</bdi>
                                         </p>
                                         {/* Per-file status during Extract All */}
                                         {extractAllBusy && extractAllCurrentEntryIndex === i ? (
@@ -667,7 +668,7 @@ function ExtractButton({ file, activeFolderId, folders, entryIndex, entryName, e
 
     const targetFolderName = targetFolderId === null
         ? t('common.saved_messages')
-        : folders.find(f => f.id === targetFolderId)?.name ?? 'Current Folder';
+        : sanitizeDisplayName(folders.find(f => f.id === targetFolderId)?.name ?? 'Current Folder');
 
     const handleExtract = async () => {
         if (extracting || uploading || parentDisabled) return;
@@ -711,7 +712,7 @@ function ExtractButton({ file, activeFolderId, folders, entryIndex, entryName, e
             });
 
             const destName = targetFolderId === null ? t('common.saved_messages') : targetFolderName;
-            toast.success(`"${entryName}" extracted to ${destName}`);
+            toast.success(`"${sanitizeDisplayName(entryName)}" extracted to ${destName}`);
 
             // Refresh the file list for the target folder (debounced)
             onCacheInvalidate(targetFolderId);
@@ -751,7 +752,7 @@ function ExtractButton({ file, activeFolderId, folders, entryIndex, entryName, e
                     onClick={handleExtract}
                     disabled={isBusy}
                     className="quiet-control flex h-7 items-center gap-1 rounded-e-none bg-app-selected px-2 text-badge font-medium text-app-accent opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-50"
-                    title={`Extract "${entryName}" (${formatBytes(entrySize)}) to ${targetFolderName}`}
+                    title={`Extract "${sanitizeDisplayName(entryName)}" (${formatBytes(entrySize)}) to ${targetFolderName}`}
                 >
                     {isBusy ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
@@ -801,7 +802,7 @@ function ExtractButton({ file, activeFolderId, folders, entryIndex, entryName, e
                                 className={`quiet-menu-item gap-2 text-start ${targetFolderId === f.id ? 'bg-app-selected text-app-accent' : 'text-app-text'}`}
                             >
                                 <Folder className="w-3.5 h-3.5 shrink-0" />
-                                <span className="truncate">{f.name}</span>
+                                <span className="truncate"><bdi dir="auto">{sanitizeDisplayName(f.name)}</bdi></span>
                                 {targetFolderId === f.id && (
                                     <span className="ms-auto h-1.5 w-1.5 shrink-0 rounded-full bg-app-accent" />
                                 )}
