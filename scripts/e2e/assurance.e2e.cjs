@@ -472,15 +472,39 @@ test('release preflight checks local inputs and exactly one read-only health req
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const root = path.resolve(scripts, '..');
+  const policies = fixture(t);
+  const baselines = ['npm-audit-allowlist.json', 'rust-advisory-baseline.json'];
+  const expiry = (name, days) => {
+    const expires = new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+    fs.writeFileSync(path.join(policies, name), JSON.stringify({ expires }));
+  };
+  // Only this process tree uses the expiry check's positional policy directory.
+  // Run the shipped preflight and every validator unchanged against real local
+  // inputs. No clock override, replacement validator or release-policy edit.
+  const fixtureArgs = path.join(policies, 'policy-directory.cjs');
+  fs.writeFileSync(fixtureArgs, `if (process.argv[1] === ${JSON.stringify(path.join(scripts, 'check-baseline-expiry.cjs'))}) process.argv.push(__dirname);\n`);
+  const nodeOptions = [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(fixtureArgs)].filter(Boolean).join(' ');
   let extraEnv = {};
   const invoke = (...args) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(scripts, 'release-preflight.cjs'), '--allow-unreleased', ...args], { cwd: root, env: { ...process.env, SUPPORTER_SERVICE_URL: '', TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: '', SUPPORTER_PUBLIC_KEY: '', TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: '', ...extraEnv } });
+    const child = spawn(process.execPath, [path.join(scripts, 'release-preflight.cjs'), '--allow-unreleased', ...args], { cwd: policies, env: { ...process.env, NODE_OPTIONS: nodeOptions, SUPPORTER_SERVICE_URL: '', TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: '', SUPPORTER_PUBLIC_KEY: '', TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: '', ...extraEnv } });
     let stdout = '', stderr = '';
     child.stdout.on('data', data => { stdout += data; });
     child.stderr.on('data', data => { stderr += data; });
     child.on('error', reject); child.on('close', status => resolve({ status, stdout, stderr }));
   });
   const url = `http://127.0.0.1:${server.address().port}`;
+  for (const name of baselines) expiry(name, 90);
+  for (const name of baselines) {
+    for (const days of [20, -2]) {
+      expiry(name, days);
+      const blocked = await invoke('--service-url', url);
+      assert.equal(blocked.status, 1);
+      assert.ok(blocked.stderr.includes(name), blocked.stderr);
+      assert.match(blocked.stderr, days > 0 ? /expires on/ : /expired on/);
+      assert.deepEqual(requests, []);
+    }
+    expiry(name, 90);
+  }
   const healthy = await invoke('--service-url', url, '--public-key', 'public-fixture-key');
   success(healthy); assert.match(healthy.stdout, /PASSED/); assert.deepEqual(requests, [['GET', '/health']]);
   extraEnv = { SUPPORTER_PUBLIC_KEY: 'public-fixture-key', TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: 'different-build-key' };
