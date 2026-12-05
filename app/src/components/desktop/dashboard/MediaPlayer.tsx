@@ -108,7 +108,9 @@ export function MediaPlayer(props: MediaPlayerProps) {
 
     // Only remote MP4s need the adaptive player and MP4 parser. While they
     // load, keep navigation available without starting a second stream.
-    const adaptiveUrl = !localPath && isMp4Video(file.name) ? streamUrl : null;
+    // TDMP1 range reads are verified by the stream server. Single-document
+    // transcode and remux endpoints deliberately refuse manifest IDs.
+    const adaptiveUrl = !file.is_multipart && !localPath && isMp4Video(file.name) ? streamUrl : null;
     const nativePlayer = (
         <NativeMediaPlayer
             {...props}

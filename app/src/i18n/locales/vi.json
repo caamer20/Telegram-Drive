@@ -462,6 +462,7 @@
     "color_hover": "Di chuột"
   },
   "files": {
+    "multipart_count": "{{count}} phần",
     "download": "Tải xuống",
     "preview": "Xem trước",
     "share": "Chia sẻ",
@@ -1691,6 +1692,8 @@
     "default_local": "Các xung đột giữ giá trị cục bộ trừ khi bạn chọn khác, kể cả trên các trang khác."
   },
   "file_export": {
+    "multipart_single_passphrase": "Hãy xuất lần lượt từng tệp nhiều phần cần cụm mật khẩu.",
+    "multipart_warning": "Xuất các tệp nhiều phần được bảo vệ thành bản sao không mã hóa? Các bản sao vẫn đọc được sau khi khóa kho.",
     "duplicate_names": "Các bản sao trùng tên sẽ được đánh số.",
     "export": "Xuất bản sao tệp",
     "verify": "Xác minh danh mục xuất",

@@ -10,6 +10,8 @@ export interface TelegramFile {
   folder_id?: number | null;
   encryption?: FileEncryptionInfo;
   encryption_state?: EncryptionState;
+  is_multipart?: boolean;
+  part_count?: number;
   mime_type?: string;
   file_ext?: string;
   is_favorite?: boolean;

@@ -462,6 +462,7 @@
     "color_hover": "Hover"
   },
   "files": {
+    "multipart_count": "{{count}} Teile",
     "download": "Herunterladen",
     "preview": "Vorschau",
     "share": "Teilen",
@@ -1691,6 +1692,8 @@
     "default_local": "Bei Konflikten bleiben lokale Werte erhalten, bis du etwas anderes wählst, auch auf anderen Seiten."
   },
   "file_export": {
+    "multipart_single_passphrase": "Exportiere mehrteilige Dateien, die eine Passphrase benötigen, einzeln.",
+    "multipart_warning": "Geschützte mehrteilige Dateien als unverschlüsselte Kopien exportieren? Sie bleiben nach dem Sperren des Tresors lesbar.",
     "duplicate_names": "Kopien mit demselben Namen werden nummeriert.",
     "export": "Dateikopien exportieren",
     "verify": "Exportverzeichnis prüfen",

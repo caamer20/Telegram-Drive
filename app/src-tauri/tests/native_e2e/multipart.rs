@@ -308,3 +308,230 @@ fn tdmp_move_retry_and_delete_require_the_original_verified_destination() {
     assert_eq!(snapshot(&mut app), replaced);
     app.stop();
 }
+
+async fn exercise(protected: bool) {
+    let fixture = Fixture::new();
+    let data = (0..LENGTH).map(|n| (n % 251) as u8).collect::<Vec<_>>();
+    fixture.write("video.bin", &data);
+    let (mut app, _) = prepare(&fixture);
+    if protected {
+        app.ok(json!({"command":"vault_create","passphrase":PASS}));
+    }
+    assert_eq!(app.ok(upload("video.bin", protected)), 4);
+    let links = app.ok(json!({"command":"multipart_fixture","action":"stream"}));
+    let route = |id: i32| {
+        format!(
+            "{}/stream/home/{id}?token={}",
+            links["url"].as_str().unwrap(),
+            links["token"].as_str().unwrap()
+        )
+    };
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let mut url = route(4);
+    if protected {
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 423);
+        url.push_str("&credential=");
+        url.push_str(links["credential"].as_str().unwrap());
+    }
+    assert_eq!(client.get(route(1)).send().await.unwrap().status(), 403);
+    let before = app.ok(json!({"command":"bandwidth_read"}))["down_bytes"]
+        .as_u64()
+        .unwrap();
+    let full = client.get(&url).send().await.unwrap();
+    assert_eq!(full.status(), 200);
+    assert_eq!(full.headers()["cache-control"], "private, no-store");
+    assert_eq!(full.bytes().await.unwrap().as_ref(), data.as_slice());
+    let after = app.ok(json!({"command":"bandwidth_read"}))["down_bytes"]
+        .as_u64()
+        .unwrap();
+    let remote: u64 = snapshot(&mut app)["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["size"].as_u64().unwrap())
+        .sum();
+    // Each protected slice also required one authenticated header probe.
+    assert_eq!(
+        after - before,
+        remote + if protected { 3 * 65536 } else { 0 }
+    );
+    let range = "bytes=262139-262155";
+    for (header, expected) in [
+        (range, 262139..262156),
+        ("bytes=-17", LENGTH - 17..LENGTH),
+        ("bytes=262139-524301", 262139..524302),
+    ] {
+        let response = client
+            .get(&url)
+            .header("Range", header)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(
+            response.headers()["content-range"],
+            format!("bytes {}-{}/{}", expected.start, expected.end - 1, LENGTH)
+        );
+        assert_eq!(response.bytes().await.unwrap().as_ref(), &data[expected]);
+    }
+    let bad = client
+        .get(&url)
+        .header("Range", "bytes=18446744073709551615-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 416);
+    assert_eq!(bad.headers()["content-range"], format!("bytes */{LENGTH}"));
+    if protected {
+        fixture.write("tdmp-hold", b"2");
+        let mut streaming = client.get(&url).send().await.unwrap();
+        assert!(streaming.chunk().await.unwrap().is_some());
+        app.ok(json!({"command":"vault_lock"}));
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 423);
+        app.ok(json!({"command":"vault_unlock","passphrase":PASS}));
+        std::fs::remove_file(fixture.path("tdmp-hold")).unwrap();
+        assert!(streaming.bytes().await.is_err_and(|e| !e.is_timeout()));
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 423);
+        let fresh = app.ok(json!({"command":"multipart_fixture","action":"stream_info"}));
+        url = format!(
+            "{}&credential={}",
+            route(4),
+            fresh["credential"].as_str().unwrap()
+        );
+    }
+    // Same length, new document. Protected data uses a perfectly valid
+    // TDENC2 envelope from the next slice, with a different header.
+    let state = snapshot(&mut app);
+    fixture.write("replacement.bin", bytes(&fixture, &state["rows"][1]));
+    app.ok(json!({"command":"multipart_fixture","action":"replace","id":1,"data_path":"replacement.bin"}));
+    let refused = client
+        .get(&url)
+        .header("Range", range)
+        .send()
+        .await
+        .unwrap();
+    assert!(refused.status().is_client_error(), "{}", refused.status());
+    app.stop();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tdmp_plain_http_crosses_boundaries_and_refuses_changed_remote_proofs() {
+    exercise(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tdmp_protected_http_crosses_boundaries_and_revokes_active_reads() {
+    exercise(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tdmp_protected_http_seeks_beyond_the_first_record_and_verifies_the_tail() {
+    let (fixture, mut app, mut request) = start(true);
+    const CHUNK: usize = 1 << 20;
+    let data = (0..3 * CHUNK + 121)
+        .map(|n| (n % 251) as u8)
+        .collect::<Vec<_>>();
+    fixture.write("sample.bin", &data);
+    request["fault"] = json!("multi_record");
+    assert_eq!(app.ok(request), 3);
+    let info = app.ok(json!({"command":"multipart_fixture","action":"stream"}));
+    let url = format!(
+        "{}/stream/home/3?token={}&credential={}",
+        info["url"].as_str().unwrap(),
+        info["token"].as_str().unwrap(),
+        info["credential"].as_str().unwrap()
+    );
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap();
+    for (first, last) in [
+        (CHUNK - 5, CHUNK + 7),
+        (2 * CHUNK - 5, 2 * CHUNK + 7),
+        (3 * CHUNK + 5, data.len() - 1),
+    ] {
+        let response = client
+            .get(&url)
+            .header("Range", format!("bytes={first}-{last}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            &data[first..=last]
+        );
+    }
+    // HTTP must not report a complete stream if the last tag is wrong.
+    let row = &snapshot(&mut app)["rows"][1];
+    let mut broken = bytes(&fixture, row);
+    *broken.last_mut().unwrap() ^= 1;
+    fixture.write(
+        &format!("synthetic-telegram/document-{}", row["document"]),
+        broken,
+    );
+    let response = client.get(&url).send().await.unwrap();
+    assert!(response.bytes().await.is_err_and(|e| !e.is_timeout()));
+    app.stop();
+}
+
+#[test]
+fn tdmp_recovery_menu_exposes_only_current_owner_pending_actions() {
+    let (fixture, _) = interrupted_move(false);
+    let mut app = resume(&fixture, false);
+    let pending = json!({"command":"multipart_fixture","action":"pending","owner":"101"});
+    app.failure(json!({"command":"multipart_fixture","action":"pending","owner":"202"}));
+    assert_eq!(
+        app.ok(pending.clone()),
+        json!([{"action":"move","message_id":4,
+             "source_folder_id":null,"target_folder_id":10,"target_message_id":8}])
+    );
+    app.ok(targeted("move", 4, None));
+    assert_eq!(app.ok(pending), json!([]));
+    app.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tdmp_stalled_protected_seek_aborts_on_lock_without_another_telegram_reply() {
+    use std::time::Duration;
+    let (fixture, mut app, request) = start(true);
+    assert_eq!(app.ok(request), 4);
+    let info = app.ok(json!({"command":"multipart_fixture","action":"stream"}));
+    let url = format!(
+        "{}/stream/home/4?token={}&credential={}",
+        info["url"].as_str().unwrap(),
+        info["token"].as_str().unwrap(),
+        info["credential"].as_str().unwrap()
+    );
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    fixture.write("tdmp-hold", b"2");
+    let mut response = client
+        .get(&url)
+        .header("Range", "bytes=131072-300000")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 206);
+    assert!(response.chunk().await.unwrap().is_some());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !fixture.path("tdmp-reached").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("The second slice was never requested");
+    app.ok(json!({"command":"vault_lock"}));
+    let result = tokio::time::timeout(Duration::from_secs(3), response.bytes()).await;
+    std::fs::remove_file(fixture.path("tdmp-hold")).unwrap();
+    assert!(result
+        .expect("The stalled seek did not stop on vault lock")
+        .is_err_and(|e| !e.is_timeout()));
+    app.stop();
+}

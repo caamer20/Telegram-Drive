@@ -24,7 +24,7 @@ export function useFileSharing(ownerId: string | null, folderId: number | null) 
     const setShareFile = useCallback((file: TelegramFile | null) => {
         const isCurrent = capture();
         if (!isCurrent()) return;
-        setTarget(file && ownerId ? { ownerId, file: { ...file, folder_id: sourceFolder(file, folderId) } } : null);
+        setTarget(file && !file.is_multipart && ownerId ? { ownerId, file: { ...file, folder_id: sourceFolder(file, folderId) } } : null);
     }, [capture, folderId, ownerId]);
     const setBulkShareLinks = useCallback((_closed: null) => {
         const isCurrent = capture();
@@ -35,6 +35,7 @@ export function useFileSharing(ownerId: string | null, folderId: number | null) 
     const createBulkShares = useCallback(async (files: TelegramFile[], onCreated: () => void) => {
         const ownerIsCurrent = capture();
         if (!ownerId || !ownerIsCurrent()) return;
+        files = files.filter(file => !file.is_multipart);
         if (!files.length) { toast.info(i18n.t('operations.no_shareable_files')); return; }
         const request = ++requestId.current;
         const isCurrent = () => ownerIsCurrent() && requestId.current === request;

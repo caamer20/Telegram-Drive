@@ -761,6 +761,8 @@ impl<T: Clone> MediaResolutionCache<T> {
     }
 }
 
+mod multipart_http;
+
 /// Holds the per-session streaming token for Actix validation
 pub struct StreamTokenData {
     pub token: crate::commands::streaming::StreamToken,
@@ -1456,8 +1458,31 @@ async fn stream_media(
     let Some(media) = message.media() else {
         return HttpResponse::NotFound().body("Media not found");
     };
-    if crate::multipart::kind(&message) != crate::multipart::Kind::Ordinary {
-        return HttpResponse::Forbidden().body("MULTIPART_STREAM_UNAVAILABLE");
+    match crate::multipart::kind(&message) {
+        crate::multipart::Kind::Slice => {
+            return HttpResponse::Forbidden().body("MULTIPART_SLICE_UNAVAILABLE")
+        }
+        crate::multipart::Kind::Manifest => {
+            let Ok(peer) = resolve_peer(&client, folder_id, &data.peer_cache).await else {
+                return HttpResponse::NotFound().finish();
+            };
+            return multipart_http::respond(
+                crate::multipart::Scope {
+                    account: &account,
+                    client: &client,
+                    peer: &peer,
+                    folder: folder_id,
+                },
+                &message,
+                &req,
+                &token_data,
+                token,
+                &crypto_state,
+                query.credential,
+            )
+            .await;
+        }
+        crate::multipart::Kind::Ordinary => {}
     }
     let record = match encrypted_stream_record(
         &account,

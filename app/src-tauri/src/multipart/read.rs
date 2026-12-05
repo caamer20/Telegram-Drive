@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 const INVALID: &str = "MULTIPART_INVALID: Object identity, length or integrity mismatch";
 const LOCKED: &str = "MULTIPART_LOCKED: Supply the original credentials to open this file";
-const ALIGN: u64 = 524_288;
+pub(super) const ALIGN: u64 = 524_288;
 
 pub(crate) struct Resolved {
     pub manifest: TdmpManifest,
@@ -29,6 +29,7 @@ pub(crate) struct Resolved {
     pub needs_prompt: bool,
     pub needs_vault: bool,
     pub manifest_header: Option<Vec<u8>>,
+    pub(super) headers: Vec<Vec<u8>>,
 }
 
 // Unknown, duplicate and recovery-only policies cannot be reproduced by
@@ -91,6 +92,8 @@ pub(super) struct Source {
     block: usize,
     #[cfg(feature = "native-e2e")]
     fixture: Option<Vec<u8>>,
+    #[cfg(feature = "native-e2e")]
+    fixture_id: Option<i32>,
 }
 impl Source {
     pub(super) fn open(
@@ -134,6 +137,8 @@ impl Source {
             block: block as usize,
             #[cfg(feature = "native-e2e")]
             fixture,
+            #[cfg(feature = "native-e2e")]
+            fixture_id: (!probe).then_some(message.id()),
         })
     }
     pub(super) async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
@@ -154,9 +159,44 @@ impl Source {
         Ok(Some(chunk))
     }
 
+    /// Resolution for a stream or download consumes the same quota and
+    /// authorizations as its body. Standalone inventory metadata queries
+    /// retain the usual bounded probe semantics.
+    async fn probe(
+        &mut self,
+        opts: Option<&super::StreamOptions>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let Some(opts) = opts else {
+            return self.next().await;
+        };
+        opts.check(&self.account)?;
+        let len = (self.size - self.position).min(self.block as u64);
+        if len == 0 {
+            return Ok(None);
+        }
+        let mut hold =
+            crate::bandwidth::BandwidthReservation::download(opts.bandwidth.clone(), len)?;
+        let bytes = self.next().await?;
+        hold.commit();
+        let net = &opts.network;
+        net.pacer
+            .wait(
+                net,
+                crate::traffic::Direction::Download,
+                len as usize,
+                || opts.check(&self.account),
+            )
+            .await?;
+        opts.check(&self.account)?;
+        Ok(bytes)
+    }
+
     async fn chunk(&mut self, _expected: usize) -> Result<Vec<u8>, String> {
         #[cfg(feature = "native-e2e")]
         if let Some(bytes) = &self.fixture {
+            if let Some(id) = self.fixture_id {
+                crate::native_e2e::multipart::wait_for_read(id).await?;
+            }
             let start = usize::try_from(self.position).map_err(|_| INVALID)?;
             return bytes
                 .get(start..start + _expected)
@@ -191,11 +231,39 @@ impl Scope<'_> {
         Ok(found)
     }
 
+    /// Credential selection only. Never return names or assume a header
+    /// authenticated until load_manifest verifies the complete TDENC2 body.
+    pub async fn manifest_header(
+        &self,
+        message: &Message,
+    ) -> Result<Option<EnvelopeHeader>, String> {
+        let object = Object::of(message, self)?;
+        if kind(message) != Kind::Manifest {
+            return Err(INVALID.into());
+        }
+        if !object.name.ends_with(".tdenc") {
+            return Ok(None);
+        }
+        let bytes = Source::open(self, message, 0, true)?
+            .next()
+            .await?
+            .ok_or(INVALID)?;
+        let header = EnvelopeHeader::parse(&bytes).map_err(|_| INVALID)?;
+        envelope_cache::validate_header(header.raw_bytes(), object.size)?;
+        if header.core.total_plaintext_length > MAX_MANIFEST as u64 {
+            return Err(INVALID.into());
+        }
+        protection(&header)?;
+        self.verify(&[object]).await?;
+        Ok(Some(header))
+    }
+
     async fn load_manifest(
         &self,
         message: &Message,
         key: Option<&SecretKey>,
         prompt: Option<&SecretBytes>,
+        opts: Option<&super::StreamOptions>,
     ) -> Result<Resolved, String> {
         let object = Object::of(message, self)?;
         if kind(message) != Kind::Manifest {
@@ -215,7 +283,7 @@ impl Scope<'_> {
         }
         let mut source = Source::open(self, message, 0, true)?;
         let mut bytes = Vec::with_capacity(object.size as usize);
-        while let Some(chunk) = source.next().await? {
+        while let Some(chunk) = source.probe(opts).await? {
             bytes.extend_from_slice(&chunk);
         }
         let remote_sha256 = format!("{:x}", Sha256::digest(&bytes));
@@ -250,6 +318,7 @@ impl Scope<'_> {
             needs_prompt,
             needs_vault,
             manifest_header,
+            headers: Vec::new(),
         })
     }
 
@@ -260,7 +329,7 @@ impl Scope<'_> {
         key: Option<&SecretKey>,
         prompt: Option<&SecretBytes>,
     ) -> Result<TdmpManifest, String> {
-        let mut resolved = self.load_manifest(message, key, prompt).await?;
+        let mut resolved = self.load_manifest(message, key, prompt, None).await?;
         self.references(&mut resolved).await?;
         Ok(resolved.manifest)
     }
@@ -307,9 +376,10 @@ impl Scope<'_> {
         message: &Message,
         part: &super::Part,
         resolved: &Resolved,
+        opts: Option<&super::StreamOptions>,
     ) -> Result<Vec<u8>, String> {
         let first = Source::open(self, message, 0, true)?
-            .next()
+            .probe(opts)
             .await?
             .ok_or(INVALID)?;
         let header = EnvelopeHeader::parse(&first).map_err(|_| INVALID)?;
@@ -331,23 +401,55 @@ impl Scope<'_> {
         key: Option<&SecretKey>,
         prompt: Option<&SecretBytes>,
     ) -> Result<Resolved, String> {
-        let mut resolved = self.load_manifest(message, key, prompt).await?;
+        self.resolve_with(message, key, prompt, None).await
+    }
+
+    pub async fn resolve_read(
+        &self,
+        message: &Message,
+        opts: &super::StreamOptions,
+    ) -> Result<Resolved, String> {
+        opts.until_revoked(
+            self.account,
+            self.resolve_with(message, opts.key.as_ref(), opts.prompt.as_ref(), Some(opts)),
+        )
+        .await
+    }
+
+    async fn resolve_with(
+        &self,
+        message: &Message,
+        key: Option<&SecretKey>,
+        prompt: Option<&SecretBytes>,
+        opts: Option<&super::StreamOptions>,
+    ) -> Result<Resolved, String> {
+        let mut resolved = self.load_manifest(message, key, prompt, opts).await?;
+        if let Some(opts) = opts {
+            opts.check(self.account)?;
+        }
         let rows = self.references(&mut resolved).await?;
         if resolved.manifest.encrypted {
             let base = resolved.manifest_header.as_ref().ok_or(INVALID)?;
             let first = EnvelopeHeader::parse(base).map_err(|_| INVALID)?;
             let mut identities = HashSet::from([first.core.file_uuid]);
             for (part, row) in resolved.manifest.parts.iter().zip(&rows) {
-                let header = self.slice_header(row, part, &resolved).await?;
+                let header = self.slice_header(row, part, &resolved, opts).await?;
                 let (reader, _) =
                     fs::initialize_tdenc2_decryptor_off_worker(&header, key, prompt).await?;
                 if !identities.insert(*reader.file_uuid()) {
                     return Err(INVALID.into());
                 }
+                if let Some(opts) = opts {
+                    opts.check(self.account)?;
+                    resolved.headers.push(header);
+                }
                 self.account.validate()?;
             }
         }
         self.verify(&resolved.objects).await?;
+        if let Some(opts) = opts {
+            opts.check(self.account)?;
+        }
         Ok(resolved)
     }
 

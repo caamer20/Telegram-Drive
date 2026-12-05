@@ -550,10 +550,7 @@ pub async fn cmd_get_file_encryption_info(
     account.validate_client(&client).await?;
     let peer = crate::commands::utils::resolve_peer(&client, folder_id, &state.peer_cache).await?;
     account.validate()?;
-    let messages = client
-        .get_messages_by_id(&peer, &[message_id])
-        .await
-        .map_err(|e| e.to_string())?;
+    let messages = crate::commands::fs::mutation_messages(&client, &peer, &[message_id]).await?;
     account.validate()?;
     let message = messages
         .into_iter()
@@ -563,6 +560,44 @@ pub async fn cmd_get_file_encryption_info(
     let media = message
         .media()
         .ok_or_else(|| "No media in message".to_string())?;
+    #[cfg(desktop)]
+    if crate::multipart::kind(&message) == crate::multipart::Kind::Manifest {
+        let scope = crate::multipart::Scope {
+            account: &account,
+            client: &client,
+            peer: &peer,
+            folder: folder_id,
+        };
+        let header = scope.manifest_header(&message).await?;
+        account.validate()?;
+        let Some(header) = header else {
+            return Ok(encryption_info_from_current_record(None, false));
+        };
+        let mode = crate::commands::fs::protection_mode_from_header(&header)?;
+        let unlocked = mode != "passphrase"
+            && crypto_state.current_credential().is_ok_and(|(id, key)| {
+                crate::commands::fs::initialize_tdenc2_decryptor(
+                    header.raw_bytes(),
+                    Some(&key),
+                    None,
+                )
+                .is_ok()
+                    && crypto_state.validate_session(id).is_ok()
+            });
+        return Ok(FileEncryptionInfo {
+            state: if unlocked {
+                "encrypted_unlocked"
+            } else {
+                "encrypted_locked"
+            }
+            .into(),
+            envelope_version: Some(header.core.format_version),
+            profile_id: None,
+            protection_mode: Some(mode.into()),
+            metadata_protected: Some(true),
+            ciphertext_size: Some(crate::commands::utils::media_size(&media)),
+        });
+    }
     let record = crate::commands::fs::resolve_remote_envelope(
         &account,
         &client,

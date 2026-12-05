@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, String>;
 const MAX_MANIFEST: usize = 4 * 1024 * 1024;
+const MAX_COPY_BYTES: u64 = crate::multipart::PART_SIZE * crate::multipart::MAX_PARTS as u64;
 const MAX_FILES: usize = 10_000;
 const MANIFEST: &str = "telegram-drive-export.json";
 
@@ -125,15 +126,13 @@ fn copy_digest(
     expected: u64,
     check: impl Fn() -> Result<()>,
 ) -> Result<String> {
-    if expected > policy::MAX_CIPHERTEXT_SIZE
-        || source.metadata().map_err(io_error)?.len() != expected
-    {
+    if expected > MAX_COPY_BYTES || source.metadata().map_err(io_error)?.len() != expected {
         return Err("FILE_CHANGED".into());
     }
     let mut input = source.take(expected + 1);
     let mut hasher = Sha256::new();
     let mut total = 0u64;
-    let mut buffer = vec![0; 128 * 1024];
+    let mut buffer = Zeroizing::new(vec![0; 128 * 1024]);
     loop {
         check()?;
         let count = input.read(&mut buffer).map_err(io_error)?;
@@ -151,6 +150,19 @@ fn copy_digest(
         return Err("FILE_CHANGED".into());
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+#[cfg(desktop)]
+pub(crate) fn check_staged_copy(
+    path: &Path,
+    length: u64,
+    digest: &str,
+    check: impl Fn() -> Result<()>,
+) -> Result<()> {
+    if copy_digest(regular_file(path)?, &mut std::io::sink(), length, check)? != digest {
+        return Err("VERIFICATION_FAILED".into());
+    }
+    Ok(())
 }
 
 fn valid_leaf(s: &str) -> bool {
@@ -183,7 +195,8 @@ fn read_manifest(path: &Path) -> Result<Manifest> {
                 || !names.insert(file.to_lowercase())
                 || sha256.len() != 64
                 || !sha256.bytes().all(|c| c.is_ascii_hexdigit())
-                || *bytes > policy::MAX_CIPHERTEXT_SIZE
+                || *bytes > MAX_COPY_BYTES
+                || (*bytes > policy::MAX_CIPHERTEXT_SIZE && file.as_bytes().get(5) != Some(&b'-'))
             {
                 return Err("INVALID_MANIFEST".into());
             }
@@ -305,6 +318,8 @@ pub fn recover_local(
 }
 
 struct ExportDirectory {
+    #[cfg(desktop)]
+    authorization: Option<crate::multipart::download::Authorization>,
     journal: staging::Journal,
     staging: PathBuf,
     destination: PathBuf,
@@ -345,6 +360,8 @@ impl ExportDirectory {
             journal,
             staging,
             destination: final_dir,
+            #[cfg(desktop)]
+            authorization: None,
         })
     }
 
@@ -369,7 +386,13 @@ impl ExportDirectory {
 
         account.commit(|| {
             check()?;
-            rename_without_replace(&self.staging, &self.destination).map_err(io_error)
+            let rename =
+                || rename_without_replace(&self.staging, &self.destination).map_err(io_error);
+            #[cfg(desktop)]
+            if let Some(auth) = &self.authorization {
+                return auth.publish(rename);
+            }
+            rename()
         })?;
         self.journal.finish()?;
         Ok(self.destination.join(MANIFEST))
@@ -877,6 +900,9 @@ async fn download_export_entry(
     job: &RunningExport<'_>,
 ) -> Result<Entry> {
     let object = source.resolve(account, file).await?;
+    if object.identity.bytes > policy::MAX_CIPHERTEXT_SIZE {
+        return Err("FILE_CHANGED".into());
+    }
     job.check(account)?;
     let filename = export_name(ordinal, &file.file.name, object.identity.envelope.is_some());
     let path = dir.staging.join(&filename);
@@ -945,6 +971,67 @@ async fn download_export_entry(
     })
 }
 
+#[derive(Clone, Copy)]
+struct PersonalCopy<'a> {
+    app: &'a tauri::AppHandle,
+    plaintext_allowed: bool,
+    prompt: Option<u64>,
+}
+
+#[cfg(desktop)]
+async fn copy_multipart(
+    options: PersonalCopy<'_>,
+    account: &AccountGuard,
+    file: &crate::workspace::store::WorkspaceFile,
+    directory: &ExportDirectory,
+    ordinal: usize,
+) -> Result<Entry> {
+    use crate::multipart::{download, Scope};
+    let auth = directory
+        .authorization
+        .as_ref()
+        .ok_or("MULTIPART_UNAVAILABLE")?;
+    let app = options.app;
+    let state = app.state::<crate::TelegramState>();
+    let client = state.client.lock().await.clone().ok_or("NOT_CONNECTED")?;
+    account.validate_client(&client).await?;
+    let folder = file.file.folder_id;
+    let peer = crate::commands::utils::resolve_peer(&client, folder, &state.peer_cache).await?;
+    let scope = Scope {
+        account,
+        client: &client,
+        peer: &peer,
+        folder,
+    };
+    let id = i32::try_from(file.file.id).map_err(|_| "INVALID_SELECTION")?;
+    let message = scope
+        .messages(&[id])
+        .await?
+        .pop()
+        .flatten()
+        .ok_or("FILE_NOT_FOUND")?;
+    let input = auth.resolve(&scope, &message, app).await?;
+    if input.manifest.encrypted != (file.file.encryption_state != "plain") {
+        return Err("FILE_CHANGED".into());
+    }
+    if input.manifest.encrypted && !options.plaintext_allowed {
+        return Err("MULTIPART_PLAINTEXT_CONSENT_REQUIRED".into());
+    }
+    let filename = export_name(ordinal, &input.manifest.original_name, false);
+    let bytes = input.manifest.total_plaintext_size;
+    let sha256 = input.manifest.full_sha256.clone();
+    crate::workspace::device_cache::ensure_free_space(&directory.staging, bytes)?;
+    let output = directory.journal.create(&directory.staging, &filename)?;
+    download::receive(app, &scope, input, auth, output, "").await?;
+    // ExportDirectory reopens and verifies every saved file before committing
+    // the directory. Any failed multipart input rolls back the entire stage.
+    Ok(Entry::Saved {
+        file: filename,
+        bytes,
+        sha256,
+    })
+}
+
 #[tauri::command]
 pub async fn cmd_export_selected_files(
     app: tauri::AppHandle,
@@ -952,12 +1039,28 @@ pub async fn cmd_export_selected_files(
     id: String,
     keys: Vec<String>,
     destination: PathBuf,
+    allow_plaintext_multipart: Option<bool>,
+    prompt_token: Option<u64>,
 ) -> Result<PathBuf> {
     let root = app.path().app_data_dir().map_err(io_error_string)?;
     let account = AccountGuard::open(&root, Some(&owner_id))?;
     let jobs = app.state::<ExportJobs>();
     let token = uuid::Uuid::parse_str(&id).map_err(|_| "INVALID_EXPORT")?;
-    export_selection(&app, account, &jobs, token, keys, &destination).await
+    let options = PersonalCopy {
+        app: &app,
+        plaintext_allowed: allow_plaintext_multipart.unwrap_or(false),
+        prompt: prompt_token,
+    };
+    export_selection(
+        &app,
+        account,
+        &jobs,
+        token,
+        keys,
+        &destination,
+        Some(options),
+    )
+    .await
 }
 
 async fn export_selection(
@@ -967,6 +1070,7 @@ async fn export_selection(
     id: uuid::Uuid,
     keys: Vec<String>,
     destination: &Path,
+    options: Option<PersonalCopy<'_>>,
 ) -> Result<PathBuf> {
     if keys.is_empty()
         || keys.len() > MAX_FILES
@@ -987,47 +1091,115 @@ async fn export_selection(
         .flatten()
         .try_fold(0u64, |sum, f| sum.checked_add(f.file.size))
         .ok_or(crate::error_codes::FILE_TOO_LARGE)?;
-    let directory = ExportDirectory::new(root, account.owner, destination, bytes)?;
-    let mut entries = Vec::with_capacity(inputs.len());
-    for (index, input) in inputs.iter().enumerate() {
-        let ordinal = index + 1;
-        job.check(&account)?;
-        let mut entry = Entry::Skipped {
-            item: ordinal,
-            reason: Some(SkipReason::Missing),
-        };
-        if let Some(file) = input {
-            let outcome =
-                download_export_entry(source, &account, file, &directory, ordinal, &job).await;
-            job.check(&account)?;
-            match outcome {
-                Ok(saved) => entry = saved,
-                Err(reason)
-                    if reason.contains("STORAGE_UNAVAILABLE") || reason.starts_with("LOCAL_IO") =>
-                {
-                    return Err(reason)
+    let mut directory = ExportDirectory::new(root, account.owner, destination, bytes)?;
+    #[cfg(desktop)]
+    let mut registrations = Vec::new();
+    #[cfg(desktop)]
+    if inputs.iter().flatten().any(|f| f.file.is_multipart) {
+        let options = options.ok_or("MULTIPART_UNAVAILABLE")?;
+        let protected = inputs
+            .iter()
+            .flatten()
+            .filter(|f| f.file.is_multipart && f.file.encryption_state != "plain")
+            .count();
+        if protected != 0 && !options.plaintext_allowed {
+            return Err("MULTIPART_PLAINTEXT_CONSENT_REQUIRED".into());
+        }
+        if options.prompt.is_some() && protected != 1 {
+            return Err("INVALID_SELECTION".into());
+        }
+        let cancel = job.cancelled.clone();
+        directory.authorization = Some(crate::multipart::download::Authorization::new(
+            options.app,
+            protected != 0,
+            options.prompt,
+            move || {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("CANCELLED".into());
                 }
-                Err(error) => {
-                    let reason = if error.starts_with("FILE_CHANGED") {
-                        SkipReason::Changed
-                    } else if error.starts_with("FILE_NOT_FOUND") {
-                        SkipReason::Missing
-                    } else {
-                        SkipReason::Unverified
-                    };
-                    entry = Entry::Skipped {
-                        item: ordinal,
-                        reason: Some(reason),
-                    };
+                Ok(())
+            },
+        )?);
+    }
+    let mut entries = Vec::with_capacity(inputs.len());
+    let stage = async {
+        for (index, input) in inputs.iter().enumerate() {
+            let ordinal = index + 1;
+            job.check(&account)?;
+            let mut entry = Entry::Skipped {
+                item: ordinal,
+                reason: Some(SkipReason::Missing),
+            };
+            if let Some(file) = input {
+                #[cfg(desktop)]
+                if file.file.is_multipart {
+                    let entry = copy_multipart(
+                        options.ok_or("MULTIPART_UNAVAILABLE")?,
+                        &account,
+                        file,
+                        &directory,
+                        ordinal,
+                    )
+                    .await?;
+                    if let Entry::Saved { file, sha256, .. } = &entry {
+                        registrations.push((directory.destination.join(file), sha256.clone()));
+                    }
+                    entries.push(entry);
+                    continue;
+                }
+                let outcome =
+                    download_export_entry(source, &account, file, &directory, ordinal, &job).await;
+                job.check(&account)?;
+                match outcome {
+                    Ok(saved) => entry = saved,
+                    Err(reason)
+                        if reason.contains("STORAGE_UNAVAILABLE")
+                            || reason.starts_with("LOCAL_IO") =>
+                    {
+                        return Err(reason)
+                    }
+                    Err(error) => {
+                        let reason = if error.starts_with("FILE_CHANGED") {
+                            SkipReason::Changed
+                        } else if error.starts_with("FILE_NOT_FOUND") {
+                            SkipReason::Missing
+                        } else {
+                            SkipReason::Unverified
+                        };
+                        entry = Entry::Skipped {
+                            item: ordinal,
+                            reason: Some(reason),
+                        };
+                    }
                 }
             }
+            entries.push(entry);
         }
-        entries.push(entry);
-    }
+        Ok::<(), String>(())
+    };
+    // A protected item can already be staged while a later ordinary item
+    // stalls. Keep the whole selection revocable until publication.
+    #[cfg(desktop)]
+    let stage = async {
+        if let Some(auth) = &directory.authorization {
+            let options = options.ok_or("MULTIPART_UNAVAILABLE")?;
+            return auth.watch(&account, options.app, stage).await;
+        }
+        stage.await
+    };
+    stage.await?;
     job.check(&account)?;
     let cancel = job.cancelled.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    #[cfg(desktop)]
+    let owner = account.clone();
+    let manifest = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(desktop)]
+        let authorization = directory.authorization.clone();
         directory.publish(&account, entries, || {
+            #[cfg(desktop)]
+            if let Some(auth) = &authorization {
+                auth.check()?;
+            }
             if cancel.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("CANCELLED".into());
             }
@@ -1035,7 +1207,12 @@ async fn export_selection(
         })
     })
     .await
-    .map_err(|_| "EXPORT_FAILED")?
+    .map_err(|_| "EXPORT_FAILED")??;
+    #[cfg(desktop)]
+    for (path, digest) in registrations {
+        crate::multipart::download::register(&owner, &path, digest).await;
+    }
+    Ok(manifest)
 }
 
 #[cfg(feature = "native-e2e")]

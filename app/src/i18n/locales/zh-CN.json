@@ -462,6 +462,7 @@
     "color_hover": "悬停"
   },
   "files": {
+    "multipart_count": "{{count}} 个分片",
     "download": "下载",
     "preview": "预览",
     "share": "分享",
@@ -1691,6 +1692,8 @@
     "default_local": "除非您另作选择，否则所有冲突都保留本地值，包括其他页面上的冲突。"
   },
   "file_export": {
+    "multipart_single_passphrase": "请逐个导出需要口令的分片文件。",
+    "multipart_warning": "将受保护的分片文件导出为未加密的副本吗？锁定保险库后仍可读取这些副本。",
     "duplicate_names": "同名副本将添加编号。",
     "export": "导出文件副本",
     "verify": "验证导出清单",

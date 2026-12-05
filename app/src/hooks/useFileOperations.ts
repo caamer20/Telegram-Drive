@@ -23,7 +23,7 @@ export function useFileOperations(
     ownerId: string | null = null,
 ) {
     const queryClient = useQueryClient();
-    const { confirm } = useConfirm();
+    const { confirm, promptSecret } = useConfirm();
     const { t } = useTranslation();
     const capture = useActionScope(ownerId);
 
@@ -32,6 +32,17 @@ export function useFileOperations(
     selectedIdsRef.current = selectedIds;
     const displayedFilesRef = useRef(displayedFiles);
     displayedFilesRef.current = displayedFiles;
+
+    const deleteTarget = useCallback(async (file: TelegramFile, isCurrent: () => boolean) => {
+        if (!ownerId || !isCurrent()) return false;
+        const source = { ownerId, messageId: file.id, folderId: sourceFolder(file, activeFolderId) };
+        if (file.is_multipart) {
+            const { manage } = await import('../services/multipart');
+            return manage(source, null, 'delete', promptSecret, isCurrent);
+        }
+        await invoke('cmd_delete_file', source);
+        return isCurrent();
+    }, [activeFolderId, ownerId, promptSecret]);
 
     const handleDelete = useCallback(async (target: TelegramFile | number) => {
         const isCurrent = capture();
@@ -46,7 +57,7 @@ export function useFileOperations(
         const sourceFolderId = sourceFolder(file, activeFolderId);
         if (!await confirm({ title: t('operations.delete_file'), message: t('operations.delete_file_question'), confirmText: i18n.t("files.delete"), variant: 'danger' }) || !isCurrent()) return;
         try {
-            await invoke('cmd_delete_file', { messageId: id, folderId: sourceFolderId, ownerId });
+            if (!await deleteTarget(file, isCurrent)) return;
             if (!isCurrent()) return;
             updateFileQueryData(queryClient, sourceFolderId, new Set([id]), () => null, ownerId);
             void invalidateOwnedFileQueries(queryClient, ownerId);
@@ -54,7 +65,7 @@ export function useFileOperations(
         } catch (error) {
             if (isCurrent()) toast.error(userFacingError(error, t));
         }
-    }, [activeFolderId, capture, confirm, ownerId, queryClient, t]);
+    }, [activeFolderId, capture, confirm, deleteTarget, ownerId, queryClient, t]);
 
     const handleBulkDelete = useCallback(async () => {
         const isCurrent = capture();
@@ -63,7 +74,8 @@ export function useFileOperations(
         if (ids.length === 0) return;
         const targets = ids.map(id => displayedFilesRef.current.find(file => file.id === id))
             .filter((file): file is TelegramFile => Boolean(file))
-            .map(file => ({ id: file.id, folderId: sourceFolder(file, activeFolderId) }));
+            .sort((a, b) => Number(Boolean(b.is_multipart)) - Number(Boolean(a.is_multipart)))
+            .map(file => ({ file, id: file.id, folderId: sourceFolder(file, activeFolderId) }));
         if (targets.length !== ids.length) { toast.error(t('common.operation_failed')); return; }
         if (!await confirm({ title: t('operations.delete_files'), message: t('operations.delete_files_question',{count:ids.length}), confirmText: t('operations.delete_all'), variant: 'danger' }) || !isCurrent()) return;
         let success = 0;
@@ -72,24 +84,29 @@ export function useFileOperations(
         for (const target of targets) {
             if (!isCurrent()) return;
             try {
-                await invoke('cmd_delete_file', { messageId: target.id, folderId: target.folderId, ownerId });
+                if (!await deleteTarget(target.file, isCurrent)) break;
                 if (!isCurrent()) return;
                 success++;
                 deletedByFolder.set(target.folderId, [...(deletedByFolder.get(target.folderId) ?? []), target.id]);
-            } catch {
+            } catch (error) {
                 if (!isCurrent()) return;
+                if (target.file.is_multipart) {
+                    toast.error(userFacingError(error, t));
+                    break;
+                }
                 fail++;
             }
         }
         if (!isCurrent()) return;
-        setSelectedIds([]);
+        const deleted = new Set([...deletedByFolder.values()].flat());
+        setSelectedIds(ids.filter(id => !deleted.has(id)));
         for (const [folderId, deletedIds] of deletedByFolder) {
             updateFileQueryData(queryClient, folderId, new Set(deletedIds), () => null, ownerId);
         }
         void invalidateOwnedFileQueries(queryClient, ownerId);
         if (success > 0) toast.success(t('operations.deleted_count',{count:success}));
         if (fail > 0) toast.error(t('operations.delete_failed_count',{count:fail}));
-    }, [activeFolderId, capture, confirm, ownerId, queryClient, setSelectedIds, t]);
+    }, [activeFolderId, capture, confirm, deleteTarget, ownerId, queryClient, setSelectedIds, t]);
 
     const handleRenameFile = useCallback(async (file: TelegramFile, newName: string) => {
         const isCurrent = capture();
@@ -115,7 +132,7 @@ export function useFileOperations(
         }
     }, [activeFolderId, capture, ownerId, queryClient, t]);
 
-    const handleMoveFiles = useCallback(async (files: TelegramFile[], targetFolderId: number | null, onSuccess?: () => void, confirmLarge = false) => {
+    const handleMoveFiles = useCallback(async (files: TelegramFile[], targetFolderId: number | null, onSuccess?: () => void, confirmLarge = false, copy = false) => {
         const isCurrent = capture();
         if (!ownerId || !isCurrent() || !files.length) return false;
         const ids = [...new Set(files.map(file => file.id))];
@@ -128,18 +145,37 @@ export function useFileOperations(
             if (!accepted || !isCurrent()) return false;
         }
         try {
-            await invoke('cmd_move_files', { ownerId, messageIds: ids, sourceFolderId, targetFolderId });
-            if (!isCurrent()) return false;
-            updateFileQueryData(queryClient, sourceFolderId, new Set(ids), () => null, ownerId);
-            void invalidateOwnedFileQueries(queryClient, ownerId);
-            toast.success(t('operations.moved_count',{count:ids.length}));
+            const virtual = files.filter(file => file.is_multipart);
+            if (copy && (files.length !== 1 || virtual.length !== 1)) return false;
+            if (virtual.length) {
+                const { manage } = await import('../services/multipart');
+                for (const file of virtual) {
+                    const source = { ownerId, messageId: file.id, folderId: sourceFolderId };
+                    if (!await manage(source, targetFolderId, copy ? 'copy' : 'move', promptSecret, isCurrent)) return false;
+                    if (!isCurrent()) return false;
+                    if (!copy) {
+                        updateFileQueryData(queryClient, sourceFolderId, new Set([file.id]), () => null, ownerId);
+                        setSelectedIds(selectedIdsRef.current.filter(id => id !== file.id));
+                    }
+                }
+            }
+            const ordinary = files.filter(file => !file.is_multipart).map(file => file.id);
+            if (ordinary.length) {
+                await invoke('cmd_move_files', { ownerId, messageIds: [...new Set(ordinary)], sourceFolderId, targetFolderId });
+                if (!isCurrent()) return false;
+                updateFileQueryData(queryClient, sourceFolderId, new Set(ordinary), () => null, ownerId);
+            }
+            toast.success(copy ? t('settings.done') : t('operations.moved_count', { count: ids.length }));
             onSuccess?.();
             return true;
         } catch (error) {
             if (isCurrent()) toast.error(userFacingError(error, t));
             return false;
+        } finally {
+            // Earlier moves may have committed before a later prompt was canceled.
+            if (isCurrent()) void invalidateOwnedFileQueries(queryClient, ownerId);
         }
-    }, [activeFolderId, capture, confirm, ownerId, queryClient, t]);
+    }, [activeFolderId, capture, confirm, ownerId, promptSecret, queryClient, setSelectedIds, t]);
 
     const handleBulkDownload = useCallback(async () => {
         const ids = selectedIdsRef.current;

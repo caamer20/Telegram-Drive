@@ -1478,6 +1478,8 @@ pub fn run() {
             multipart::cmd_copy_multipart,
             #[cfg(desktop)]
             multipart::cmd_manage_multipart,
+            #[cfg(desktop)]
+            multipart::cmd_pending_multipart,
             commands::cmd_create_folder,
             commands::cmd_delete_folder,
             commands::cmd_rename_folder,

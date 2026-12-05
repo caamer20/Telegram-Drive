@@ -190,7 +190,13 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             if (disposed) return;
             fileLoadScopeRef.current.generation++;
             fileLoadSequenceRef.current++;
-            setPreviewFile(file => file?.encryption_state === 'encrypted_unlocked' ? null : file);
+            const keepPlain = (file: TelegramFile | null) => file?.encryption_state === 'encrypted_unlocked' ? null : file;
+            setPreviewFile(keepPlain);
+            setPlayingFile(keepPlain);
+            setPdfFile(keepPlain);
+            setArchiveViewFile(keepPlain);
+            setPreviewContextFiles(files => files.some(file => !keepPlain(file)) ? [] : files);
+            setInternalDrag(null);
             setRenameRequest(request => request && renameKind(request.file) === 'alias' ? null : request);
             setMoveRequest(null);
             setFolderSyncProgress({ active: false, count: 0 });
@@ -971,12 +977,14 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                         folders={folders}
                         fileName={moveFileTarget?.name}
                         onClose={() => setMoveRequest(current => current === moveRequest ? null : current)}
-                        onSelect={targetFolderId => {
+                        canCopy={moveFileTarget?.is_multipart}
+                        onSelect={(targetFolderId, copy) => {
                             if (moveRequest.ownerId !== accountId || !captureMutationScope()()) return;
+                            if (moveRequest.files.some(file => file.is_multipart)) setMoveRequest(null);
                             void handleMoveFiles(moveRequest.files, targetFolderId, () => {
                                 setSelectedIds([]);
                                 setMoveRequest(current => current === moveRequest ? null : current);
-                            });
+                            }, false, copy);
                         }}
                         activeFolderId={sourceFolder(moveRequest.files[0], activeFolderId)}
                         key={`move:${moveRequest.ownerId}`}

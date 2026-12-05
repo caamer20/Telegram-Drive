@@ -5,7 +5,10 @@ import { useTranslation } from 'react-i18next';
 import { ExportResults, type ExportCheck } from '../shared/OfflineFileRecovery';
 import type { OfflinePack } from '../../services/offlinePacks';
 import type { WorkspaceFile } from '../../services/workspace';
+import type { FileEncryptionInfo } from '../../types/encryption';
 import { formatBytes } from '../../utils';
+import { useConfirm } from '../../context/ConfirmContext';
+import { useActionScope } from '../../hooks/useActionScope';
 
 type Props = { ownerId: string; disabled: boolean } & (
     { pack: OfflinePack; selection?: never } | { selection: WorkspaceFile[]; pack?: never }
@@ -13,6 +16,8 @@ type Props = { ownerId: string; disabled: boolean } & (
 
 export default function ExportPackButton({ ownerId, pack, selection, disabled }: Props) {
     const { t } = useTranslation();
+    const { confirm, promptSecret } = useConfirm();
+    const capture = useActionScope(ownerId);
     const live = useRef(true);
     const operation = useRef<string | null>(null);
     const [phase, setPhase] = useState<'choose' | 'copy' | 'verify'>();
@@ -39,31 +44,76 @@ export default function ExportPackButton({ ownerId, pack, selection, disabled }:
 
     const exportFiles = async () => {
         if (phase) return;
+        const isCurrent = capture();
+        const protectedParts = selection?.filter(file => file.is_multipart && file.encryption_state !== 'plain') ?? [];
         setPhase('choose');
         setError(undefined);
         setResult(undefined);
         try {
+            if (protectedParts.length && !await confirm({
+                title: t('file_export.export'), message: t('file_export.multipart_warning'),
+                confirmText: t('settings.export'), variant: 'danger',
+            })) return;
+            if (!isCurrent()) return;
+            if (protectedParts.length > 1) {
+                // One export can consume at most one per-file handle. A batch
+                // of protected manifests must be readable with the vault alone.
+                for (const file of protectedParts) {
+                    const info = await invoke<FileEncryptionInfo>('cmd_get_file_encryption_info', {
+                        ownerId, messageId: file.id, folderId: file.folder_id ?? null,
+                    });
+                    if (!isCurrent()) return;
+                    if (info.protection_mode === 'passphrase') {
+                        setError('file_export.multipart_single_passphrase');
+                        return;
+                    }
+                    if (info.protection_mode !== 'vault' && info.protection_mode !== 'vault_and_passphrase') {
+                        setError('common.operation_failed');
+                        return;
+                    }
+                    if (info.state !== 'encrypted_unlocked') {
+                        setError(info.protection_mode === 'vault_and_passphrase'
+                            ? 'file_export.multipart_single_passphrase' : 'activity.category_unlock');
+                        return;
+                    }
+                }
+            }
             const destination = await open({ directory: true, multiple: false });
-            if (typeof destination !== 'string' || !live.current) return;
+            if (typeof destination !== 'string' || !isCurrent()) return;
+            let promptToken: number | undefined;
+            if (protectedParts.length === 1) {
+                const { credential } = await import('../../services/multipart');
+                const file = protectedParts[0];
+                const identity = { ownerId, folderId: file.folder_id ?? null, messageId: file.id };
+                const secret = await credential(identity, 'export', promptSecret, isCurrent);
+                if (!secret || !isCurrent()) return;
+                promptToken = secret.promptHandle;
+            }
             const id = crypto.randomUUID();
             operation.current = id;
             setPhase('copy');
             const path = selection
-                ? await invoke<string>('cmd_export_selected_files', { ownerId, id, keys: selection.map(file => file.key), destination })
+                ? await invoke<string>('cmd_export_selected_files', {
+                    ownerId, id, keys: selection.map(file => file.key), destination,
+                    ...(protectedParts.length ? { allowPlaintextMultipart: true, promptToken } : {}),
+                })
                 : await invoke<string>('cmd_export_offline_pack', { ownerId, id, packId: pack!.id, destination });
-            if (!live.current) return;
+            if (!isCurrent()) return;
             operation.current = null;
             setPhase('verify');
             const rows = await invoke<ExportCheck[]>('cmd_verify_file_export', { path });
-            if (live.current) setResult({ path, rows });
+            if (isCurrent()) setResult({ path, rows });
         } catch (reason) {
-            if (live.current && !String(reason).includes('CANCELLED')) {
+            if (isCurrent() && !String(reason).includes('CANCELLED')) {
                 const storage = /INSUFFICIENT_SPACE|STORAGE_UNAVAILABLE|LOCAL_IO/.test(String(reason));
-                setError(storage ? 'workspace.error_storage' : 'common.operation_failed');
+                setError(storage ? 'workspace.error_storage' : String(reason).includes('VAULT_LOCKED')
+                    ? 'settings.vault_is_locked' : 'common.operation_failed');
             }
         } finally {
-            operation.current = null;
-            if (live.current) setPhase(undefined);
+            if (isCurrent()) {
+                operation.current = null;
+                setPhase(undefined);
+            }
         }
     };
 

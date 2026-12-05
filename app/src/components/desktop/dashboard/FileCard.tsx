@@ -43,7 +43,11 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
     const thumbnailVersion = useSyncExternalStore(subscribeImageCache, imageCacheVersion, imageCacheVersion);
     const actions = describeFileActions(file);
     const { isFolder } = actions;
-    const [thumbnail, setThumbnail] = useState<string | null>(null);
+    const [cachedImage, setThumbnail] = useState<string | null>(null);
+    const thumbnail = file.is_multipart ? null : cachedImage;
+    const showParts = file.is_multipart && file.part_count
+        && (file.encryption_state === 'plain' || file.encryption_state === 'encrypted_unlocked');
+    const previewName = file.is_multipart ? '' : file.name;
     const [thumbnailLoading, setThumbnailLoading] = useState(false);
     const [thumbnailReady, setThumbnailReady] = useState(false);
     const fileIds = selectedIds?.includes(file.id) ? selectedIds : [file.id];
@@ -76,20 +80,20 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
     const { data: videoMeta, isLoading: videoMetaLoading } = useVideoMetadata(
         file.id,
         sourceFolderId,
-        file.name,
+        previewName,
     );
 
     // Cached HLS variants
     const { data: cachedVariants } = useCachedVariants(
         file.id,
         sourceFolderId,
-        file.name,
+        previewName,
     );
     const cachedQualities = (cachedVariants || []).filter(v => v.available).map(v => v.quality);
 
     // Lazy load thumbnail for image files
     useEffect(() => {
-        if (isFolder || !hasThumbnail(file.name)) return;
+        if (isFolder || file.is_multipart || !hasThumbnail(file.name)) return;
 
         let cancelled = false;
         const cached = getCachedThumbnail(file.id, sourceFolderId);
@@ -182,10 +186,15 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
                 <div className={`file-card-info absolute inset-x-0 bottom-0 z-[1] min-h-12 overflow-hidden px-2.5 py-2 ${thumbnail ? 'text-white' : 'text-app-text'}`}>
                     <h2 className="block w-full min-w-0 truncate text-ui font-medium" title={file.name}>{file.name}</h2>
                     <div className="file-card-metadata mt-0.5 flex h-4 w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
-                        <p className={`shrink-0 text-metadata ${thumbnail ? 'text-white/70' : 'text-app-text-secondary'}`}>{file.sizeStr}</p>
+                        <p className={`shrink-0 text-metadata ${thumbnail ? 'text-white/70' : 'text-app-text-secondary'}`}>{file.is_multipart && !showParts ? 'TDMP1' : file.sizeStr}</p>
                         <EncryptionBadge state={file.encryption_state ?? 'plain'} className="shrink-0" />
-                        <VideoMetaBadge metadata={videoMeta} isLoading={videoMetaLoading} />
-                        {cachedQualities.length > 0 && (
+                        {showParts ? (
+                            <span className="shrink-0 rounded bg-app-accent/10 px-1 text-badge font-medium text-app-accent">
+                                {i18n.t('files.multipart_count', { count: file.part_count })}
+                            </span>
+                        ) : null}
+                        {!file.is_multipart && <VideoMetaBadge metadata={videoMeta} isLoading={videoMetaLoading} />}
+                        {!file.is_multipart && cachedQualities.length > 0 && (
                             <span className="inline-flex min-w-0 items-center gap-0.5 overflow-hidden">
                                 {cachedQualities.map(q => (
                                     <span key={q} className="inline-flex items-center gap-0.5 rounded bg-emerald-500/10 px-1 py-0.5 text-badge font-medium text-emerald-400">

@@ -12,7 +12,7 @@ use std::{
 fn limits(protected: bool) -> (u64, u64) {
     #[cfg(feature = "native-e2e")]
     if crate::native_e2e::multipart::installed() {
-        return (300 * 1024, 256 * 1024);
+        return (300 * 1024, crate::native_e2e::multipart::part_size());
     }
     (
         policy::TELEGRAM_MAX_FILE_SIZE,

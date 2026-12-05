@@ -462,6 +462,7 @@
     "color_hover": "ホバー"
   },
   "files": {
+    "multipart_count": "{{count}} 分割",
     "download": "ダウンロード",
     "preview": "プレビュー",
     "share": "共有",
@@ -1691,6 +1692,8 @@
     "default_local": "別の選択をしない限り、他のページを含むすべての競合でローカルの値が保持されます。"
   },
   "file_export": {
+    "multipart_single_passphrase": "パスフレーズが必要な分割ファイルは一つずつ書き出してください。",
+    "multipart_warning": "保護された分割ファイルを暗号化せずに書き出しますか？保管庫をロックした後もコピーを読み取れます。",
     "duplicate_names": "同じ名前のコピーには番号が付きます。",
     "export": "ファイルのコピーを書き出す",
     "verify": "書き出したファイルの一覧を検証",

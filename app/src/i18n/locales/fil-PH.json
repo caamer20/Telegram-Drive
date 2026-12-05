@@ -462,6 +462,7 @@
     "color_hover": "Pag-hover"
   },
   "files": {
+    "multipart_count": "{{count}} bahagi",
     "download": "I-download",
     "preview": "I-preview",
     "share": "Ibahagi",
@@ -1691,6 +1692,8 @@
     "default_local": "Pananatilihin ang lokal na halaga sa mga salungatan maliban kung pumili ka ng iba, pati sa ibang pahina."
   },
   "file_export": {
+    "multipart_single_passphrase": "Isa-isang i-export ang mga file na may maraming bahagi na nangangailangan ng passphrase.",
+    "multipart_warning": "I-export ang mga protektadong file na may maraming bahagi bilang mga kopyang hindi naka-encrypt? Mababasa pa rin ang mga ito kahit naka-lock ang vault.",
     "duplicate_names": "Lalagyan ng numero ang mga kopyang may parehong pangalan.",
     "export": "I-export ang mga kopya ng file",
     "verify": "Suriin ang talaan ng export",

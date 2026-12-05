@@ -7,7 +7,7 @@ export function sourceFolder(file: Pick<TelegramFile, 'folder_id'> | null | unde
 
 /** Encrypted aliases are local and require a currently unlocked vault row. */
 export function renameKind(file: TelegramFile): 'remote' | 'alias' | null {
-    if (file.type === 'folder') return null;
+    if (file.type === 'folder' || file.is_multipart) return null;
     const state = file.encryption_state ?? file.encryption?.state ?? 'plain';
     if (file.encryption && file.encryption.state !== state) return null;
     if (state === 'encrypted_unlocked' && file.encryption?.protection_mode !== 'passphrase') return 'alias';

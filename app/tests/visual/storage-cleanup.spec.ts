@@ -46,6 +46,7 @@ async function mount(page: Page, mode: 'storage' | 'cleanup') {
                         category.bytes -= category.reclaimableBytes; category.reclaimableBytes = 0;
                         return;
                     }
+                    if (command === 'cmd_pending_multipart') return [];
                     if (command === 'cmd_cleanup_list') return structuredClone(fixture.removals);
                     if (command === 'cmd_cleanup_schedule') {
                         if (fixture.nextScheduleError) { const error = fixture.nextScheduleError; fixture.nextScheduleError = ''; throw new Error(error); }

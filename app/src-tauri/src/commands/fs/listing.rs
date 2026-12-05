@@ -66,7 +66,7 @@ pub(crate) fn protected_sync_metadata(
     })
 }
 
-pub(super) fn protection_mode_from_header(header: &EnvelopeHeader) -> Result<&'static str, String> {
+pub(crate) fn protection_mode_from_header(header: &EnvelopeHeader) -> Result<&'static str, String> {
     let has_vault = header
         .key_slots
         .iter()

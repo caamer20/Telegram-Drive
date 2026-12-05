@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ConfirmProvider } from '../../context/ConfirmContext';
 import { CleanupPanel } from '../workspace/CleanupPanel';
 import { StoragePanel } from '../workspace/StoragePanel';
 import type { WorkspaceFile } from '../../services/workspace';
@@ -14,7 +15,7 @@ type BrowserFixture = { files: WorkspaceFile[]; calls: { command: string; args: 
 function StorageCleanupBrowserFixture() {
     const fixture = (window as unknown as { __storageCleanupTest: BrowserFixture }).__storageCleanupTest;
     const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } }));
-    return <QueryClientProvider client={client}>
+    return <QueryClientProvider client={client}><ConfirmProvider>
         <main data-testid="panel-scroll" className="h-screen overflow-y-auto bg-telegram-bg p-4 text-telegram-text md:p-6">
             {new URLSearchParams(location.search).get('mode') === 'cleanup'
                 ? <CleanupPanel ownerId="11" files={fixture.files}
@@ -22,7 +23,7 @@ function StorageCleanupBrowserFixture() {
                     onFolder={folder => fixture.calls.push({ command: 'open-folder', args: { folder } })} />
                 : <StoragePanel ownerId="11" />}
         </main>
-    </QueryClientProvider>;
+    </ConfirmProvider></QueryClientProvider>;
 }
 
 if (import.meta.env.DEV) {

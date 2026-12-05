@@ -462,6 +462,7 @@
     "color_hover": "Sorot kursor"
   },
   "files": {
+    "multipart_count": "{{count}} bagian",
     "download": "Unduh",
     "preview": "Pratinjau",
     "share": "Bagikan",
@@ -1691,6 +1692,8 @@
     "default_local": "Konflik mempertahankan nilai lokal kecuali Anda memilih yang lain, termasuk di halaman lain."
   },
   "file_export": {
+    "multipart_single_passphrase": "Ekspor berkas beberapa bagian yang memerlukan frasa sandi satu per satu.",
+    "multipart_warning": "Ekspor berkas terlindungi yang terdiri dari beberapa bagian sebagai salinan tanpa enkripsi? Salinan tetap bisa dibaca setelah brankas dikunci.",
     "duplicate_names": "Salinan dengan nama yang sama akan diberi nomor.",
     "export": "Ekspor salinan berkas",
     "verify": "Verifikasi manifes ekspor",

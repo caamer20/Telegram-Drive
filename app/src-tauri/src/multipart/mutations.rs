@@ -495,3 +495,43 @@ pub async fn cmd_manage_multipart(
         _ => Err(INVALID.into()),
     }
 }
+
+#[derive(Serialize)]
+pub struct PendingRemoval {
+    action: &'static str,
+    message_id: i32,
+    source_folder_id: Option<i64>,
+    target_folder_id: Option<i64>,
+    target_message_id: Option<i32>,
+}
+
+/// Show only enough information to retry a journalled operation. No remote
+/// names, encrypted metadata or caller-provided slice identifiers cross IPC.
+#[tauri::command]
+pub async fn cmd_pending_multipart(
+    app: AppHandle,
+    owner_id: String,
+) -> Result<Vec<PendingRemoval>, String> {
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let account = AccountGuard::open(&root, Some(&owner_id))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Store::open(&root, account.owner)?;
+        let mut pending = Vec::new();
+        for entry in db.records::<Removal>(REMOVE)? {
+            let message_id = entry.source.objects.last().ok_or(INVALID)?.id;
+            let source_folder_id = entry.source.folder;
+            let target = entry.target.as_ref();
+            pending.push(PendingRemoval {
+                action: if target.is_some() { "move" } else { "delete" },
+                message_id,
+                source_folder_id,
+                target_folder_id: target.and_then(|r| r.folder),
+                target_message_id: target.and_then(|r| r.objects.last()).map(|m| m.id),
+            });
+        }
+        account.validate()?;
+        Ok(pending)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

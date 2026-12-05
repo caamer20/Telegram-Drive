@@ -462,6 +462,7 @@
     "color_hover": "Üzerine gelme"
   },
   "files": {
+    "multipart_count": "{{count}} parça",
     "download": "İndir",
     "preview": "Önizleme",
     "share": "Paylaş",
@@ -1691,6 +1692,8 @@
     "default_local": "Diğer sayfalardakiler dâhil tüm çakışmalarda, başka bir seçim yapmadığınız sürece yerel değerler korunur."
   },
   "file_export": {
+    "multipart_single_passphrase": "Parola gerektiren çok parçalı dosyaları tek tek dışa aktarın.",
+    "multipart_warning": "Korumalı çok parçalı dosyalar şifrelenmemiş kopyalar olarak dışa aktarılsın mı? Kasa kilitlendikten sonra da okunabilirler.",
     "duplicate_names": "Aynı adlı kopyalar numaralandırılır.",
     "export": "Dosya kopyalarını dışa aktar",
     "verify": "Dışa aktarma bildirimini doğrula",

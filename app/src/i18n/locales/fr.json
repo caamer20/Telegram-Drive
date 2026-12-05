@@ -463,6 +463,7 @@
     "color_hover": "Survol"
   },
   "files": {
+    "multipart_count": "{{count}} parties",
     "download": "Télécharger",
     "preview": "Aperçu",
     "share": "Partager",
@@ -1698,6 +1699,8 @@
     "default_local": "Les conflits conservent les valeurs locales sauf choix contraire, y compris sur les autres pages."
   },
   "file_export": {
+    "multipart_single_passphrase": "Exportez un par un les fichiers en plusieurs parties qui nécessitent une phrase secrète.",
+    "multipart_warning": "Exporter les fichiers protégés en plusieurs parties sous forme de copies non chiffrées ? Elles resteront lisibles après le verrouillage du coffre.",
     "duplicate_names": "Les copies portant le même nom seront numérotées.",
     "export": "Exporter des copies de fichiers",
     "verify": "Vérifier un manifeste d’exportation",

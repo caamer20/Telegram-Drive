@@ -463,6 +463,7 @@
     "color_hover": "Al pasar el cursor"
   },
   "files": {
+    "multipart_count": "{{count}} partes",
     "download": "Descargar",
     "preview": "Vista previa",
     "share": "Compartir",
@@ -1698,6 +1699,8 @@
     "default_local": "Los conflictos conservan los valores locales salvo que elijas otra opción, también en otras páginas."
   },
   "file_export": {
+    "multipart_single_passphrase": "Exporta de uno en uno los archivos de varias partes que requieren una frase de contraseña.",
+    "multipart_warning": "¿Exportar los archivos protegidos de varias partes como copias sin cifrar? Seguirán siendo legibles tras bloquear la bóveda.",
     "duplicate_names": "Las copias con el mismo nombre se numerarán.",
     "export": "Exportar copias de archivos",
     "verify": "Verificar un manifiesto de exportación",

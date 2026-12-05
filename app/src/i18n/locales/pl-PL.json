@@ -464,6 +464,7 @@
     "color_hover": "Najechanie kursorem"
   },
   "files": {
+    "multipart_count": "Części · {{count}}",
     "download": "Pobierać",
     "preview": "Zapowiedź",
     "share": "Udział",
@@ -1705,6 +1706,8 @@
     "default_local": "Konflikty zachowują lokalne wartości, dopóki nie wybierzesz inaczej, także na innych stronach."
   },
   "file_export": {
+    "multipart_single_passphrase": "Pliki wieloczęściowe wymagające hasła eksportuj pojedynczo.",
+    "multipart_warning": "Wyeksportować chronione pliki wieloczęściowe jako niezaszyfrowane kopie? Będą czytelne także po zablokowaniu sejfu.",
     "duplicate_names": "Kopie o tej samej nazwie zostaną ponumerowane.",
     "export": "Eksportuj kopie plików",
     "verify": "Sprawdź manifest eksportu",

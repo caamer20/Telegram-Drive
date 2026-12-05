@@ -462,6 +462,7 @@
     "color_hover": "Tuding"
   },
   "files": {
+    "multipart_count": "{{count}} bahagian",
     "download": "Muat turun",
     "preview": "Pratonton",
     "share": "Kongsi",
@@ -1691,6 +1692,8 @@
     "default_local": "Konflik mengekalkan nilai setempat melainkan anda memilih sebaliknya, termasuk pada halaman lain."
   },
   "file_export": {
+    "multipart_single_passphrase": "Eksport fail berbilang bahagian yang memerlukan frasa laluan satu per satu.",
+    "multipart_warning": "Eksport fail terlindung berbilang bahagian sebagai salinan tanpa penyulitan? Salinan masih boleh dibaca selepas peti besi dikunci.",
     "duplicate_names": "Salinan dengan nama yang sama akan dinomborkan.",
     "export": "Eksport salinan fail",
     "verify": "Sahkan manifes eksport",

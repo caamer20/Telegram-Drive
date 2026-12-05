@@ -262,7 +262,7 @@ export async function desktopFixture(page: Page, options: {
               return structuredClone(profiles);
             }
             if (command === 'cmd_transfer_list') return state.jobs.filter(job => job.ownerId === state.owner);
-            if (['cmd_cleanup_list', 'cmd_cleanup_duplicates'].includes(command)) return [];
+            if (['cmd_cleanup_list', 'cmd_cleanup_duplicates', 'cmd_pending_multipart'].includes(command)) return [];
             if (command === 'cmd_offline_packs_list') return {
               ownerId: state.owner, packs: [], freeBytes: 8192, reserveBytes: 0,
               network: { known: true, connected: true, wifi: true },

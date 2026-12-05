@@ -462,6 +462,7 @@
     "color_hover": "마우스 오버"
   },
   "files": {
+    "multipart_count": "{{count}}개 부분",
     "download": "다운로드",
     "preview": "미리보기",
     "share": "공유",
@@ -1691,6 +1692,8 @@
     "default_local": "다른 페이지를 포함하여 별도로 선택하지 않은 충돌은 로컬 값을 유지합니다."
   },
   "file_export": {
+    "multipart_single_passphrase": "암호문구가 필요한 분할 파일은 한 번에 하나씩 내보내세요.",
+    "multipart_warning": "보호된 분할 파일을 암호화하지 않은 사본으로 내보낼까요? 보관함을 잠근 후에도 사본을 읽을 수 있습니다.",
     "duplicate_names": "이름이 같은 사본에는 번호가 붙습니다.",
     "export": "파일 사본 내보내기",
     "verify": "내보내기 목록 검증",

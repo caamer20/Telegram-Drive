@@ -148,7 +148,34 @@ pub(crate) fn create_private_partial_file(path: &std::path::Path) -> Result<std:
     options.open(path).map_err(|error| error.to_string())
 }
 
-pub(super) fn download_partial_path(
+#[cfg(desktop)]
+pub(crate) fn emit_download_progress(
+    app: &tauri::AppHandle,
+    tid: &str,
+    count: u64,
+    total: u64,
+    speed: u64,
+    finished: bool,
+) {
+    if !tid.is_empty() {
+        let _ = app.emit(
+            "download-progress",
+            ProgressPayload {
+                id: tid.into(),
+                uploaded_bytes: count,
+                total_bytes: total,
+                speed_bytes_per_sec: speed,
+                percent: if finished {
+                    100
+                } else {
+                    (count * 100 / total).min(99) as u8
+                },
+            },
+        );
+    }
+}
+
+pub(crate) fn download_partial_path(
     destination: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
     let parent = destination

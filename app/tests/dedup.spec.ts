@@ -70,6 +70,7 @@ async function openCleanup(page: Page, distinct = false) {
                         { match_kind: 'exact_hash', keys: ['saved:1', '9:1'] },
                         { match_kind: 'name_and_size', keys: ['saved:2', '9:2'] },
                     ];
+                    if (command === 'cmd_pending_multipart') return [];
                     if (command === 'cmd_cleanup_list') return structuredClone(removals);
                     if (command === 'cmd_cleanup_schedule') return args.keys.map((key: string) => {
                         removals.push({

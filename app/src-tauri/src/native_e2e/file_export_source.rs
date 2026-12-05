@@ -163,6 +163,7 @@ pub(crate) async fn run(root: &Path, request: &Value) -> Result<Value> {
         token,
         keys,
         &destination,
+        None,
     )
     .await?;
     Ok(json!({"path":path}))

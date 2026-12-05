@@ -16,7 +16,7 @@ export function describeFileActions(file: TelegramFile): FileActionDescriptor {
   const isFolder = file.type === 'folder';
   return {
     isFolder,
-    canShare: !isFolder,
+    canShare: !isFolder && !file.is_multipart,
     canMove: !isFolder,
     canRename: renameKind(file) !== null,
     previewAction: isFolder

@@ -462,6 +462,7 @@
     "color_hover": "懸停"
   },
   "files": {
+    "multipart_count": "{{count}} 個分段",
     "download": "下載",
     "preview": "預覽",
     "share": "分享",
@@ -1691,6 +1692,8 @@
     "default_local": "除非您另做選擇，否則所有衝突都保留本機值，包括其他頁面上的衝突。"
   },
   "file_export": {
+    "multipart_single_passphrase": "需要密碼短語的分段檔案請逐個匯出。",
+    "multipart_warning": "要將受保護的分段檔案匯出為未加密的副本嗎？鎖定保險庫後仍可讀取這些副本。",
     "duplicate_names": "同名副本將會加上編號。",
     "export": "匯出檔案副本",
     "verify": "驗證匯出清單",

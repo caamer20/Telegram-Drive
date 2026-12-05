@@ -138,7 +138,7 @@ export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPrevi
                 </button>
             )}
 
-            {!actions.isFolder && (
+            {actions.canShare && (
                 (() => {
                     const username = resolvePublicFolderUsername(file, folders, activeFolderId);
                     

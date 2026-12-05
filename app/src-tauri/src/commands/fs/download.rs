@@ -312,6 +312,29 @@ async fn cmd_download_file_owned(
         .flatten()
         .next()
         .ok_or_else(|| "Message not found".to_string())?;
+    #[cfg(desktop)]
+    if crate::multipart::kind(&msg) == crate::multipart::Kind::Manifest {
+        let scope = crate::multipart::Scope {
+            account: &transfer_account,
+            client: &client,
+            peer: &peer,
+            folder: folder_id,
+        };
+        let outcome = Box::pin(crate::multipart::download::download(
+            app_handle,
+            &scope,
+            &msg,
+            std::path::Path::new(&actual_save_path),
+            collision_policy,
+            &tid,
+            prompt_token,
+        ))
+        .await;
+        if outcome.is_err() && state.cancelled_transfers.write().await.remove(&tid) {
+            return Err("Transfer cancelled".into());
+        }
+        return outcome;
+    }
     if crate::multipart::kind(&msg) != crate::multipart::Kind::Ordinary {
         return Err(
             "MULTIPART_DOWNLOAD_UNAVAILABLE: Cannot download individual multipart objects".into(),

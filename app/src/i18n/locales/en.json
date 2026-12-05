@@ -462,6 +462,7 @@
     "color_hover": "Hover"
   },
   "files": {
+    "multipart_count": "{{count}} parts",
     "download": "Download",
     "preview": "Preview",
     "share": "Share",
@@ -1691,6 +1692,8 @@
     "default_local": "Conflicts keep local values unless you choose otherwise, including on other pages."
   },
   "file_export": {
+    "multipart_single_passphrase": "Export multipart files that need a passphrase one at a time.",
+    "multipart_warning": "Export protected multipart files as unencrypted copies? They remain readable after the vault is locked.",
     "duplicate_names": "Copies with the same name will be numbered.",
     "export": "Export file copies",
     "verify": "Verify an export manifest",

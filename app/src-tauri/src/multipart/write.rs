@@ -234,7 +234,7 @@ async fn transmit<R: AsyncRead + Unpin + Send>(
     let transmit = async {
         #[cfg(feature = "native-e2e")]
         if crate::native_e2e::multipart::installed() {
-            if size > 1024 * 1024 {
+            if size > 3 * 1024 * 1024 {
                 return Err("Oversized synthetic object".to_string());
             }
             let mut bytes = Vec::new();

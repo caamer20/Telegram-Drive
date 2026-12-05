@@ -26,6 +26,9 @@ mod integrations;
 #[path = "native_e2e/multipart.rs"]
 mod multipart;
 #[cfg(unix)]
+#[path = "native_e2e/multipart_download.rs"]
+mod multipart_download;
+#[cfg(unix)]
 #[path = "native_e2e/multipart_resume.rs"]
 mod multipart_resume;
 #[path = "native_e2e/offline_export.rs"]

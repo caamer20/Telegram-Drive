@@ -22,6 +22,7 @@ pub type OperationHandle = u64;
 pub struct CryptoState {
     inner: Arc<Mutex<CryptoStateInner>>,
     revision: Arc<AtomicU64>,
+    generation_changed: Arc<tokio::sync::Notify>,
     auto_lock_changed: Arc<tokio::sync::Notify>,
     #[cfg(feature = "native-e2e")]
     prepare_gate: PrepareGate,
@@ -77,6 +78,7 @@ impl CryptoState {
     pub fn new(vault: Box<dyn CryptoVault>) -> Self {
         Self {
             revision: Arc::new(AtomicU64::new(0)),
+            generation_changed: Arc::new(tokio::sync::Notify::new()),
             inner: Arc::new(Mutex::new(CryptoStateInner {
                 vault,
                 current_session: None,
@@ -136,8 +138,17 @@ impl CryptoState {
         self.revision.load(Ordering::Acquire)
     }
 
-    fn lock_inner(&self, inner: &mut CryptoStateInner) {
+    fn advance_generation(&self) {
         self.revision.fetch_add(1, Ordering::AcqRel);
+        self.generation_changed.notify_waiters();
+    }
+
+    pub(crate) async fn vault_changed(&self) {
+        self.generation_changed.notified().await;
+    }
+
+    fn lock_inner(&self, inner: &mut CryptoStateInner) {
+        self.advance_generation();
         inner.vault.lock();
         inner.current_session = None;
         inner.sessions.clear();
@@ -222,12 +233,12 @@ impl CryptoState {
                 inner.current_session = Some(session_id);
                 inner.locked = false;
                 inner.vault = prepared.vault;
-                self.revision.fetch_add(1, Ordering::AcqRel);
+                self.advance_generation();
                 Value::Session(session_id)
             }
             Kind::Change => {
                 inner.vault = prepared.vault;
-                self.revision.fetch_add(1, Ordering::AcqRel);
+                self.advance_generation();
                 Value::Unit
             }
             Kind::Export | Kind::Verify => prepared.value,
@@ -478,6 +489,24 @@ impl CryptoState {
         Ok(operation())
     }
 
+    /// Authorize an atomic publication, including a passphrase-only
+    /// operation that started without an unlocked vault. Lock revokes both.
+    #[cfg(desktop)]
+    pub(crate) fn with_vault_generation<T>(
+        &self,
+        generation: u64,
+        publish: impl FnOnce() -> T,
+    ) -> CryptoResult<T> {
+        let _guard = self
+            .inner
+            .lock()
+            .map_err(|_| CryptoError::internal("Lock poisoned"))?;
+        if self.vault_generation() != generation {
+            return Err(CryptoError::vault_locked());
+        }
+        Ok(publish())
+    }
+
     pub fn current_session(&self) -> Option<UnlockSessionId> {
         self.inner.lock().ok().and_then(|inner| {
             if inner.locked {
@@ -585,7 +614,7 @@ impl CryptoState {
             return Err(CryptoError::vault_locked());
         }
         inner.vault.save_profile(profile_id, wrapping_key)?;
-        self.revision.fetch_add(1, Ordering::AcqRel);
+        self.advance_generation();
         Ok(())
     }
 
@@ -642,7 +671,7 @@ impl CryptoState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.features = features;
-        self.revision.fetch_add(1, Ordering::AcqRel);
+        self.advance_generation();
     }
 
     /// Get feature flags.

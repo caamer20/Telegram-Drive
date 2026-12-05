@@ -463,6 +463,7 @@
     "color_hover": "Passaggio del puntatore"
   },
   "files": {
+    "multipart_count": "{{count}} parti",
     "download": "Scarica",
     "preview": "Anteprima",
     "share": "Condividi",
@@ -1698,6 +1699,8 @@
     "default_local": "I conflitti mantengono i valori locali salvo una scelta diversa, anche nelle altre pagine."
   },
   "file_export": {
+    "multipart_single_passphrase": "Esporta uno alla volta i file composti da più parti che richiedono una passphrase.",
+    "multipart_warning": "Esportare i file protetti composti da più parti come copie non cifrate? Rimarranno leggibili anche dopo il blocco della cassaforte.",
     "duplicate_names": "Le copie con lo stesso nome verranno numerate.",
     "export": "Esporta copie dei file",
     "verify": "Verifica un manifesto di esportazione",

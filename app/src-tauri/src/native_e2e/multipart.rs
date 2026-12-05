@@ -83,6 +83,16 @@ fn user(id: i64) -> User {
 pub(crate) fn installed() -> bool {
     REMOTE.get().is_some()
 }
+pub(crate) fn part_size() -> u64 {
+    if REMOTE
+        .get()
+        .is_some_and(|r| r.lock().is_ok_and(|r| r.fault == "multi_record"))
+    {
+        2 * 1024 * 1024
+    } else {
+        256 * 1024
+    }
+}
 pub(crate) fn me() -> Option<User> {
     installed().then(|| user(101))
 }
@@ -105,6 +115,33 @@ pub(crate) fn scan(client: &Client, peer: &Peer) -> Option<Vec<Message>> {
             .map(|row| row.message(client))
             .collect(),
     )
+}
+/// Hold a selected remote body so a test can revoke its authorization
+/// after receiving data but before all remaining records have arrived.
+pub(crate) async fn wait_for_read(id: i32) -> Result<(), String> {
+    let path = REMOTE
+        .get()
+        .ok_or("Missing fixture")?
+        .lock()
+        .map_err(error)?
+        .path
+        .parent()
+        .ok_or("Missing fixture root")?
+        .join("tdmp-hold");
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while tokio::fs::read_to_string(&path)
+            .await
+            .is_ok_and(|v| v == id.to_string())
+        {
+            let reached = path.with_file_name("tdmp-reached");
+            if !reached.exists() {
+                std::fs::write(&reached, id.to_string()).unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .map_err(error)
 }
 pub(crate) fn read(peer: &Peer, message: &Message) -> Option<Result<Vec<u8>, String>> {
     let remote = REMOTE.get()?.lock().unwrap_or_else(|e| e.into_inner());
@@ -326,6 +363,86 @@ impl Driver {
             .transpose()?;
         let owner = Some("101".to_string());
         match action {
+            "encryption" => Ok(json!(
+                crate::crypto_commands::cmd_get_file_encryption_info(
+                    app.clone(),
+                    id,
+                    folder,
+                    owner,
+                    app.state(),
+                    app.state()
+                )
+                .await?
+            )),
+            "cancel_download" => Ok(json!(
+                fs::cmd_cancel_transfer("multipart-download".into(), app.state()).await?
+            )),
+            "download" => {
+                let revoke = request["revoke"].as_str();
+                let request = fs::DownloadFileRequest {
+                    owner_id: owner,
+                    message_id: id,
+                    folder_id: folder,
+                    save_path: self
+                        .root
+                        .join("download.bin")
+                        .to_string_lossy()
+                        .into_owned(),
+                    transfer_id: Some("multipart-download".into()),
+                    prompt_token: prompt,
+                    collision_policy: serde_json::from_value(json!(request["policy"]
+                        .as_str()
+                        .unwrap_or("replace")))
+                    .map_err(error)?,
+                };
+                let transfer = fs::cmd_download_file(
+                    request,
+                    app.clone(),
+                    app.state(),
+                    app.state(),
+                    app.state(),
+                    app.state(),
+                    app.state(),
+                );
+                let saved = if let Some(revoke) = revoke {
+                    tokio::pin!(transfer);
+                    let reached = self.root.join("tdmp-reached");
+                    tokio::select! {
+                        result=&mut transfer=>return Err(format!("Transfer did not reach held read: {result:?}")),
+                        _=async {while !reached.exists(){tokio::time::sleep(std::time::Duration::from_millis(20)).await;}}=>{}
+                    }
+                    if revoke == "lock" {
+                        self.crypto.lock();
+                    } else {
+                        fs::cmd_cancel_transfer("multipart-download".into(), app.state()).await?;
+                    }
+                    tokio::time::timeout(std::time::Duration::from_secs(3), transfer)
+                        .await
+                        .map_err(|_| "Transfer waited for a stalled remote after revocation")??
+                } else {
+                    transfer.await?
+                };
+                serde_json::from_str(&saved).map_err(error)
+            }
+            "export" => {
+                if app.try_state::<crate::file_export::ExportJobs>().is_none() {
+                    app.manage(crate::file_export::ExportJobs::default());
+                }
+                let dir = self.root.join("exports");
+                std::fs::create_dir_all(&dir).map_err(error)?;
+                let path = crate::file_export::cmd_export_selected_files(
+                    app.clone(),
+                    "101".into(),
+                    uuid::Uuid::new_v4().to_string(),
+                    vec![workspace::store::file_key(folder, id.into())],
+                    dir,
+                    request["consent"].as_bool(),
+                    prompt,
+                )
+                .await?;
+                let verified = crate::file_export::cmd_verify_file_export(path.clone()).await?;
+                Ok(json!({"path":path,"verified":verified}))
+            }
             "copy" => Ok(json!(
                 crate::multipart::cmd_copy_multipart(
                     app.clone(),
@@ -336,6 +453,43 @@ impl Driver {
                     prompt
                 )
                 .await?
+            )),
+            "stream" | "stream_info" => {
+                use crate::commands::streaming::{cmd_get_stream_info, StreamConfig};
+                if action == "stream" {
+                    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(error)?;
+                    let port = listener.local_addr().map_err(error)?.port();
+                    let config = StreamConfig {
+                        token: crate::generate_stream_token().into(),
+                        port,
+                    };
+                    let server = crate::server::start_server_with_listener(
+                        crate::server::StreamContext {
+                            token: config.token.clone(),
+                            state: Arc::new(app.state::<TelegramState>().inner().clone()),
+                            crypto_state: self.crypto.clone(),
+                            db_pool: app.state::<DbConnection>().inner().clone(),
+                            network: self.network.clone(),
+                            bandwidth: self.bandwidth.clone(),
+                            transcode_manager: Arc::new(crate::transcode::TranscodeManager::new(
+                                root.join("streaming"),
+                            )),
+                            account_root: root.clone(),
+                        },
+                        listener,
+                    )
+                    .map_err(error)?;
+                    self.servers.push((server.handle(), tokio::spawn(server)));
+                    app.manage(config);
+                }
+                let info = cmd_get_stream_info(app.state(), app.state());
+                Ok(
+                    json!({"token":info.token,"credential":info.operation_token,"url":format!("http://127.0.0.1:{}",app.state::<StreamConfig>().port)}),
+                )
+            }
+            "pending" => Ok(json!(
+                crate::multipart::cmd_pending_multipart(app, text(&request, "owner")?.to_string())
+                    .await?
             )),
             "snapshot" => {
                 let r = remote.lock().map_err(error)?;

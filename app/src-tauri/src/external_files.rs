@@ -436,6 +436,27 @@ fn register_checked(
     legacy: bool,
     access: Option<Access>,
 ) -> Result<(), String> {
+    register_produced(account, path, check, legacy, access, None)
+}
+
+#[cfg(desktop)]
+pub(crate) async fn register_verified(
+    account: AccountGuard,
+    path: PathBuf,
+    expected: String,
+) -> Result<(), String> {
+    blocking(move || register_produced(&account, &path, || Ok(()), false, None, Some(&expected)))
+        .await
+}
+
+fn register_produced(
+    account: &AccountGuard,
+    path: &Path,
+    check: impl Fn() -> Result<(), String>,
+    legacy: bool,
+    access: Option<Access>,
+    expected: Option<&str>,
+) -> Result<(), String> {
     account.validate()?;
     check()?;
     let (absolute, canonical, mut file, identity) = opened_location(path)?;
@@ -445,7 +466,8 @@ fn register_checked(
     if store
         .record::<ProducedFile>("external-produced-v1", &record_key)?
         .is_some_and(|saved| {
-            saved.canonical == canonical
+            expected.is_none()
+                && saved.canonical == canonical
                 && saved.identity == identity
                 && saved.reuse == reuse
                 && saved.access == access
@@ -454,6 +476,9 @@ fn register_checked(
         return account.validate();
     }
     let digest = digest(&mut file)?;
+    if expected.is_some_and(|trusted| trusted != digest) {
+        return Err("FILE_OPEN_REFUSED: The verified file changed during publication".into());
+    }
     verify_location(&absolute, &canonical, &file, &identity)?;
     store.transaction(|| {
         account.validate()?;

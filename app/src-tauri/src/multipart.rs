@@ -9,10 +9,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::{Uuid, Variant};
 
+mod body;
+#[cfg(desktop)]
+pub(crate) mod download;
 #[cfg(desktop)]
 pub(crate) mod journal;
 pub(crate) mod presentation;
 pub(crate) mod read;
+pub(crate) use body::{stream_reassembled, StreamOptions};
 #[cfg(desktop)]
 mod write;
 #[cfg(desktop)]
