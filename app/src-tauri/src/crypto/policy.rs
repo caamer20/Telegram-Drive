@@ -80,11 +80,23 @@ pub const ARGON2_PARALLELISM_FLOOR: u32 = 1;
 pub const ARGON2_PARALLELISM_CEILING: u32 = 8;
 pub const ARGON2_OUTPUT_LENGTH: usize = 32; // 256-bit output
 
-/// Telegram's approximate 2 GiB file size limit.
+/// Telegram's single-file limit in bytes.
 pub const TELEGRAM_MAX_FILE_SIZE: u64 = 2_000_000_000;
 
 /// Maximum ciphertext size after encryption (must stay under Telegram limit).
 pub const MAX_CIPHERTEXT_SIZE: u64 = TELEGRAM_MAX_FILE_SIZE;
+
+/// Maximum plaintext that fits even with the largest valid TDENC2 header.
+/// URL and temporary ZIP sources must fit in a single upload before the
+/// chosen credentials and encrypted metadata are assembled.
+pub const fn max_plaintext_size_for_telegram() -> u64 {
+    let bytes =
+        TELEGRAM_MAX_FILE_SIZE - MAX_HEADER_LENGTH as u64 - FINAL_RECORD_CIPHERTEXT_SIZE as u64;
+    let chunk = DEFAULT_CHUNK_SIZE as u64;
+    let tag = AEAD_TAG_LENGTH as u64;
+    let record = chunk + tag;
+    (bytes / record) * chunk + (bytes % record).saturating_sub(tag)
+}
 
 /// Key slot kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

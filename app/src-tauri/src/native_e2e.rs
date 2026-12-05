@@ -8,6 +8,7 @@ mod multipart_surfaces;
 mod offline_resume;
 mod organization;
 mod profiles;
+pub(crate) mod remote_upload;
 pub(crate) mod upload_dedup;
 mod upload_order;
 
@@ -1685,6 +1686,7 @@ impl Driver {
             | "notification_deliveries" => self.dispatch_notifications(request).await,
             "multipart_fixture" => Box::pin(self.multipart_fixture(request)).await,
             "encrypted_move_fixture" => Box::pin(self.encrypted_move_fixture(request)).await,
+            "remote_upload_fixture" => Box::pin(self.remote_upload_fixture(request)).await,
             "profile_fixture" => Box::pin(self.profile_fixture(request)).await,
             "workspace_suspend"
             | "workspace_resume"

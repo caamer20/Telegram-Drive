@@ -375,7 +375,8 @@ impl Driver {
                 .await?
             )),
             "cancel_download" => Ok(json!(
-                fs::cmd_cancel_transfer("multipart-download".into(), app.state()).await?
+                fs::cmd_cancel_transfer("multipart-download".into(), app.clone(), app.state())
+                    .await?
             )),
             "download" => {
                 let revoke = request["revoke"].as_str();
@@ -414,7 +415,12 @@ impl Driver {
                     if revoke == "lock" {
                         self.crypto.lock();
                     } else {
-                        fs::cmd_cancel_transfer("multipart-download".into(), app.state()).await?;
+                        fs::cmd_cancel_transfer(
+                            "multipart-download".into(),
+                            app.clone(),
+                            app.state(),
+                        )
+                        .await?;
                     }
                     tokio::time::timeout(std::time::Duration::from_secs(3), transfer)
                         .await

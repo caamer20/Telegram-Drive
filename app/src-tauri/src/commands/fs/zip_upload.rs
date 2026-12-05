@@ -2,7 +2,7 @@
 
 use super::{stage_local_source, SourceKind};
 
-const MAX_ZIP_SOURCE_BYTES: u64 = 2_147_483_648;
+const MAX_ZIP_SOURCE_BYTES: u64 = crate::crypto::policy::TELEGRAM_MAX_FILE_SIZE;
 const MAX_ZIP_FILE_COUNT: usize = 100_000;
 
 fn zip_artifact_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -42,6 +42,40 @@ fn is_owned_zip_artifact(root: &std::path::Path, path: &std::path::Path) -> bool
         && std::path::Path::new(filename)
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
+/// ZIP creation can precede protection selection or a queue restart.
+/// Recheck the actual archive before the local multipart dispatch decision.
+pub(super) fn validate_zip_size(
+    app: &tauri::AppHandle,
+    path: &str,
+    size: u64,
+    protected: bool,
+) -> Result<(), String> {
+    use std::path::Path;
+    let limit = if protected {
+        crate::crypto::policy::max_plaintext_size_for_telegram()
+    } else {
+        MAX_ZIP_SOURCE_BYTES
+    };
+    if size <= limit {
+        return Ok(());
+    }
+    let candidate = Path::new(path);
+    if candidate
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("zip"))
+    {
+        return Ok(());
+    }
+    let candidate = candidate.canonicalize().map_err(|e| e.to_string())?;
+    if is_owned_zip_artifact(&zip_artifact_root(app)?, &candidate) {
+        return Err(crate::error_codes::tagged(
+            crate::error_codes::FILE_TOO_LARGE,
+            "Folder ZIP exceeds the Telegram upload limit",
+        ));
+    }
+    Ok(())
 }
 
 /// Zip a folder's contents into an application-owned temporary file and return the path.
@@ -89,6 +123,7 @@ pub async fn cmd_zip_folder(folder_path: String, app: tauri::AppHandle) -> Resul
                     entry.path().display()
                 ));
             }
+            let mut size = 0;
             if entry.file_type().is_file() {
                 file_count = file_count.saturating_add(1);
                 if file_count > MAX_ZIP_FILE_COUNT {
@@ -96,7 +131,7 @@ pub async fn cmd_zip_folder(folder_path: String, app: tauri::AppHandle) -> Resul
                         "Folder upload exceeds the {MAX_ZIP_FILE_COUNT} file safety limit"
                     ));
                 }
-                let size = entry
+                size = entry
                     .metadata()
                     .map_err(|error| format!("Unable to read {}: {error}", entry.path().display()))?
                     .len();
@@ -105,7 +140,7 @@ pub async fn cmd_zip_folder(folder_path: String, app: tauri::AppHandle) -> Resul
                     return Err("Folder upload exceeds the 2 GB source safety limit".to_string());
                 }
             }
-            entries.push(entry);
+            entries.push((entry, size));
         }
 
         let mut options = std::fs::OpenOptions::new();
@@ -122,7 +157,7 @@ pub async fn cmd_zip_folder(folder_path: String, app: tauri::AppHandle) -> Resul
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
 
-        for entry in entries {
+        for (entry, expected) in entries {
             let path = entry.path();
             let relative = path.strip_prefix(&src_owned).unwrap_or(path);
 
@@ -131,15 +166,31 @@ pub async fn cmd_zip_folder(folder_path: String, app: tauri::AppHandle) -> Resul
                 zip_writer
                     .start_file(&name, options)
                     .map_err(|e| format!("Failed to add '{}': {}", name, e))?;
-                let mut f = std::fs::File::open(path)
-                    .map_err(|e| format!("Failed to open '{}': {}", name, e))?;
-                let copied = std::io::copy(&mut f, &mut zip_writer)
-                    .map_err(|e| format!("Failed to write '{}': {}", name, e))?;
-                let expected = f
-                    .metadata()
-                    .map_err(|error| format!("Unable to verify '{}': {error}", name))?
-                    .len();
-                if copied != expected {
+                let mut file = std::fs::OpenOptions::new();
+                file.read(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    file.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+                }
+                if path.canonicalize().map_err(|e| e.to_string())? != path {
+                    return Err(format!("Source path changed while archiving: {name}"));
+                }
+                let mut f = file
+                    .open(path)
+                    .map_err(|e| format!("Failed to open '{name}': {e}"))?;
+                let before = f.metadata().map_err(|e| e.to_string())?;
+                if !before.is_file() || before.len() != expected {
+                    return Err(format!("Source file changed before archiving: {name}"));
+                }
+                let copied =
+                    std::io::copy(&mut std::io::Read::take(&mut f, expected), &mut zip_writer)
+                        .map_err(|e| format!("Failed to write '{name}': {e}"))?;
+                let after = f.metadata().map_err(|e| e.to_string())?;
+                if copied != expected
+                    || after.len() != expected
+                    || before.modified().ok() != after.modified().ok()
+                {
                     return Err(format!("Source file changed while archiving: {name}"));
                 }
             } else if entry.file_type().is_dir() && path != src_owned {
@@ -153,7 +204,9 @@ pub async fn cmd_zip_folder(folder_path: String, app: tauri::AppHandle) -> Resul
         zip_writer
             .finish()
             .map_err(|e| format!("Failed to finalize zip: {}", e))?;
-        let size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+        let size = std::fs::metadata(&out_path)
+            .map_err(|e| e.to_string())?
+            .len();
         if size > MAX_ZIP_SOURCE_BYTES {
             return Err("Created ZIP exceeds the 2 GB upload safety limit".to_string());
         }

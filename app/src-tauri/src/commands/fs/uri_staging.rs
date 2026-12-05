@@ -148,6 +148,27 @@ pub(crate) fn create_private_partial_file(path: &std::path::Path) -> Result<std:
     options.open(path).map_err(|error| error.to_string())
 }
 
+pub(crate) fn emit_upload_event(
+    app: &tauri::AppHandle,
+    tid: &str,
+    percent: u8,
+    uploaded_bytes: u64,
+    total_bytes: u64,
+) {
+    if !tid.is_empty() {
+        let _ = app.emit(
+            "upload-progress",
+            ProgressPayload {
+                id: tid.to_owned(),
+                percent,
+                uploaded_bytes,
+                total_bytes,
+                speed_bytes_per_sec: 0,
+            },
+        );
+    }
+}
+
 #[cfg(desktop)]
 pub(crate) fn emit_download_progress(
     app: &tauri::AppHandle,

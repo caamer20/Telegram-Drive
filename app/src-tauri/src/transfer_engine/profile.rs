@@ -57,8 +57,11 @@ impl TransferEngine {
             }
             self.profile_paused.store(true, Ordering::Release);
             for id in active.keys() {
-                commands::cmd_cancel_transfer(id.clone(), self.app.state::<TelegramState>())
-                    .await?;
+                commands::fs::cancel_running_transfer(
+                    id.clone(),
+                    self.app.state::<TelegramState>(),
+                )
+                .await?;
             }
         }
         // Do not hold the mutation lock while a worker needs it to finish.

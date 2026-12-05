@@ -1146,7 +1146,7 @@ impl TransferEngine {
             self.prompt_tokens.lock().await.remove(id);
             self.pending_commits.lock().await.remove(id);
             if was_active {
-                let _ = commands::cmd_cancel_transfer(
+                let _ = commands::fs::cancel_running_transfer(
                     id.to_string(),
                     self.app.state::<TelegramState>(),
                 )
@@ -1811,11 +1811,16 @@ impl TransferEngine {
         drop(jobs);
         self.emit_job(&job);
         if should_cancel {
-            let _ =
-                commands::cmd_cancel_transfer(id.to_string(), self.app.state::<TelegramState>())
-                    .await;
+            let _ = commands::fs::cancel_running_transfer(
+                id.to_string(),
+                self.app.state::<TelegramState>(),
+            )
+            .await;
         }
         self.notify.notify_one();
+        if job.kind == TransferKind::UrlUpload && job.status == TransferStatus::Cancelled {
+            commands::fs::discard_interrupted_url(id, &account)?;
+        }
         Ok(job)
     }
 
@@ -1872,6 +1877,14 @@ impl TransferEngine {
             .map(|job| job.id.clone())
             .collect();
         account.validate()?;
+        for id in &ids {
+            if jobs
+                .get(id)
+                .is_some_and(|j| j.kind == TransferKind::UrlUpload)
+            {
+                commands::fs::discard_interrupted_url(id, &account)?;
+            }
+        }
         self.store.delete_many(&ids).await?;
         for id in &ids {
             jobs.remove(id);
@@ -1907,7 +1920,11 @@ impl TransferEngine {
                 }
                 for root in roots {
                     // Historical queue entries may predate ID validation.
-                    for (prefix, suffix) in [("tg_drive_", ".tmp"), ("tg_drive_encrypted_", "")] {
+                    for (prefix, suffix) in [
+                        ("tg_drive_", ".tmp"),
+                        ("tg_drive_", ".tmp.meta.json"),
+                        ("tg_drive_encrypted_", ""),
+                    ] {
                         if let Ok(path) =
                             crate::temp_artifacts::staging_file_path(&root, prefix, &job.id, suffix)
                         {

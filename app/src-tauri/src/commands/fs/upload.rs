@@ -18,16 +18,16 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::Arc;
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 
 #[cfg(not(desktop))]
 use super::prepare_file_message;
 use super::{
-    capture_transfer_account, cmd_upload_file_owned, get_upload_cancellations,
+    capture_transfer_account, cmd_upload_file_owned, emit_upload_event, get_upload_cancellations,
     prepare_video_upload_metadata, protected_metadata_bytes, protected_upload_stream_off_worker,
     recovered_upload_envelope, send_upload_stream, spawn_upload_progress,
-    video_filename_caption_text, wait_for_telegram_cooldown, ProgressPayload, ProgressReader,
-    ProtectedUploadStream, SentParts, TransferContext, UploadCancellation, UploadStreamSpec,
+    video_filename_caption_text, wait_for_telegram_cooldown, ProgressReader, ProtectedUploadStream,
+    SentParts, TransferContext, UploadCancellation, UploadStreamSpec,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +85,18 @@ impl UploadProtectionMode {
 
 #[tauri::command]
 pub async fn cmd_cancel_transfer(
+    transfer_id: String,
+    app: tauri::AppHandle,
+    state: State<'_, TelegramState>,
+) -> Result<bool, String> {
+    cancel_running_transfer(transfer_id.clone(), state).await?;
+    if let Ok(account) = capture_transfer_account(&app, &transfer_id, None).await {
+        super::discard_interrupted_url(&transfer_id, &account)?;
+    }
+    Ok(true)
+}
+
+pub(crate) async fn cancel_running_transfer(
     transfer_id: String,
     state: State<'_, TelegramState>,
 ) -> Result<bool, String> {
@@ -253,27 +265,6 @@ pub(crate) async fn upload_local_file(
         .await
 }
 
-pub(crate) fn emit_upload_event(
-    app: &tauri::AppHandle,
-    tid: &str,
-    percent: u8,
-    uploaded_bytes: u64,
-    total_bytes: u64,
-) {
-    if !tid.is_empty() {
-        let _ = app.emit(
-            "upload-progress",
-            ProgressPayload {
-                id: tid.to_owned(),
-                percent,
-                uploaded_bytes,
-                total_bytes,
-                speed_bytes_per_sec: 0,
-            },
-        );
-    }
-}
-
 pub(super) async fn cmd_upload_file_inner(
     request: LocalUpload,
     context: TransferContext<'_>,
@@ -290,6 +281,12 @@ pub(super) async fn cmd_upload_file_inner(
     let protection_mode = UploadProtectionMode::parse(request.options.protection_mode.as_deref())?;
     let video_upload_mode = VideoUploadMode::parse(request.options.video_upload_mode.as_deref())?;
 
+    super::validate_zip_size(
+        &context.app_handle,
+        &request.path,
+        plaintext_size,
+        protection_mode != UploadProtectionMode::Standard,
+    )?;
     #[cfg(desktop)]
     if crate::multipart::required(&request, &transfer_account, plaintext_size).await? {
         drop(admitted_upload);

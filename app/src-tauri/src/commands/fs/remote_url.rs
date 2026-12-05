@@ -32,7 +32,9 @@ struct RemoteProgressPayload {
     total_bytes: u64,
 }
 
-const MAX_REMOTE_UPLOAD_BYTES: u64 = 2_147_483_648;
+mod resume;
+pub(crate) use resume::discard_interrupted_url;
+const MAX_REMOTE_UPLOAD_BYTES: u64 = crate::crypto::policy::TELEGRAM_MAX_FILE_SIZE;
 const MAX_REMOTE_REDIRECTS: usize = 10;
 
 fn is_public_remote_ip(address: std::net::IpAddr) -> bool {
@@ -107,6 +109,10 @@ async fn resolve_public_remote_addrs(
     let port = url
         .port_or_known_default()
         .ok_or_else(|| "The upload URL has no usable port".to_string())?;
+    #[cfg(feature = "native-e2e")]
+    if let Some(test) = crate::native_e2e::remote_upload::address(host, port) {
+        return test;
+    }
     let mut addresses = tokio::net::lookup_host((host, port))
         .await
         .map_err(|error| format!("Unable to resolve the upload URL hostname: {error}"))?
@@ -135,7 +141,7 @@ fn redirect_target(current: &reqwest::Url, location: &str) -> Result<reqwest::Ur
 
 async fn validated_remote_get(
     initial_url: reqwest::Url,
-    range_start: Option<u64>,
+    range: Option<&resume::Range<'_>>,
     net_config: &NetworkConfig,
 ) -> Result<(reqwest::Url, reqwest::Response), String> {
     let mut current = initial_url;
@@ -145,6 +151,11 @@ async fn validated_remote_get(
             .host_str()
             .ok_or_else(|| "The upload URL has no hostname".to_string())?;
         let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .no_gzip()
+            .no_deflate()
+            .no_brotli()
+            .no_zstd()
             .connect_timeout(std::time::Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             // Pin the validated DNS result so a second resolver lookup cannot
@@ -160,11 +171,20 @@ async fn validated_remote_get(
         }
 
         let client = builder.build().map_err(|error| error.to_string())?;
-        let mut request = client.get(current.clone());
-        if let Some(start) = range_start {
-            request = request.header(reqwest::header::RANGE, format!("bytes={start}-"));
+        let mut request = client
+            .get(current.clone())
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        // Validators describe a single resource. Never forward them to
+        // a different redirect target, even on the same host.
+        if let Some(range) = range.filter(|r| r.url == current.as_str()) {
+            request = request
+                .header(reqwest::header::RANGE, format!("bytes={}-", range.start))
+                .header(reqwest::header::IF_RANGE, range.validator);
         }
-        let response = request.send().await.map_err(|error| error.to_string())?;
+        let response = request
+            .send()
+            .await
+            .map_err(|error| error.without_url().to_string())?;
         if response.status().is_redirection() {
             if redirect_count == MAX_REMOTE_REDIRECTS {
                 return Err("The upload URL exceeded the redirect limit".to_string());
@@ -179,9 +199,15 @@ async fn validated_remote_get(
             current = redirect_target(&current, location)?;
             continue;
         }
-        let response = response
-            .error_for_status()
-            .map_err(|error| format!("The upload server returned an error: {error}"))?;
+        if range.is_some() && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            return Ok((current, response));
+        }
+        let response = response.error_for_status().map_err(|error| {
+            format!(
+                "The upload server returned an error: {}",
+                error.without_url()
+            )
+        })?;
         return Ok((current, response));
     }
     Err("The upload URL exceeded the redirect limit".to_string())
@@ -265,7 +291,23 @@ async fn cmd_upload_from_url_owned(
     let initial_url =
         reqwest::Url::parse(&url).map_err(|error| format!("Invalid upload URL: {error}"))?;
     validate_remote_url_syntax(&initial_url)?;
-    let (final_url, res) = validated_remote_get(initial_url, None, net_config).await?;
+    let parsed_protection = UploadProtectionMode::parse(options.protection_mode.as_deref())?;
+    let limit = if parsed_protection == UploadProtectionMode::Standard {
+        MAX_REMOTE_UPLOAD_BYTES
+    } else {
+        crate::crypto::policy::max_plaintext_size_for_telegram()
+    };
+    let temp_dir = crate::temp_artifacts::staging_root()
+        .map_err(|error| format!("Could not prepare private staging storage: {error}"))?;
+    let mut stage = resume::Stage::new(&temp_dir, &transfer_id, transfer_account.owner)?;
+    let (final_url, res, mut downloaded, known_size) = resume::until_cancelled(
+        &transfer_account,
+        state,
+        &transfer_id,
+        stage.request(initial_url, net_config, limit),
+    )
+    .await??;
+    transfer_account.validate()?;
     let headers = res.headers();
 
     // Reject HTML pages — they're download gateways, not actual files
@@ -310,17 +352,12 @@ async fn cmd_upload_from_url_owned(
             }
         });
 
-    let known_size: Option<u64> = headers
-        .get(reqwest::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok());
-
-    let temp_dir = crate::temp_artifacts::staging_root()
-        .map_err(|error| format!("Could not prepare private staging storage: {error}"))?;
-
     if let Some(sz) = known_size {
-        if sz > MAX_REMOTE_UPLOAD_BYTES {
-            return Err("Exceeds 2GB Telegram limit.".into());
+        if sz > limit {
+            return Err(crate::error_codes::tagged(
+                crate::error_codes::FILE_TOO_LARGE,
+                "Remote upload exceeds the Telegram size limit",
+            ));
         }
         let free_space = tokio::task::spawn_blocking({
             let temp_dir = temp_dir.clone();
@@ -329,21 +366,20 @@ async fn cmd_upload_from_url_owned(
                 disks
                     .iter()
                     .filter(|d| temp_dir.starts_with(d.mount_point()))
+                    .max_by_key(|d| d.mount_point().as_os_str().len())
                     .map(|d| d.available_space())
-                    .next()
                     .unwrap_or(u64::MAX)
             }
         })
         .await
         .map_err(|e| format!("Disk check panicked: {}", e))?;
-        if free_space < sz + 52_428_800 {
+        if free_space < sz.saturating_sub(downloaded) + 52_428_800 {
             return Err("Insufficient disk space in temp directory.".to_string());
         }
     }
 
     let mut download_reservation =
         BandwidthReservation::download(bw_state.inner().clone(), known_size.unwrap_or(0))?;
-    let parsed_protection = UploadProtectionMode::parse(options.protection_mode.as_deref())?;
     let parsed_video_upload = VideoUploadMode::parse(options.video_upload_mode.as_deref())?;
     let file_name = server_filename.unwrap_or_else(|| {
         final_url
@@ -353,6 +389,9 @@ async fn cmd_upload_from_url_owned(
             .unwrap_or("remote_file")
             .to_owned()
     });
+    if file_name.contains(['/', '\\', ':', '\0']) || matches!(file_name.as_str(), "." | "..") {
+        return Err("Unsafe download filename".into());
+    }
     if crate::multipart::classify(&file_name, &file_name) != crate::multipart::Kind::Ordinary {
         return Err("Reserved multipart filename".into());
     }
@@ -388,105 +427,39 @@ async fn cmd_upload_from_url_owned(
         },
     );
 
-    let temp_file_path =
-        crate::temp_artifacts::staging_file_path(&temp_dir, "tg_drive_", &transfer_id, ".tmp")?;
+    let temp_file_path = stage.path.clone();
     let temp_file_str = temp_file_path.to_string_lossy().to_string();
-    let _downloaded_temp_guard = PartialFileGuard::new(temp_file_path.clone());
-
-    let mut downloaded = 0u64;
-    let mut range_supported = false;
-
-    if let Some(accept_ranges) = headers.get(reqwest::header::ACCEPT_RANGES) {
-        if accept_ranges.to_str().unwrap_or_default() == "bytes" {
-            range_supported = true;
-        }
-    }
-
-    if temp_file_path.exists() {
-        if range_supported {
-            if let Some(sz) = known_size {
-                if let Ok(metadata) = std::fs::metadata(&temp_file_path) {
-                    downloaded = metadata.len();
-                    if downloaded >= sz {
-                        downloaded = sz;
-                    }
-                }
-            } else {
-                let _ = std::fs::remove_file(&temp_file_path);
-            }
-        } else {
-            // No resumption without both range support and a known total size
-            let _ = std::fs::remove_file(&temp_file_path);
-        }
-    }
-
-    let need_download = known_size.is_none_or(|sz| downloaded < sz);
-
-    let stream_res = if downloaded > 0 && need_download {
-        match validated_remote_get(final_url.clone(), Some(downloaded), net_config).await {
-            Ok((_resolved_url, response)) => response,
-            Err(e) => {
-                return Err(e);
-            }
-        }
-    } else {
-        res
-    };
-
-    let mut file = if downloaded > 0
-        && need_download
-        && stream_res.status() == reqwest::StatusCode::PARTIAL_CONTENT
+    let mut file = stage.open(&final_url, &res, known_size, downloaded).await?;
     {
-        tokio::fs::OpenOptions::new()
-            .append(true)
-            .open(&temp_file_path)
-            .await
-    } else if !need_download {
-        tokio::fs::File::open(&temp_file_path).await
-    } else {
-        downloaded = 0;
-        tokio::fs::File::create(&temp_file_path).await
-    }
-    .map_err(|error| error.to_string())?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(error) =
-            tokio::fs::set_permissions(&temp_file_path, std::fs::Permissions::from_mode(0o600))
-                .await
-        {
-            drop(file);
-            let _ = tokio::fs::remove_file(&temp_file_path).await;
-            return Err(format!(
-                "Failed to protect remote-upload temporary file: {}",
-                error
-            ));
-        }
-    }
-
-    if need_download {
-        let mut stream = stream_res.bytes_stream();
+        let mut stream = res.bytes_stream();
         let mut last_emit_time = std::time::Instant::now();
         let mut last_emit_bytes = downloaded;
 
-        while let Some(chunk_result) = futures::StreamExt::next(&mut stream).await {
-            if state
-                .cancelled_transfers
-                .read()
-                .await
-                .contains(&transfer_id)
-            {
-                state.cancelled_transfers.write().await.remove(&transfer_id);
-                drop(file);
-                let _ = tokio::fs::remove_file(&temp_file_path).await;
-                return Err("Transfer cancelled".to_string());
-            }
-
+        while let Some(chunk_result) = resume::until_cancelled(
+            &transfer_account,
+            state,
+            &transfer_id,
+            futures::StreamExt::next(&mut stream),
+        )
+        .await?
+        {
             let chunk = match chunk_result {
-                Ok(c) => c,
+                Ok(bytes) => bytes,
                 Err(e) => {
-                    return Err(e.to_string());
+                    tokio::io::AsyncWriteExt::flush(&mut file)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    file.sync_all().await.map_err(|e| e.to_string())?;
+                    drop(file);
+                    // Serialize releasing the path claim with cancellation.
+                    let cancelled = state.cancelled_transfers.read().await;
+                    if cancelled.contains(&transfer_id) {
+                        return Err("Transfer cancelled".into());
+                    }
+                    transfer_account.validate()?;
+                    stage.interrupted(downloaded);
+                    drop(cancelled);
+                    return Err(e.without_url().to_string());
                 }
             };
 
@@ -501,12 +474,14 @@ async fn cmd_upload_from_url_owned(
             let next_size = downloaded
                 .checked_add(chunk.len() as u64)
                 .ok_or("Remote file size overflowed")?;
-            if next_size > MAX_REMOTE_UPLOAD_BYTES
-                || known_size.is_some_and(|size| next_size > size)
-            {
-                return Err(
-                    "Downloaded file exceeds its declared size or 2GB Telegram limit".into(),
-                );
+            if next_size > limit {
+                return Err(crate::error_codes::tagged(
+                    crate::error_codes::FILE_TOO_LARGE,
+                    "Remote upload exceeds the Telegram size limit",
+                ));
+            }
+            if known_size.is_some_and(|size| next_size > size) {
+                return Err("Remote file exceeded its declared size".into());
             }
             if known_size.is_none() {
                 download_reservation.resize(next_size)?;
@@ -517,14 +492,7 @@ async fn cmd_upload_from_url_owned(
             if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await {
                 return Err(e.to_string());
             }
-            downloaded += chunk.len() as u64;
-
-            // Dynamic 2GB check when total size is unknown
-            if downloaded > MAX_REMOTE_UPLOAD_BYTES {
-                drop(file);
-                let _ = tokio::fs::remove_file(&temp_file_path).await;
-                return Err("Downloaded file exceeds 2GB Telegram limit.".to_string());
-            }
+            downloaded = next_size;
 
             let now = std::time::Instant::now();
             let dt = now.duration_since(last_emit_time).as_secs_f64();
@@ -583,12 +551,10 @@ async fn cmd_upload_from_url_owned(
         return Err("Downloaded file is empty".to_string());
     }
 
-    if actual_size > MAX_REMOTE_UPLOAD_BYTES {
-        let _ = tokio::fs::remove_file(&temp_file_path).await;
-        return Err("Downloaded file exceeds 2GB Telegram limit.".to_string());
-    }
-
-    if known_size.is_some_and(|size| size != actual_size) {
+    if actual_size > limit
+        || actual_size != downloaded
+        || known_size.is_some_and(|size| size != actual_size)
+    {
         return Err("Downloaded file did not match its declared size".into());
     }
     download_reservation.resize(actual_size)?;
@@ -596,42 +562,20 @@ async fn cmd_upload_from_url_owned(
         upload_reservation.resize(actual_size)?;
     }
 
+    #[cfg(feature = "native-e2e")]
+    if let Some(result) = crate::native_e2e::remote_upload::consume(&temp_file_path) {
+        transfer_account.validate()?;
+        return result;
+    }
+
     // Remote uploads must preserve the same protection intent as every other
     // upload origin. Stage the downloaded file under its logical server name so
     // protected metadata never records the randomized temporary filename.
     if parsed_protection != UploadProtectionMode::Standard {
-        let safe_name = std::path::Path::new(&file_name)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("remote_file")
-            .to_string();
-        let staged_dir = crate::temp_artifacts::staging_file_path(
-            &temp_dir,
-            "tg_drive_encrypted_",
-            &transfer_id,
-            "",
-        )?;
-        if let Err(error) = tokio::fs::create_dir_all(&staged_dir).await {
-            let _ = tokio::fs::remove_file(&temp_file_path).await;
-            return Err(format!(
-                "Failed to stage encrypted remote upload: {}",
-                error
-            ));
-        }
-        let staged_path = staged_dir.join(safe_name);
-        if let Err(error) = tokio::fs::rename(&temp_file_path, &staged_path).await {
-            let _ = tokio::fs::remove_file(&temp_file_path).await;
-            let _ = tokio::fs::remove_dir(&staged_dir).await;
-            return Err(format!(
-                "Failed to stage encrypted remote upload: {}",
-                error
-            ));
-        }
-
+        let named = resume::Named::create(&temp_file_path, &temp_dir, &transfer_id, &file_name)?;
         let result = cmd_upload_file_inner(
             LocalUpload {
-                path: staged_path.to_string_lossy().to_string(),
+                path: named.path.to_string_lossy().to_string(),
                 transfer_id: Some(transfer_id),
                 sync_path: None,
                 options,
@@ -640,8 +584,6 @@ async fn cmd_upload_from_url_owned(
             Some(upload_reservation),
         )
         .await;
-        let _ = tokio::fs::remove_file(&staged_path).await;
-        let _ = tokio::fs::remove_dir(&staged_dir).await;
         if result.is_ok() {
             download_reservation.commit();
         }
