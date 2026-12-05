@@ -21,6 +21,33 @@ The port is configurable. Replace `8550` in examples if a different port is sele
 
 ---
 
+## Local command-line client
+
+Build the standalone `td` executable from the checkout with `cargo build --locked --release --manifest-path cli/Cargo.toml`. The executable is in `cli/target/release/`. The examples assume it is on your search path.
+
+The default origin is `http://127.0.0.1:8550`. Set `TD_API_URL` if you selected a different port. Use HTTP with `127.0.0.1`, `localhost` or `[::1]` and no API path. The client pins localhost to loopback and disables proxies and redirects.
+
+Health is public. For other commands, provide `TD_API_KEY` through your environment or use `--api-key-file` with a private file containing just the key. The file takes precedence. Keep it outside upload directories and restrict access to your user. Never put the key itself on the command line.
+
+```sh
+td health
+td --api-key-file "$HOME/.config/td/api-key" folders
+td ls --folder home --page 1 --limit 20 --json
+td search "invoice" --folder 456
+td upload ./receipts --recursive --folder 456
+td download 123 ./receipt.pdf --folder 456
+td stats --json
+td dupes
+```
+
+- `ls` and `search` cover all folders by default. Use `home` for Saved Messages. File uploads, downloads and deletions default to Saved Messages.
+- CLI uploads add no encryption. Keep the same desktop account selected throughout a batch. Recursive upload sends individual regular files into one folder without recreating the directory tree. It skips symbolic links. With `--json`, the array includes only confirmed uploads. An interrupted upload may have partially succeeded. Check the destination before retrying.
+- A download creates a new file and reports its byte count and a SHA-256 digest computed locally over the received bytes. It refuses to replace an existing destination.
+- `td rm 123 --folder 456` immediately deletes message 123 in folder 456. Check the selected desktop account, folder and message ID first. The cleanup grace period does not apply.
+- Add `--json` for scripting. Exit codes are `0` for success, `2` for invalid input, `3` for authentication failure and `4` for a request or transfer failure.
+
+The CLI uses the same routes and encrypted-file restrictions as other REST clients. It is built separately from the desktop app.
+
 ## Authentication
 
 All endpoints except `/health` and `/openapi.json` require an API key passed in the request headers. The key is checked before the request body, query, or path is read.

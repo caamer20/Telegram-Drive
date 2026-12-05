@@ -35,7 +35,7 @@ for (const directory of ['app/tests/unit', 'app/android-overrides/app/src/test']
 for (const file of [...files('app/src'), ...files('supporter-service/src')]) {
   if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file)) problems.push(`${file}: production source must not contain unit suites.`);
 }
-for (const file of files('app/src-tauri/src').filter(file => file.endsWith('.rs'))) {
+for (const file of [...files('app/src-tauri/src'), ...files('cli/src')].filter(file => file.endsWith('.rs'))) {
   if (/#\s*\[\s*(?:test\b|[a-z_]+::test\b|cfg\([^\]]*\btest\b)/.test(read(file))) {
     problems.push(`${file}: move regression coverage to the native process/HTTP E2E suite.`);
   }
@@ -52,6 +52,7 @@ if (exists(androidBuild) && /\btest(?:Implementation|RuntimeOnly|CompileOnly)\b/
 for (const file of [
   'app/playwright.config.ts',
   'app/src-tauri/tests/native_e2e.rs',
+  'cli/tests/cli_e2e.rs',
   'scripts/e2e/assurance.e2e.cjs',
   'scripts/e2e/supporter-token.e2e.mjs',
 ]) {
