@@ -8,7 +8,8 @@
   <meta name="robots" content="index, follow, max-image-preview:large">
   <meta name="theme-color" id="themeColor" content="#0b0d12">
   <meta name="color-scheme" content="dark light">
-  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <link rel="canonical" href="https://telegram-drive.com/">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
   <meta property="og:type" content="website">
@@ -610,7 +611,7 @@
           </div>
           <div class="trust-list">
             <div class="trust-item"><strong>Local credentials</strong><span>Telegram credentials, vault keys, and connection settings stay on the device unless you explicitly use encrypted settings sync.</span></div>
-            <div class="trust-item"><strong>Local services are opt-in</strong><span>REST and WebDAV are disabled by default, bind to loopback by default, and require capability credentials.</span></div>
+            <div class="trust-item"><strong>Local services are opt-in</strong><span>REST and WebDAV are off by default. When enabled, they listen only on this device (127.0.0.1) and require credentials.</span></div>
             <div class="trust-item"><strong>Encryption is explicit</strong><span>Protection is optional and recovery is your responsibility. Keep independent backups of important files and recovery material.</span></div>
             <div class="trust-item"><strong>Source available for review</strong><span>Application code, build configuration, and release history are public on GitHub.</span></div>
           </div>
@@ -656,7 +657,7 @@
               <li>Recovery code supports reinstalls and additional eligible devices</li>
             </ul>
             <a class="button primary" href="#download">Download and activate in Settings</a>
-            <p class="fine-print">Checkout starts only inside Settings → Privacy → Supporter. Save the recovery code shown after activation. Refunds are not automatic or guaranteed except where required by law. Refunds, reversals, chargebacks, or upheld disputes revoke the associated entitlement. <a class="text-link" href="https://github.com/caamer20/Telegram-Drive/blob/main/SUPPORTER_TERMS.md" target="_blank" rel="noopener noreferrer">Read the Supporter Terms</a>.</p>
+            <p class="fine-print">Checkout starts only inside Settings → Lifetime License. Save the recovery code shown after activation. Refunds are not automatic or guaranteed except where required by law. Refunds, reversals, chargebacks, or upheld disputes revoke the associated entitlement. <a class="text-link" href="https://github.com/caamer20/Telegram-Drive/blob/main/SUPPORTER_TERMS.md" target="_blank" rel="noopener noreferrer">Read the Supporter Terms</a>.</p>
           </div>
         </div>
       </div>
@@ -669,7 +670,8 @@
           <h2>Choose your platform.</h2>
           <p class="section-lede">Desktop installers and signed Android sideload packages come from GitHub Releases.</p>
         </div>
-        <div class="release-summary" aria-live="polite"><strong id="releaseTag">Latest release</strong><span id="releaseDate">Checking GitHub…</span><span id="releaseDownloads"></span></div>
+        <div class="release-summary" aria-live="polite"><strong id="releaseTag">Latest release</strong><span id="releaseDate"></span></div>
+        <p class="fine-print">Before installing, compare your desktop download’s SHA-256 checksum with its entry in <a class="text-link" id="checksums" href="https://github.com/caamer20/Telegram-Drive/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a> from the same release. Install only if they match.</p>
         <div class="download-grid" id="downloadGrid">
           <article class="download-card" data-platform="windows"><span class="download-label">Desktop</span><h3>Windows</h3><p>Windows 10 or 11 · x64</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases" target="_blank" rel="noopener noreferrer">View Windows download</a></div></article>
           <article class="download-card" data-platform="macos"><span class="download-label">Desktop</span><h3>macOS</h3><p>Apple silicon and Intel</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases" target="_blank" rel="noopener noreferrer">View macOS downloads</a></div></article>
@@ -688,7 +690,7 @@
           <details><summary>Does Folder Sync start automatically?</summary><p>No. Folder Sync is off by default and must be enabled explicitly in Settings. On Windows, macOS, and Linux, you can then map a local folder to a Telegram channel and choose how to resolve any conflicts.</p></details>
           <details><summary>Does the $5 license unlock features?</summary><p>No. Every feature is available in the free version. The lifetime supporter license only removes sponsor placements on activated supported Windows, macOS, Linux, or Android devices and helps fund development.</p></details>
           <details><summary>Do normal updates require reactivation?</summary><p>No. A verified device keeps its secure entitlement through normal application updates. Keep the recovery code for reinstalls or another eligible device; the license supports up to three supported Windows, macOS, Linux, or Android devices in total.</p></details>
-          <details><summary>Are WebDAV and the REST API public?</summary><p>They are disabled by default and bind to loopback by default. REST uses an API key, while WebDAV uses a capability URL and starts in read-only mode. Network exposure remains under the user’s control.</p></details>
+          <details><summary>Are WebDAV and the REST API public?</summary><p>No. Both services are off by default. They listen only on loopback, and the app never exposes them to the local network or the internet. REST uses an API key at 127.0.0.1:8550. WebDAV uses a private URL at 127.0.0.1:8551 and starts in read-only mode. You can change the ports in Settings.</p></details>
           <details><summary>Is Telegram-Drive affiliated with Telegram?</summary><p>No. Telegram-Drive is an independent open-source project that uses Telegram’s client API. Review the <a href="https://github.com/caamer20/Telegram-Drive" target="_blank" rel="noopener noreferrer">source and documentation on GitHub</a>.</p></details>
         </div>
       </div>
@@ -719,7 +721,6 @@
 
   <script>
     const REPO_RELEASES = 'https://github.com/caamer20/Telegram-Drive/releases';
-    const RELEASE_API = 'https://api.github.com/repos/caamer20/Telegram-Drive/releases/latest';
     const header = document.getElementById('siteHeader');
     const menuButton = document.getElementById('menuToggle');
     const navLinks = document.getElementById('navLinks');
@@ -727,7 +728,7 @@
 
     const orbCanvas = document.getElementById('fluidOrbCanvas');
     const orbGl = orbCanvas.getContext('webgl', { antialias: true, alpha: true });
-    const orbMotion = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const orbVertex = `attribute vec2 a_pos; void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`;
     const orbFragment = `
       precision mediump float;
@@ -800,13 +801,23 @@
         const neutral = orbGl.getUniformLocation(program, 'u_neutral');
         const start = performance.now();
         let lastTheme = '';
-        let width = 0;
-        let height = 0;
+        let visible = false;
+        let frame = null;
+        const schedule = () => {
+          if (!visible || document.hidden) {
+            if (frame !== null) cancelAnimationFrame(frame);
+            frame = null;
+          } else if (frame === null) {
+            frame = requestAnimationFrame(renderOrb);
+          }
+        };
 
         const renderOrb = timestamp => {
+          frame = null;
+          if (!visible || document.hidden) return;
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          width = orbCanvas.clientWidth;
-          height = orbCanvas.clientHeight;
+          const width = orbCanvas.clientWidth;
+          const height = orbCanvas.clientHeight;
           const pixelWidth = Math.round(width * dpr);
           const pixelHeight = Math.round(height * dpr);
           if (orbCanvas.width !== pixelWidth || orbCanvas.height !== pixelHeight) {
@@ -822,14 +833,20 @@
             lastTheme = currentTheme;
           }
           orbGl.uniform2f(resolution, pixelWidth, pixelHeight);
-          orbGl.uniform1f(time, orbMotion ? (timestamp - start) / 1000 : 0);
+          orbGl.uniform1f(time, reducedMotion.matches ? 0 : (timestamp - start) / 1000);
           orbGl.drawArrays(orbGl.TRIANGLES, 0, 6);
-          if (orbMotion) requestAnimationFrame(renderOrb);
+          if (!reducedMotion.matches) schedule();
         };
 
-        new ResizeObserver(() => renderOrb(performance.now())).observe(orbCanvas.parentElement);
-        new MutationObserver(() => renderOrb(performance.now())).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-        renderOrb(start);
+        // The canvas has a fixed position, so observe the scrolling hero.
+        new IntersectionObserver(entries => {
+          visible = entries[entries.length - 1].isIntersecting;
+          schedule();
+        }).observe(document.querySelector('.hero'));
+        document.addEventListener('visibilitychange', schedule);
+        reducedMotion.addEventListener('change', schedule);
+        new ResizeObserver(schedule).observe(orbCanvas.parentElement);
+        new MutationObserver(schedule).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
       }
     }
 
@@ -864,6 +881,24 @@
       if (/\.dmg$/.test(name)) return 'macos';
       if (/\.(appimage|deb|rpm)$/.test(name) || /\.pkg\.tar\.zst$/.test(name)) return 'linux';
       return null;
+    };
+
+    // A Tauri platform URL may point to an updater archive instead of an
+    // installer. Only offer known installers in this exact public release.
+    const installers = (platforms, prefix) => {
+      const files = new Map();
+      for (const [key, entry] of Object.entries(platforms)) {
+        if (typeof entry?.signature !== 'string' || !entry.signature.trim()) continue;
+        if (typeof entry.url !== 'string' || !entry.url.startsWith(prefix)) continue;
+        let name;
+        try { name = decodeURIComponent(entry.url.slice(prefix.length)); }
+        catch { continue; }
+        if (!/^[a-z0-9][a-z0-9._ +()-]{0,199}$/i.test(name)) continue;
+        const platform = platformForAsset({ name });
+        if (!platform || !key.startsWith((platform === 'macos' ? 'darwin' : platform) + '-')) continue;
+        files.set(name, { name, url: prefix + encodeURIComponent(name) });
+      }
+      return [...files.values()];
     };
 
     const preferredAsset = (assets, platform) => {
@@ -902,53 +937,65 @@
         heroDownload.textContent = releaseLink.textContent;
       }
       try {
-        const response = await fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
-        if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+        const response = await fetch('./updates/latest.json', { credentials: 'omit', redirect: 'error' });
+        if (!response.ok) throw new Error('Update mirror unavailable');
         const release = await response.json();
-        const assets = Array.isArray(release.assets) ? release.assets : [];
-        const releaseTag = document.getElementById('releaseTag');
-        const releaseDate = document.getElementById('releaseDate');
-        const releaseDownloads = document.getElementById('releaseDownloads');
-        releaseTag.textContent = release.tag_name || 'Latest release';
-        releaseDate.textContent = release.published_at ? `Published ${new Date(release.published_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}` : '';
-        releaseDownloads.textContent = `${assets.reduce((total, asset) => total + (asset.download_count || 0), 0).toLocaleString()} installer downloads`;
+        const version = release?.version;
+        // The latest-release channel only publishes stable vMAJOR.MINOR.PATCH tags.
+        if (typeof version !== 'string' || version.length > 40 ||
+            !/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) throw new Error('Invalid release version');
+        if (!release.platforms || typeof release.platforms !== 'object' ||
+            Array.isArray(release.platforms) || !Object.keys(release.platforms).length) throw new Error('Missing release platforms');
+        const tag = 'v' + version.replace(/^v/, '');
+        const prefix = REPO_RELEASES + '/download/' + tag + '/';
+        const assets = installers(release.platforms, prefix);
+        document.getElementById('releaseTag').textContent = tag;
+        document.getElementById('checksums').href = prefix + 'SHA256SUMS.txt';
+        if (typeof release.pub_date === 'string' && Number.isFinite(Date.parse(release.pub_date))) {
+          document.getElementById('releaseDate').textContent = 'Published ' +
+            new Date(release.pub_date).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+        }
 
         for (const platform of ['windows', 'macos', 'linux']) {
           const card = document.querySelector(`[data-platform="${platform}"]`);
           const links = card.querySelector('.download-links');
           const matches = assets.filter(asset => platformForAsset(asset) === platform);
+          const releasePage = REPO_RELEASES + '/tag/' + tag;
+          links.querySelector('a').href = releasePage;
           if (!matches.length) continue;
           links.replaceChildren();
 
           if (platform === 'macos') {
             const apple = matches.find(asset => /aarch64|arm64/i.test(asset.name));
             const intel = matches.find(asset => /x64|x86_64/i.test(asset.name));
-            if (apple) links.append(makeLink('Apple silicon', apple.browser_download_url, true));
-            if (intel) links.append(makeLink('Intel Mac', intel.browser_download_url));
+            if (apple) links.append(makeLink('Apple silicon', apple.url, true));
+            if (intel) links.append(makeLink('Intel Mac', intel.url));
+            if (!apple || !intel) links.append(makeLink('View macOS downloads', releasePage));
           } else if (platform === 'linux') {
             const appImage = matches.find(asset => /\.appimage$/i.test(asset.name));
             const archPackage = matches.find(asset => /\.pkg\.tar\.zst$/i.test(asset.name));
-            if (appImage) links.append(makeLink('Download AppImage', appImage.browser_download_url, true));
-            if (archPackage) links.append(makeLink('Arch package', archPackage.browser_download_url, !appImage));
-            if (!appImage && !archPackage) links.append(makeLink('Download Linux package', matches[0].browser_download_url, true));
-            if (matches.length > Number(Boolean(appImage)) + Number(Boolean(archPackage))) links.append(makeLink('Other formats', REPO_RELEASES));
+            if (appImage) links.append(makeLink('Download AppImage', appImage.url, true));
+            if (archPackage) links.append(makeLink('Arch package', archPackage.url, !appImage));
+            if (!appImage && !archPackage) links.append(makeLink('Download Linux package', matches[0].url, true));
+            links.append(makeLink('Other formats', releasePage));
           } else {
             const primary = preferredAsset(assets, platform);
-            links.append(makeLink('Download installer', primary.browser_download_url, true));
-            if (matches.length > 1) links.append(makeLink('Other formats', REPO_RELEASES));
+            links.append(makeLink('Download installer', primary.url, true));
+            links.append(makeLink('Other formats', releasePage));
           }
         }
 
         if (detected && detected !== 'android') {
           const asset = preferredAsset(assets, detected);
-          if (asset) {
-            heroDownload.href = asset.browser_download_url;
-            heroDownload.textContent = `Download for ${detected === 'macos' ? 'macOS' : detected[0].toUpperCase() + detected.slice(1)}`;
+          heroDownload.href = REPO_RELEASES + '/tag/' + tag;
+          if (asset && detected !== 'macos') {
+            heroDownload.href = asset.url;
+            heroDownload.textContent = `Download for ${detected[0].toUpperCase() + detected.slice(1)}`;
           }
         }
-      } catch (error) {
+      } catch {
+        // Mirror unavailable or invalid. Keep the embedded release links.
         document.getElementById('releaseDate').textContent = 'GitHub release details are temporarily unavailable';
-        document.getElementById('releaseDownloads').textContent = '';
       }
     }
 

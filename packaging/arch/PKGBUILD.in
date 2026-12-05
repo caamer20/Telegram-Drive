@@ -20,7 +20,7 @@ depends=(
 )
 makedepends=('libarchive')
 optdepends=(
-  'ffmpeg: HLS media transcoding'
+  'ffmpeg: HLS media transcoding and HEIC previews (FFmpeg 8.1+ required for HEIC)'
   'gnome-keyring: persistent Secret Service credential storage'
 )
 provides=("telegram-drive=${pkgver}")
