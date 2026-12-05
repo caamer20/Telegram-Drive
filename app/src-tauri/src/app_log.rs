@@ -71,20 +71,28 @@ fn open_private(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
-fn open_log_file(directory: &Path) -> std::io::Result<LogFile> {
-    std::fs::create_dir_all(directory)?;
+// Only reopen after replacement succeeds. Otherwise the full current file
+// would be treated as empty and subsequent appends could exceed the cap.
+fn rotate_log(directory: &Path) -> std::io::Result<LogFile> {
     let path = directory.join(LOG_FILE_NAME);
-    let existing = std::fs::metadata(&path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    let written = if existing >= MAX_LOG_BYTES {
-        let _ = std::fs::rename(&path, directory.join(PREVIOUS_LOG_FILE_NAME));
-        0
-    } else {
-        existing
-    };
+    crate::atomic_fs::replace_file_atomic(&path, &directory.join(PREVIOUS_LOG_FILE_NAME))?;
     Ok(LogFile {
         file: open_private(&path)?,
+        directory: directory.to_path_buf(),
+        written: 0,
+    })
+}
+
+fn open_log_file(directory: &Path) -> std::io::Result<LogFile> {
+    std::fs::create_dir_all(directory)?;
+    let file = open_private(&directory.join(LOG_FILE_NAME))?;
+    let written = file.metadata()?.len();
+    if written >= MAX_LOG_BYTES {
+        drop(file);
+        return rotate_log(directory);
+    }
+    Ok(LogFile {
+        file,
         directory: directory.to_path_buf(),
         written,
     })
@@ -233,11 +241,7 @@ impl AppLogger {
             // Rotate in place; a failure simply stops file logging.
             let directory = log_file.directory.clone();
             *guard = None;
-            let _ = std::fs::rename(
-                directory.join(LOG_FILE_NAME),
-                directory.join(PREVIOUS_LOG_FILE_NAME),
-            );
-            match open_log_file(&directory) {
+            match rotate_log(&directory) {
                 Ok(reopened) => *guard = Some(reopened),
                 Err(_) => return,
             }

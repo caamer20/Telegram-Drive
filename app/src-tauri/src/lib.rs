@@ -239,14 +239,18 @@ pub async fn restart_api_server(app: &tauri::AppHandle) -> Result<(), String> {
             {
                 Ok(Some(listener)) => listener,
                 Ok(None) => {
-                    let _ = startup_sender.take().unwrap().send(Ok(()));
+                    if let Some(tx) = startup_sender.take() {
+                        let _ = tx.send(Ok(()));
+                    }
                     return;
                 }
                 Err(error) => {
                     let message = format!("Could not start REST API on port {api_port}: {error}");
                     log::error!("{message}");
                     lifecycle_for_thread.set_error(generation, message.clone());
-                    let _ = startup_sender.take().unwrap().send(Err(message));
+                    if let Some(tx) = startup_sender.take() {
+                        let _ = tx.send(Err(message));
+                    }
                     return;
                 }
             };
@@ -271,18 +275,24 @@ pub async fn restart_api_server(app: &tauri::AppHandle) -> Result<(), String> {
                     let message = format!("Could not start REST API on port {api_port}: {error}");
                     log::error!("{message}");
                     lifecycle_for_thread.set_error(generation, message.clone());
-                    let _ = startup_sender.take().unwrap().send(Err(message));
+                    if let Some(tx) = startup_sender.take() {
+                        let _ = tx.send(Err(message));
+                    }
                     return;
                 }
             };
             if !lifecycle_for_thread.install_handle(generation, server.handle()) {
                 server.handle().stop(false).await;
-                let _ = startup_sender.take().unwrap().send(Ok(()));
+                if let Some(tx) = startup_sender.take() {
+                    let _ = tx.send(Ok(()));
+                }
                 let _ = server.await;
                 return;
             }
             log::info!("REST API server started on http://127.0.0.1:{}", api_port);
-            let _ = startup_sender.take().unwrap().send(Ok(()));
+            if let Some(tx) = startup_sender.take() {
+                let _ = tx.send(Ok(()));
+            }
             let result = server.await;
             let error = result
                 .err()
@@ -377,7 +387,9 @@ pub async fn restart_webdav_server(app: &tauri::AppHandle) -> Result<(), String>
                 let message = format!("Could not create the WebDAV staging directory: {error}");
                 log::error!("{message}");
                 lifecycle_for_thread.set_error(generation, message.clone());
-                let _ = startup_sender.take().unwrap().send(Err(message));
+                if let Some(tx) = startup_sender.take() {
+                    let _ = tx.send(Err(message));
+                }
                 return;
             }
             if let Ok(mut entries) = tokio::fs::read_dir(&staging_dir).await {
@@ -416,14 +428,18 @@ pub async fn restart_webdav_server(app: &tauri::AppHandle) -> Result<(), String>
             {
                 Ok(Some(listener)) => listener,
                 Ok(None) => {
-                    let _ = startup_sender.take().unwrap().send(Ok(()));
+                    if let Some(tx) = startup_sender.take() {
+                        let _ = tx.send(Ok(()));
+                    }
                     return;
                 }
                 Err(error) => {
                     let message = format!("Could not start WebDAV on port {port}: {error}");
                     log::error!("{message}");
                     lifecycle_for_thread.set_error(generation, message.clone());
-                    let _ = startup_sender.take().unwrap().send(Err(message));
+                    if let Some(tx) = startup_sender.take() {
+                        let _ = tx.send(Err(message));
+                    }
                     return;
                 }
             };
@@ -434,18 +450,24 @@ pub async fn restart_webdav_server(app: &tauri::AppHandle) -> Result<(), String>
                     let message = format!("Could not start WebDAV on port {port}: {error}");
                     log::error!("{message}");
                     lifecycle_for_thread.set_error(generation, message.clone());
-                    let _ = startup_sender.take().unwrap().send(Err(message));
+                    if let Some(tx) = startup_sender.take() {
+                        let _ = tx.send(Err(message));
+                    }
                     return;
                 }
             };
             if !lifecycle_for_thread.install_handle(generation, server.handle()) {
                 server.handle().stop(false).await;
-                let _ = startup_sender.take().unwrap().send(Ok(()));
+                if let Some(tx) = startup_sender.take() {
+                    let _ = tx.send(Ok(()));
+                }
                 let _ = server.await;
                 return;
             }
             log::info!("WebDAV server started on http://127.0.0.1:{port}");
-            let _ = startup_sender.take().unwrap().send(Ok(()));
+            if let Some(tx) = startup_sender.take() {
+                let _ = tx.send(Ok(()));
+            }
             let result = server.await;
             let error = result
                 .err()

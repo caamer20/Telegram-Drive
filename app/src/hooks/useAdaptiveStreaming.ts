@@ -19,6 +19,13 @@ function getErrorName(error: unknown): string | undefined {
     return typeof error.name === 'string' ? error.name : undefined;
 }
 
+// MP4Box types mehd as a required full box. Parsed files can omit it;
+// the segmentation workaround only reads or supplies a duration.
+type FragmentHeader = NonNullable<ISOFile['moov']['mvex']>['mehd'];
+interface Mp4BoxInternalFile {
+    moov?: { mvex?: { mehd?: Pick<FragmentHeader, 'fragment_duration'> } };
+}
+
 interface Mp4Track {
     id: number;
     type: string;
@@ -645,18 +652,18 @@ export function useAdaptiveStreaming(
 
             // Clear any other track options to keep this one isolated
             for (const t of tracks) {
-                try { (mp4boxfile as any).unsetSegmentOptions(t.id); } catch {}
+                try { mp4boxfile.unsetSegmentOptions(t.id); } catch {}
             }
-            (mp4boxfile as any).isFragmentationInitialized = false;
+            mp4boxfile.isFragmentationInitialized = false;
 
             debugAdaptiveStreaming('[AdaptiveStreaming] 📐 initSegments: generating isolated options for track id=', track.id);
-            mp4boxfile.setSegmentOptions(track.id, sb as unknown as object, {
+            mp4boxfile.setSegmentOptions(track.id, sb, {
                 nbSamples: 30,
                 rapAlignement: true,
             });
 
             try {
-                const segmentationResult = (mp4boxfile as any).initializeSegmentation();
+                const segmentationResult = mp4boxfile.initializeSegmentation();
                 if (segmentationResult && segmentationResult.buffer) {
                     initBuffers[track.id] = segmentationResult.buffer;
                     hasInitializedAny = true;
@@ -668,14 +675,14 @@ export function useAdaptiveStreaming(
 
         // Now restore/set segment options for ALL active tracks together so mp4box segments them during playback
         for (const t of tracks) {
-            try { (mp4boxfile as any).unsetSegmentOptions(t.id); } catch {}
+            try { mp4boxfile.unsetSegmentOptions(t.id); } catch {}
         }
-        (mp4boxfile as any).isFragmentationInitialized = false;
+        mp4boxfile.isFragmentationInitialized = false;
 
         for (const track of tracks) {
             const sb = sourceBuffersRef.current[track.id];
             if (sb) {
-                mp4boxfile.setSegmentOptions(track.id, sb as unknown as object, {
+                mp4boxfile.setSegmentOptions(track.id, sb, {
                     nbSamples: 30,
                     rapAlignement: true,
                 });
@@ -693,7 +700,7 @@ export function useAdaptiveStreaming(
 
         // Initialize multi-track segmentation state on the file
         try {
-            (mp4boxfile as any).initializeSegmentation();
+            mp4boxfile.initializeSegmentation();
         } catch (e) {
             console.error('[AdaptiveStreaming] 📐 Final initializeSegmentation crashed:', e);
             segmentationFailedRef.current = true;
@@ -805,7 +812,7 @@ export function useAdaptiveStreaming(
                 // Patch missing mehd on the *playback* file (the scout file
                 // was patched earlier, but this is a fresh mp4box instance
                 // with its own moov parsed from the discovery bytes).
-                const pbMoov = (playbackFile as any).moov;
+                const pbMoov: Mp4BoxInternalFile['moov'] = playbackFile.moov;
                 if (pbMoov?.mvex && !pbMoov.mvex.mehd) {
                     debugAdaptiveStreaming('[AdaptiveStreaming] 🏗️ Patching missing mehd on playback file');
                     pbMoov.mvex.mehd = { fragment_duration: 0 };
@@ -1048,7 +1055,7 @@ export function useAdaptiveStreaming(
             // Fix: inject a stub mehd so initializeSegmentation succeeds.
             // Duration of 0 is safe — MSE computes actual duration from
             // segment timestamps (same as DASH/CMAF live streams).
-            const moov = (mp4boxfile as any).moov;
+            const moov: Mp4BoxInternalFile['moov'] = mp4boxfile.moov;
             if (moov?.mvex && !moov.mvex.mehd) {
                 debugAdaptiveStreaming('[AdaptiveStreaming] 📦 Patching missing mehd on fragmented MP4');
                 moov.mvex.mehd = { fragment_duration: 0 };

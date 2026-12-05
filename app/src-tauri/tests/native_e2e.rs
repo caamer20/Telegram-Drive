@@ -1953,6 +1953,100 @@ fn the_log_file_is_redacted_bounded_and_named_in_the_startup_failure_report() {
     );
 }
 
+#[test]
+fn app_log_replaces_a_preexisting_previous_file_on_two_consecutive_rollovers() {
+    const CAP: usize = 1024 * 1024;
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"log_start"}));
+    let dir = fixture.path("logs");
+    let current = dir.join(app_lib::app_log::LOG_FILE_NAME);
+    let previous = dir.join(app_lib::app_log::PREVIOUS_LOG_FILE_NAME);
+    std::fs::write(&previous, "retired generation").unwrap();
+
+    // Each batch crosses the cap once. Count actual redacted bytes on disk,
+    // including the first generation that the second rollover must replace.
+    let mut retired_bytes = 0;
+    let mut retained_lines = 0;
+    for generation in ["first", "second"] {
+        let message = format!("{generation} token=private-fixture {}", "📄".repeat(975));
+        app.ok(json!({"command":"log_emit","level":"warn","message":message,"repeat":300}));
+        let read_private = |path: &Path| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+            let contents = std::fs::read_to_string(path).unwrap();
+            assert!(!contents.is_empty() && contents.len() <= CAP);
+            assert!(!contents.contains("private-fixture"));
+            assert!(!contents.contains("retired generation"));
+            assert!(contents.contains(&format!("{generation} token=<redacted>")));
+            contents
+        };
+        let old = read_private(&previous);
+        let live = read_private(&current);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        assert!(old.len() + live.len() <= 2 * CAP);
+        assert_eq!(
+            old.lines().count() + live.lines().count(),
+            retained_lines + 300
+        );
+        retained_lines = live.lines().count();
+        retired_bytes += old.len();
+        if generation == "second" {
+            assert!(retired_bytes + live.len() > CAP * 22 / 10);
+        }
+    }
+    app.stop();
+}
+
+#[test]
+fn app_log_stops_at_a_blocked_rollover_and_recovers_on_restart() {
+    const CAP: u64 = 1024 * 1024;
+    let fixture = Fixture::new();
+    let dir = fixture.path("logs");
+    let current = dir.join(app_lib::app_log::LOG_FILE_NAME);
+    let previous = dir.join(app_lib::app_log::PREVIOUS_LOG_FILE_NAME);
+    std::fs::create_dir_all(&previous).unwrap();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"log_start"}));
+    app.ok(json!({"command":"log_emit","level":"warn","message":"retained entry"}));
+    app.stop();
+    let pad = |len| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&current)
+            .unwrap()
+            .set_len(len)
+            .unwrap()
+    };
+    pad(CAP - 1);
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"log_start"}));
+    app.ok(json!({"command":"log_emit","level":"warn","message":"cannot fit","repeat":2}));
+    app.stop();
+    assert_eq!(std::fs::metadata(&current).unwrap().len(), CAP - 1);
+
+    pad(CAP);
+    let mut app = Backend::start(&fixture.0);
+    app.failure(json!({"command":"log_start"}));
+    assert_eq!(std::fs::metadata(&current).unwrap().len(), CAP);
+    std::fs::remove_dir(&previous).unwrap();
+    std::fs::write(&previous, "old generation").unwrap();
+    app.ok(json!({"command":"log_start"}));
+    app.ok(json!({"command":"log_emit","level":"warn","message":"recovered"}));
+    app.stop();
+    assert_eq!(std::fs::metadata(&previous).unwrap().len(), CAP);
+    assert!(std::fs::read_to_string(&previous)
+        .unwrap()
+        .contains("retained entry"));
+    assert!(std::fs::read_to_string(&current)
+        .unwrap()
+        .contains("recovered"));
+}
+
 #[cfg(unix)]
 #[test]
 fn staging_files_live_in_a_private_directory_that_rejects_planted_links() {
