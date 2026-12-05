@@ -3,7 +3,7 @@
   "info": {
     "title": "Telegram Drive local REST API",
     "version": "1.0.0",
-    "description": "Served by the desktop application on the loopback interface while the REST API is enabled in Settings. Every route except the health check and this document requires X-API-Key. Cold folder reads walk history once and retain the newest 50,000 files; larger folders return complete:false. Recent snapshots can be reused for 30 seconds; recently used folders catch up every 30 seconds. Verified own uploads request destination-only catch-up, and existing-ID mutations use targeted verification. External edits and deletions use a shared, bounded rotating audit (25 lookup batches per rolling minute); offline periods and FLOOD waits suspend detection. Timestamps are RFC 3339 in UTC. Routes that would expose plaintext refuse encrypted files."
+    "description": "Served by the desktop application on the loopback interface while the REST API is enabled in Settings. Every route except the health check and this document requires X-API-Key. Cold folder reads walk history once and retain the newest 50,000 files; larger folders return complete:false. Recent snapshots can be reused for 30 seconds; recently used folders catch up every 30 seconds. Verified own uploads request destination-only catch-up, and existing-ID mutations use targeted verification. External edits and deletions use a shared, bounded rotating audit (25 lookup batches per rolling minute); offline periods and FLOOD waits suspend detection. Timestamps are RFC 3339 in UTC. Routes that would expose plaintext refuse encrypted files. TDMP1 lists one virtual item per manifest and hides raw slices. Direct access or mutation of TDMP1 objects is unsupported and returns 409 MULTIPART_UNAVAILABLE."
   },
   "servers": [
     {
@@ -1861,9 +1861,19 @@
             "format": "date-time",
             "description": "RFC 3339 in UTC."
           },
+          "is_multipart": {
+            "type": "boolean",
+            "description": "True for a TDMP1 virtual file. Its ID is the manifest message."
+          },
+          "part_count": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 128,
+            "description": "Number of slices in a readable TDMP1 manifest. Omitted for locked items."
+          },
           "encrypted": {
             "type": "boolean",
-            "description": "Stored as an encrypted envelope. Its name, type and size describe the envelope, not the original file."
+            "description": "Protected single documents expose envelope information only. Protected TDMP1 files appear as locked placeholders."
           }
         }
       },

@@ -67,6 +67,7 @@ pub(crate) async fn resolve_remote_envelope(
     media: &Media,
     caption: &str,
 ) -> Result<Option<EncryptedFileRecord>, String> {
+    crate::multipart::presentation::require_ordinary(media, caption)?;
     resolve_remote_envelope_with_probe(
         account,
         folder_id,

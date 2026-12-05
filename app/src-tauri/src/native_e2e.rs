@@ -3,6 +3,8 @@
 //! The protocol drives production storage, crypto and loopback HTTP services.
 //! It does not simulate a Tauri window or claim authenticated Telegram coverage.
 pub(crate) mod encrypted_moves;
+pub(crate) mod multipart;
+mod multipart_surfaces;
 mod offline_resume;
 mod organization;
 mod profiles;
@@ -941,6 +943,8 @@ fn fixture_asset(
         tags: Vec::new(),
         collection_ids: Vec::new(),
         file: crate::models::FileMetadata {
+            is_multipart: false,
+            part_count: None,
             document_id: None,
             id,
             folder_id: folder,
@@ -1092,6 +1096,8 @@ impl crate::local_search::Source for InventorySearchSource {
                         tags: overlay.tags.clone(),
                         collection_ids: overlay.collections.clone(),
                         file: crate::models::FileMetadata {
+                            is_multipart: false,
+                            part_count: None,
                             document_id: None,
                             id: i64::from(remote.id),
                             folder_id: Some(*id),
@@ -1677,6 +1683,7 @@ impl Driver {
             | "notification_transition"
             | "notification_replay"
             | "notification_deliveries" => self.dispatch_notifications(request).await,
+            "multipart_fixture" => Box::pin(self.multipart_fixture(request)).await,
             "encrypted_move_fixture" => Box::pin(self.encrypted_move_fixture(request)).await,
             "profile_fixture" => Box::pin(self.profile_fixture(request)).await,
             "workspace_suspend"
@@ -1824,6 +1831,7 @@ impl Driver {
             | "integration_persist_settings"
             | "integration_archive_list"
             | "integration_video_metadata"
+            | "integration_multipart_surface"
             | "integration_content_upload"
             | "integration_remote_url"
             | "integration_enqueue_url"
@@ -3650,6 +3658,8 @@ impl Driver {
                     tags: Vec::new(),
                     collection_ids: Vec::new(),
                     file: crate::models::FileMetadata {
+                        is_multipart: false,
+                        part_count: None,
                         document_id: None,
                         id,
                         folder_id: None,
@@ -4552,6 +4562,8 @@ impl Driver {
                         .ok_or("Invalid created")?;
                         let name = file["name"].as_str().ok_or("Missing name")?.to_string();
                         Ok(crate::api_catalog::ApiFile {
+                            is_multipart: false,
+                            part_count: None,
                             id: file["id"].as_i64().ok_or("Missing id")?,
                             folder_id: file["folder"].as_i64(),
                             document_id: file["documentId"].as_i64(),
@@ -4594,6 +4606,7 @@ impl Driver {
             | "integration_persist_settings"
             | "integration_archive_list"
             | "integration_video_metadata"
+            | "integration_multipart_surface"
             | "integration_content_upload"
             | "integration_remote_url"
             | "integration_enqueue_url"
@@ -4636,6 +4649,9 @@ impl Driver {
                     #[cfg(desktop)]
                     "integration_persist_settings" => {
                         persist_settings_concurrently(app, root, data, request).await
+                    }
+                    "integration_multipart_surface" => {
+                        Box::pin(multipart_surfaces::run(app, &request)).await
                     }
                     "integration_content_upload" => {
                         Box::pin(upload_dedup::run(app, &root, &data, &request)).await
@@ -5621,6 +5637,7 @@ impl Driver {
                     "baselined": prepared.baselined,
                     "localFiles": prepared.local.len(),
                     "remoteFiles": prepared.remote.len(),
+                    "multipart_skipped": prepared.multipart_skipped,
                 });
                 self.planned_sync = Some((pair_id, prepared));
                 Ok(summary)

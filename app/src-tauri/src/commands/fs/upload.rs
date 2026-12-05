@@ -253,7 +253,7 @@ pub(crate) async fn upload_local_file(
         .await
 }
 
-fn emit_upload_event(
+pub(crate) fn emit_upload_event(
     app: &tauri::AppHandle,
     tid: &str,
     percent: u8,
@@ -289,10 +289,21 @@ pub(super) async fn cmd_upload_file_inner(
     let plaintext_size = upload_publication::source_size(&request.path).await?;
     let protection_mode = UploadProtectionMode::parse(request.options.protection_mode.as_deref())?;
     let video_upload_mode = VideoUploadMode::parse(request.options.video_upload_mode.as_deref())?;
-    let is_encrypted = protection_mode != UploadProtectionMode::Standard;
 
-    // --- Encrypted upload path ---
-    if is_encrypted {
+    #[cfg(desktop)]
+    if crate::multipart::required(&request, &transfer_account, plaintext_size).await? {
+        drop(admitted_upload);
+        return Box::pin(crate::multipart::upload(
+            &request,
+            &context.app_handle,
+            &transfer_account,
+            plaintext_size,
+            protection_mode.registry_name(),
+        ))
+        .await;
+    }
+
+    if protection_mode != UploadProtectionMode::Standard {
         #[cfg(desktop)]
         upload_publication::allow_data_upload(&transfer_account)?;
         if !context.crypto_state.get_features().upload_enabled {

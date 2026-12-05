@@ -49,7 +49,9 @@ pub(crate) async fn mutation_messages(
     ids: &[i32],
 ) -> Result<Vec<Option<Message>>, String> {
     #[cfg(feature = "native-e2e")]
-    if let Some(found) = crate::native_e2e::encrypted_moves::lookup(client, peer, ids) {
+    if let Some(found) = crate::native_e2e::encrypted_moves::lookup(client, peer, ids)
+        .or_else(|| crate::native_e2e::multipart::lookup(client, peer, ids))
+    {
         return Ok(found);
     }
     client
@@ -57,7 +59,7 @@ pub(crate) async fn mutation_messages(
         .await
         .map_err(|error| error.to_string())
 }
-async fn forward(
+pub(crate) async fn forward(
     client: &Client,
     source: &Peer,
     target: &Peer,
@@ -65,6 +67,7 @@ async fn forward(
 ) -> Result<Vec<Option<Message>>, String> {
     #[cfg(feature = "native-e2e")]
     if let Some(replies) = crate::native_e2e::encrypted_moves::forward(client, source, target, ids)
+        .or_else(|| crate::native_e2e::multipart::forward(client, source, target, ids))
     {
         return Ok(replies);
     }
@@ -73,9 +76,15 @@ async fn forward(
         .await
         .map_err(|error| format!("Forward failed: {error}"))
 }
-async fn delete_original(client: &Client, source: &Peer, ids: &[i32]) -> Result<(), String> {
+pub(crate) async fn delete_original(
+    client: &Client,
+    source: &Peer,
+    ids: &[i32],
+) -> Result<(), String> {
     #[cfg(feature = "native-e2e")]
-    if let Some(reply) = crate::native_e2e::encrypted_moves::delete(source, ids) {
+    if let Some(reply) = crate::native_e2e::encrypted_moves::delete(source, ids)
+        .or_else(|| crate::native_e2e::multipart::delete(source, ids))
+    {
         return reply;
     }
     client
@@ -99,6 +108,9 @@ async fn rename_remote(
     crypto: &CryptoState,
     local_only: Option<bool>,
 ) -> Result<RenameKind, String> {
+    if crate::multipart::classify(new_name, new_name) != crate::multipart::Kind::Ordinary {
+        return Err(crate::multipart::presentation::UNAVAILABLE.into());
+    }
     #[cfg(feature = "native-e2e")]
     if local_only != Some(true)
         && crate::api_catalog::fixture_mutation(account, folder_id, message_id, Some(new_name))?
@@ -227,6 +239,7 @@ pub async fn cmd_rename_file(
 }
 
 async fn delete_remote(
+    app: &tauri::AppHandle,
     account: &crate::workspace::AccountGuard,
     state: &TelegramState,
     folder_id: Option<i64>,
@@ -245,19 +258,28 @@ async fn delete_remote(
     account.validate_client(&client).await?;
     let peer = resolve_peer(&client, folder_id, &state.peer_cache).await?;
     account.validate()?;
-    let messages = client
-        .get_messages_by_id(&peer, &[message_id])
-        .await
-        .map_err(|error| error.to_string())?;
-    if messages.iter().flatten().next().is_none() {
-        return Err("The file was not found; refresh the folder".into());
+    use crate::multipart::{self, Kind, Scope};
+    let scope = Scope {
+        account,
+        client: &client,
+        peer: &peer,
+        folder: folder_id,
+    };
+    let message = scope.messages(&[message_id]).await?.pop().flatten();
+    if message
+        .as_ref()
+        .is_some_and(|m| multipart::kind(m) == Kind::Manifest)
+        || multipart::deleting(account, folder_id, message_id)?
+    {
+        let crypto = app.try_state::<CryptoState>();
+        return multipart::remove(&scope, message_id, crypto.as_deref()).await;
+    }
+    let message = message.ok_or("The file was not found; refresh the folder")?;
+    if multipart::kind(&message) != Kind::Ordinary {
+        return Err("MULTIPART_UNAVAILABLE".into());
     }
     account.validate()?;
-    client
-        .delete_messages(&peer, &[message_id])
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    delete_original(&client, &peer, &[message_id]).await
 }
 
 #[tauri::command]
@@ -270,7 +292,7 @@ pub async fn cmd_delete_file(
     owner_id: Option<String>,
 ) -> Result<bool, String> {
     let account = file_mutation_account(&app, owner_id.as_deref())?;
-    delete_remote(&account, state.inner(), folder_id, message_id).await?;
+    delete_remote(&app, &account, state.inner(), folder_id, message_id).await?;
     if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(
         &account,
         vec![crate::workspace::remote_changes::Change::Delete {
@@ -588,6 +610,32 @@ pub async fn cmd_move_files(
         .clone()
         .ok_or("Client not connected")?;
     account.validate_client(&client).await?;
+    #[cfg(desktop)]
+    if let [id] = message_ids.as_slice() {
+        let peer = resolve_peer(&client, source_folder_id, &state.peer_cache).await?;
+        let message = mutation_messages(&client, &peer, &[*id])
+            .await?
+            .pop()
+            .flatten();
+        if message
+            .as_ref()
+            .is_some_and(|m| crate::multipart::kind(m) == crate::multipart::Kind::Manifest)
+            || crate::multipart::deleting(&account, source_folder_id, *id)?
+        {
+            account.validate()?;
+            crate::multipart::cmd_manage_multipart(
+                app.clone(),
+                account.owner.to_string(),
+                source_folder_id,
+                target_folder_id,
+                *id,
+                None,
+                "move".into(),
+            )
+            .await?;
+            return Ok(true);
+        }
+    }
     move_files(
         &account,
         &client,

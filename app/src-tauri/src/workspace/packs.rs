@@ -127,6 +127,9 @@ pub(crate) fn existing_path(
     pack: &OfflinePack,
     item: &PackItem,
 ) -> Result<PathBuf> {
+    if item.file.file.reserved_multipart() {
+        return Err("MULTIPART_OFFLINE_UNAVAILABLE".into());
+    }
     let base = offline_root(data, owner)
         .canonicalize()
         .map_err(|_| "OFFLINE_FILE_MISSING")?;
@@ -212,6 +215,9 @@ fn create_record(
         let file = store
             .file(&key)?
             .ok_or("FILE_NOT_INDEXED: Scan the full folder before creating this pack")?;
+        if file.file.reserved_multipart() {
+            return Err("MULTIPART_OFFLINE_UNAVAILABLE".into());
+        }
         let protected = file.file.encryption_state != "plain";
         files.push(PackItem { file, status: if protected {"unsupported"} else {"pending"}.into(), downloaded_bytes: 0,
             error: protected.then(||"ENCRYPTED_OFFLINE_UNAVAILABLE: Export protected files through your unlocked vault".into()) });
@@ -287,6 +293,14 @@ pub fn maintain(data: &Path, owner: i64) -> Result<Vec<OfflinePack>> {
                 .map(|item| existing_path(data, owner, &pack, item).is_ok())
                 .collect::<Vec<_>>();
             for (item, complete) in pack.files.iter_mut().zip(verified) {
+                if item.file.file.reserved_multipart() {
+                    if item.status != "unsupported" {
+                        item.status = "unsupported".into();
+                        item.error = Some("MULTIPART_OFFLINE_UNAVAILABLE".into());
+                        changed = true;
+                    }
+                    continue;
+                }
                 if item.status == "ready" && !complete {
                     item.status = "pending".into();
                     item.downloaded_bytes = 0;

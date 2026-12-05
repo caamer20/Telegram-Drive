@@ -923,13 +923,65 @@ fn is_safe_relative(path: &str) -> bool {
             .all(|component| !component.is_empty() && component != "." && component != "..")
 }
 
+fn is_multipart(file: &RemoteFile) -> bool {
+    crate::multipart::classify(
+        file.document_name.as_deref().unwrap_or_default(),
+        &file.caption,
+    ) != crate::multipart::Kind::Ordinary
+}
+
+#[derive(Default)]
+pub(crate) struct RemoteScan {
+    tree: FileTree,
+    multipart: std::collections::HashSet<i32>,
+}
+
+impl RemoteScan {
+    fn skip(&mut self, file: &RemoteFile) -> bool {
+        if !is_multipart(file) {
+            return false;
+        }
+        self.multipart.insert(file.message_id);
+        true
+    }
+
+    // Dropping a message alone would make a previously mapped path look
+    // deleted. Exclude both copies and the baseline before *any* planning.
+    // Remember that exclusion even if the multipart message later vanishes.
+    fn exclude(&mut self, local: &mut FileTree, synced: &mut SyncedTree) -> Vec<String> {
+        let mut newly_skipped = Vec::new();
+        synced.retain(|path, entry| {
+            if entry
+                .message_id
+                .is_some_and(|id| self.multipart.contains(&id))
+            {
+                if entry.sync_status != "multipart_skipped" {
+                    newly_skipped.push(path.clone());
+                }
+                local.remove(path);
+                self.tree.remove(path);
+                false
+            } else if entry.sync_status == "multipart_skipped" {
+                // An ordinary remote item reappearing here needs a new
+                // baseline, never the old hashes or deletion history.
+                if !self.tree.contains_key(path) {
+                    local.remove(path);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        newly_skipped
+    }
+}
 async fn scan_remote(
     app: &tauri::AppHandle,
     pair: &SyncPair,
     synced: &SyncedTree,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     account: &crate::workspace::AccountGuard,
-) -> Result<FileTree, String> {
+) -> Result<RemoteScan, String> {
     let mut attempt = 0u32;
     loop {
         account.validate()?;
@@ -1097,16 +1149,19 @@ pub(crate) fn build_remote_tree(
     files: &[RemoteFile],
     synced: &SyncedTree,
     preferences: &policy::SyncPreferences,
-) -> Result<FileTree, String> {
+) -> Result<RemoteScan, String> {
     if files.len() > MAX_REMOTE_FILES {
         return Err(format!(
             "Telegram channel contains more than {MAX_REMOTE_FILES} file messages; sync paused rather than building an unsafe remote tree"
         ));
     }
     let known_paths = known_message_paths(synced);
-    let mut tree = FileTree::new();
+    let mut tree = RemoteScan::default();
     for file in files {
-        insert_remote_file(&mut tree, file, &known_paths, preferences)?;
+        if tree.skip(file) {
+            continue;
+        }
+        insert_remote_file(&mut tree.tree, file, &known_paths, preferences)?;
     }
     Ok(tree)
 }
@@ -1280,13 +1335,16 @@ async fn scan_remote_once(
     synced: &SyncedTree,
     account: &crate::workspace::AccountGuard,
     shutdown: &tokio::sync::watch::Receiver<bool>,
-) -> Result<FileTree, String> {
+) -> Result<RemoteScan, String> {
     #[cfg(feature = "native-e2e")]
     if let Some(fixture) = app.try_state::<Arc<native_fixture::NativeSyncFixture>>() {
         if *shutdown.borrow() {
             return Err("Folder sync shutdown requested".into());
         }
-        return fixture.scan(pair, account).await;
+        return fixture.scan(pair, account).await.map(|tree| RemoteScan {
+            tree,
+            ..Default::default()
+        });
     }
     let telegram = app.state::<TelegramState>();
     let client = telegram.client.lock().await.clone().ok_or(
@@ -1298,7 +1356,7 @@ async fn scan_remote_once(
     let mut protected = ProtectedPathResolver::new(app, account, &client, pair.channel_id).await?;
     let mut unidentified = 0usize;
     let mut messages = client.iter_messages(&peer);
-    let mut tree = FileTree::new();
+    let mut tree = RemoteScan::default();
     let mut scanned_files = 0usize;
     while let Some(message) = messages.next().await.map_err(|error| error.to_string())? {
         account.validate()?;
@@ -1316,6 +1374,9 @@ async fn scan_remote_once(
                 "Telegram channel contains more than {MAX_REMOTE_FILES} file messages; sync paused rather than building an unsafe remote tree"
             ));
         }
+        if tree.skip(&file) {
+            continue;
+        }
         if is_protected(&file) && !known_paths.contains_key(&file.message_id) {
             match protected.place(&message, &file).await? {
                 ProtectedPlacement::Known(metadata) => {
@@ -1329,7 +1390,7 @@ async fn scan_remote_once(
                 ProtectedPlacement::Deferred => unidentified += 1,
             }
         }
-        insert_remote_file(&mut tree, &file, &known_paths, &pair.preferences)?;
+        insert_remote_file(&mut tree.tree, &file, &known_paths, &pair.preferences)?;
     }
     account.validate()?;
     // Planning without these files could upload a second copy of each. The
@@ -1385,6 +1446,9 @@ async fn fetch_uploaded_entries(
 pub(crate) fn uploaded_tree(uploads: &[(String, i32)], files: &[RemoteFile]) -> FileTree {
     let mut tree = FileTree::new();
     for file in files {
+        if is_multipart(file) {
+            continue;
+        }
         if let Some((relative_path, _)) = uploads
             .iter()
             .find(|(_, message_id)| *message_id == file.message_id)
@@ -1414,6 +1478,9 @@ fn remote_fingerprint(
 }
 
 fn message_fingerprint(message: &grammers_client::types::Message) -> Result<String, String> {
+    if crate::multipart::kind(message) != crate::multipart::Kind::Ordinary {
+        return Err("multipart_skipped".into());
+    }
     let media = message
         .media()
         .ok_or("The remote file has no downloadable media")?;
@@ -1499,7 +1566,11 @@ async fn retry_pending_cleanup(
         let new_exists = messages
             .iter()
             .flatten()
-            .any(|message| message.id() == item.new_message_id && message.media().is_some());
+            .any(|message| {
+                message.id() == item.new_message_id
+                    && message.media().is_some()
+                    && crate::multipart::kind(message) == crate::multipart::Kind::Ordinary
+            });
         let old_unchanged = messages.iter().flatten().find(|message| message.id() == item.old_message_id)
             .and_then(|message| message_fingerprint(message).ok()).zip(item.old_remote_hash.as_ref())
             .is_some_and(|(actual, expected)| actual == *expected);
@@ -1694,6 +1765,7 @@ async fn set_state_status(
 
 /// What one cycle decided before it touches Telegram or the local folder.
 pub(crate) struct PreparedReconciliation {
+    pub multipart_skipped: usize,
     pub local: FileTree,
     pub remote: FileTree,
     pub synced: SyncedTree,
@@ -1715,7 +1787,7 @@ pub(crate) async fn prepare_reconciliation(
     pair: &SyncPair,
     scan_mode: LocalScanMode,
     mut synced: SyncedTree,
-    mut remote: FileTree,
+    mut scan: RemoteScan,
 ) -> Result<PreparedReconciliation, String> {
     let LocalScan {
         tree: mut local,
@@ -1729,6 +1801,11 @@ pub(crate) async fn prepare_reconciliation(
         Some(&synced),
     )
     .await?;
+    let multipart_skipped = scan.multipart.len();
+    for path in scan.exclude(&mut local, &mut synced) {
+        set_state_status(db, pair.id, &path, "multipart_skipped").await?;
+    }
+    let mut remote = scan.tree;
     retain_tree_paths(&mut local, &mut remote, &mut synced, &pair.preferences);
     for vanished_path in synced
         .keys()
@@ -1793,6 +1870,7 @@ pub(crate) async fn prepare_reconciliation(
         }
     }
     Ok(PreparedReconciliation {
+        multipart_skipped,
         local,
         remote,
         synced,
@@ -2010,6 +2088,19 @@ async fn reconcile_pair(
             prepared.hashed,
             prepared.reused
         );
+    }
+    if prepared.multipart_skipped > 0 {
+        log_sync(
+            db.clone(),
+            Some(pair.id),
+            "multipart_skipped".into(),
+            None,
+            Some(format!(
+                "Skipped {} multipart objects",
+                prepared.multipart_skipped
+            )),
+        )
+        .await;
     }
     if !prepared.baselined.is_empty() {
         log::info!(

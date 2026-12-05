@@ -1,6 +1,6 @@
 # TDMP1 multi-part files
 
-**Proposal for owner review under DECISION-UPG-001.** No writer or reader may ship against this draft. After approval, changes to the meaning of any field, bound or marker require a new schema. [TDENC2](TDENC2_FORMAT.md) remains frozen.
+**Frozen TDMP1 v1.** Approved under DECISION-UPG-001 at `58fe8d3`. Changes to the meaning of any field, bound or marker require a new schema. [TDENC2](TDENC2_FORMAT.md) remains frozen.
 
 One logical file consists of one manifest and an ordered set of Telegram documents in the **same account and peer**. Only the manifest is a visible file. Its Telegram message ID is the file's public ID. A bare message ID is never a global identifier. The manifest contains no peer identifiers, paths, URLs or key material.
 

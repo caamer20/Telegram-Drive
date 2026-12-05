@@ -644,6 +644,21 @@ impl TelegramDavFs {
             let Some(media) = message.media() else {
                 continue;
             };
+            if crate::multipart::kind(message) != crate::multipart::Kind::Ordinary {
+                if let Some(file) =
+                    crate::api_catalog::logical_file(&account, &client, message, folder_id).await
+                {
+                    raw_files.push(DavFolderFile {
+                        message_id: message.id(),
+                        name: file.name,
+                        size: file.size,
+                        modified: UNIX_EPOCH + Duration::from_secs(file.timestamp.max(0) as u64),
+                        encrypted: file.encrypted,
+                        access: None,
+                    });
+                }
+                continue;
+            }
             let encrypted = protected_media(
                 &account,
                 &client,
@@ -802,6 +817,11 @@ impl TelegramDavFs {
         message_id: i32,
     ) -> FsResult<(grammers_client::Client, Media, DavMetadata)> {
         let (client, message) = self.current_message(folder_id, message_id).await?;
+        match crate::multipart::kind(&message) {
+            crate::multipart::Kind::Slice => return Err(FsError::NotFound),
+            crate::multipart::Kind::Manifest => return Err(FsError::NotImplemented),
+            crate::multipart::Kind::Ordinary => {}
+        }
         let media = message.media().ok_or(FsError::NotFound)?;
         let account = self.account()?;
         if protected_media(
@@ -839,6 +859,12 @@ impl TelegramDavFs {
     }
 
     async fn preflight_mutation(&self, path: &str) -> FsResult<()> {
+        let parts = path_segments(path);
+        if parts.len() == 2
+            && crate::multipart::classify(parts[1], parts[1]) != crate::multipart::Kind::Ordinary
+        {
+            return Err(FsError::Forbidden);
+        }
         // A remote edit can replace the document without changing its
         // message ID. Never authorize an overwrite from the listing alone.
         if let Some(DavNode::File {

@@ -73,6 +73,8 @@ pub(crate) fn plaintext_document_id(media: &Media, caption: &str) -> Option<i64>
     match media {
         Media::Document(doc)
             if doc.id() != 0
+                && crate::multipart::classify(doc.name(), caption)
+                    == crate::multipart::Kind::Ordinary
                 && !matches!(doc.name(), "TDENC1" | "TDENC2")
                 && caption != "TDENC1"
                 && !super::envelope_cache::suspected_envelope(doc.name(), caption) =>

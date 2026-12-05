@@ -305,16 +305,18 @@ async fn cmd_download_file_owned(
     envelope_account.validate()?;
     let peer = resolve_peer(&client, folder_id, &state.peer_cache).await?;
     envelope_account.validate()?;
-    let messages = client
-        .get_messages_by_id(&peer, &[message_id])
-        .await
-        .map_err(|e| e.to_string())?;
+    let messages = super::mutation_messages(&client, &peer, &[message_id]).await?;
     envelope_account.validate()?;
     let msg = messages
         .into_iter()
         .flatten()
         .next()
         .ok_or_else(|| "Message not found".to_string())?;
+    if crate::multipart::kind(&msg) != crate::multipart::Kind::Ordinary {
+        return Err(
+            "MULTIPART_DOWNLOAD_UNAVAILABLE: Cannot download individual multipart objects".into(),
+        );
+    }
     let media = msg
         .media()
         .ok_or_else(|| "No media in message".to_string())?;
@@ -596,15 +598,17 @@ async fn cmd_download_encrypted_file(
     let publish_account = Some(transfer_account.clone());
 
     let peer = resolve_peer(&client, folder_id, &state.peer_cache).await?;
-    let messages = client
-        .get_messages_by_id(&peer, &[message_id])
-        .await
-        .map_err(|e| e.to_string())?;
+    let messages = super::mutation_messages(&client, &peer, &[message_id]).await?;
     let msg = messages
         .into_iter()
         .flatten()
         .next()
         .ok_or_else(|| "Message not found".to_string())?;
+    if crate::multipart::kind(&msg) != crate::multipart::Kind::Ordinary {
+        return Err(
+            "MULTIPART_DOWNLOAD_UNAVAILABLE: Cannot download individual multipart objects".into(),
+        );
+    }
     let media = msg
         .media()
         .ok_or_else(|| "No media in message".to_string())?;

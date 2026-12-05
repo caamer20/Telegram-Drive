@@ -77,22 +77,10 @@ pub async fn cmd_create_share(
         .await
         .clone()
         .ok_or("Telegram client is not connected")?;
-    account.validate()?;
-    if client
-        .get_me()
-        .await
-        .map_err(|error| error.to_string())?
-        .bare_id()
-        != owner
-    {
-        return Err("ACCOUNT_CHANGED: Reopen sharing from the current account".into());
-    }
+    account.validate_client(&client).await?;
     let peer = resolve_peer(&client, folder_id, &state.peer_cache).await?;
     account.validate()?;
-    let messages = client
-        .get_messages_by_id(peer, &[message_id])
-        .await
-        .map_err(|error| error.to_string())?;
+    let messages = crate::commands::fs::mutation_messages(&client, &peer, &[message_id]).await?;
     let message = messages
         .first()
         .and_then(Option::as_ref)

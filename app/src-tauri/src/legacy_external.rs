@@ -75,6 +75,7 @@ fn private(base: &Path, parts: &[&str]) -> Result<Option<PathBuf>, String> {
 }
 fn plain(file: &WorkspaceFile) -> bool {
     file.file.encryption_state == "plain"
+        && !file.file.reserved_multipart()
         && !file.file.name.to_ascii_lowercase().ends_with(".tdenc")
         && !file
             .file

@@ -438,6 +438,10 @@ Single and bulk encrypted moves verify the forwarded documents and save the dest
 
 ---
 
+## Multi-part files
+
+A readable TDMP1 manifest appears once with `is_multipart: true`, the logical size and `part_count`. The ID identifies the manifest within its folder. Raw slices are hidden. Protected or invalid manifests have no readable metadata. REST operations that would expose or mutate these objects return `409 MULTIPART_UNAVAILABLE`. Use the desktop app for logical file operations. Preserve the original messages and consult [standalone recovery](Docs/TDMP1_FORMAT.md#standalone-recovery) if a reference or publication receipt is missing.
+
 ## Security and limitations
 
 - The API listens only on `127.0.0.1` and is intended for trusted software running on the same computer.

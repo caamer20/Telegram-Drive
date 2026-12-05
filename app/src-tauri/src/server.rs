@@ -1432,8 +1432,7 @@ async fn stream_media(
                 .await
                 .map_err(|error| format!("Peer resolution failed: {error}"))?;
             account.validate()?;
-            let messages = client
-                .get_messages_by_id(&peer, &[message_id])
+            let messages = crate::commands::fs::mutation_messages(&client, &peer, &[message_id])
                 .await
                 .map_err(|error| format!("Failed to fetch message: {error}"))?;
             account.validate()?;
@@ -1457,6 +1456,9 @@ async fn stream_media(
     let Some(media) = message.media() else {
         return HttpResponse::NotFound().body("Media not found");
     };
+    if crate::multipart::kind(&message) != crate::multipart::Kind::Ordinary {
+        return HttpResponse::Forbidden().body("MULTIPART_STREAM_UNAVAILABLE");
+    }
     let record = match encrypted_stream_record(
         &account,
         &client,

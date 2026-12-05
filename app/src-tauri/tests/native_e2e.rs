@@ -22,6 +22,12 @@ mod export_journal;
 #[cfg(unix)]
 #[path = "native_e2e/integrations.rs"]
 mod integrations;
+#[cfg(unix)]
+#[path = "native_e2e/multipart.rs"]
+mod multipart;
+#[cfg(unix)]
+#[path = "native_e2e/multipart_resume.rs"]
+mod multipart_resume;
 #[path = "native_e2e/offline_export.rs"]
 mod offline_export;
 #[path = "native_e2e/organization.rs"]
@@ -32,6 +38,9 @@ mod profiles;
 #[path = "native_e2e/upload_order.rs"]
 mod upload_order;
 
+#[cfg(unix)]
+#[path = "native_e2e/multipart_surfaces.rs"]
+mod multipart_surfaces;
 #[path = "native_e2e/transfer_activity.rs"]
 mod transfer_activity;
 

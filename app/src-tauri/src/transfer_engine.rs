@@ -328,7 +328,7 @@ impl TransferStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let connection = sqlite::open(path).map_err(|error| error.to_string())?;
+        let connection = crate::multipart::journal::open(path)?;
         connection
             .execute(DATABASE_SCHEMA)
             .map_err(|error| format!("Could not initialize transfer database: {error}"))?;

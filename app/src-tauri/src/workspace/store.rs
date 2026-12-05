@@ -396,20 +396,22 @@ impl Store {
             for original in files {
                 if original.id <= 0 { return Err("Invalid message identifier".into()); }
                 let mut file = original.clone();
-                // A metadata-protected filename must not become a persistent
-                // plaintext tag/gallery index after the vault is locked.
-                if file.encryption_state != "plain" {
-                    self.remove_content_hash(&file_key(file.folder_id, file.id))?;
-                    file.name = "Protected file".into();
-                    file.mime_type = Some("application/octet-stream".into());
-                    file.file_ext = None;
-                    file.encryption_state = "encrypted_locked".into();
-                }
+                self.prepare_metadata(&mut file)?;
                 self.execute("INSERT INTO workspace_files VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET metadata=excluded.metadata,folder_name=excluded.folder_name,scan=excluded.scan",
                     &[file_key(file.folder_id, file.id).into(), file.folder_id.map(|id| id.to_string()).unwrap_or_else(|| "saved".into()).into(), encode_file(&file)?.into(), folder_name.into(), scan.into()])?;
             }
             Ok(())
         })
+    }
+    // The workspace persists across vault sessions. Even the part count
+    // and logical size of a protected manifest must stay in memory.
+    fn prepare_metadata(&self, file: &mut FileMetadata) -> Result<()> {
+        if file.is_multipart || file.encryption_state != "plain" {
+            self.remove_content_hash(&file_key(file.folder_id, file.id))?;
+            file.document_id = None;
+        }
+        file.redact_protected();
+        Ok(())
     }
     pub fn complete_scan(&self, folder: Option<i64>, scan: &str) -> Result<()> {
         self.execute(
@@ -433,6 +435,11 @@ impl Store {
         let key = file_key(original.folder_id, original.id);
         let mut file = original.clone();
         if let Some(previous) = self.file(&key)? {
+            // Activity from an older client cannot downgrade a virtual
+            // item, or write a decrypted size over its locked placeholder.
+            if previous.file.is_multipart {
+                return Ok(());
+            }
             // A local open or pin cannot supply an identity. Retain the
             // last inventory identity only for unchanged plaintext metadata.
             if file.document_id.is_none()
@@ -448,13 +455,7 @@ impl Store {
                 file.created_at = previous.file.created_at;
             }
         }
-        if file.encryption_state != "plain" {
-            self.remove_content_hash(&key)?;
-            file.name = "Protected file".into();
-            file.mime_type = Some("application/octet-stream".into());
-            file.file_ext = None;
-            file.encryption_state = "encrypted_locked".into();
-        }
+        self.prepare_metadata(&mut file)?;
         let folder = file
             .folder_id
             .map(|id| id.to_string())

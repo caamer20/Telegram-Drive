@@ -216,6 +216,7 @@ pub async fn ensure_plaintext_media(
     usage: PlaintextUse,
 ) -> Result<(), PlaintextError> {
     use PlaintextError::{Protected, Unknown};
+    crate::multipart::presentation::require_ordinary(media, caption).map_err(Unknown)?;
     account.validate().map_err(Unknown)?;
     if matches!(
         usage,

@@ -58,6 +58,10 @@ Desktop file managers accept the same endpoint with their WebDAV-specific scheme
 - Uploads are staged in the app cache and sent to Telegram only after the WebDAV PUT completes. Aborted staging files are cleaned up automatically and again at server startup.
 - Protected files are read-only even with **Allow file changes** enabled. WebDAV refuses to overwrite, rename, move, copy or delete them.
 
+### Multi-part files
+
+WebDAV lists TDMP1 manifests as virtual items and hides their slices. It refuses direct reads and file changes for these objects, even with protected-file access enabled. Use the desktop app for logical file operations.
+
 ### Reading protected files
 
 **Read protected files while unlocked** defaults to off, including after an upgrade. With it off, the listing shows only envelope information and protected reads return HTTP 403. Enable it only for a trusted local client. While the active vault is unlocked, files it can authenticate appear with their original name or private display name and plaintext length. The app decrypts reads and ranges in memory. It creates no plaintext staging file.

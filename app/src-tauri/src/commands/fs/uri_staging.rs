@@ -167,7 +167,7 @@ pub(super) fn download_partial_path(
 }
 
 // Video inspection and captions.
-pub(super) fn inferred_mime_type(path: &str) -> &'static str {
+pub(crate) fn inferred_mime_type(path: &str) -> &'static str {
     match std::path::Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
@@ -348,7 +348,7 @@ pub(super) async fn wait_for_telegram_cooldown(
 
 /// Async reader wrapper that tracks bytes read for progress reporting.
 /// Wraps a tokio File and counts how many bytes have been consumed.
-pub(super) struct ProgressReader {
+pub(crate) struct ProgressReader {
     inner: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
     bytes_read: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -375,7 +375,7 @@ impl ProgressReader {
 
     /// Open `path` counting into `counter`, which survives a restart of the
     /// same upload so progress is reported continuously.
-    pub(super) async fn with_counter(
+    pub(crate) async fn with_counter(
         path: &str,
         counter: std::sync::Arc<std::sync::atomic::AtomicU64>,
     ) -> Result<(Self, u64), String> {
@@ -412,7 +412,7 @@ impl tokio::io::AsyncRead for ProgressReader {
 }
 
 /// Stops a background task when the operation that started it ends.
-pub(super) struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(crate) struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -421,7 +421,7 @@ impl Drop for AbortOnDrop {
 }
 
 /// Report an upload's progress from the bytes its reader has consumed.
-pub(super) fn spawn_upload_progress(
+pub(crate) fn spawn_upload_progress(
     app: &tauri::AppHandle,
     cancelled: Arc<tokio::sync::RwLock<HashSet<String>>>,
     transfer_id: &str,
@@ -484,14 +484,14 @@ pub(super) fn get_upload_cancellations() -> &'static Mutex<HashMap<String, onesh
 }
 
 /// Lets `cmd_cancel_transfer` stop an upload for as long as it is running.
-pub(super) struct UploadCancellation {
+pub(crate) struct UploadCancellation {
     transfer_id: String,
     /// Keeps the channel open for an upload nobody can address.
     _unaddressed: Option<oneshot::Sender<()>>,
 }
 
 impl UploadCancellation {
-    pub(super) fn register(transfer_id: &str) -> (Self, oneshot::Receiver<()>) {
+    pub(crate) fn register(transfer_id: &str) -> (Self, oneshot::Receiver<()>) {
         let (sender, receiver) = oneshot::channel();
         let unaddressed = if transfer_id.is_empty() {
             Some(sender)

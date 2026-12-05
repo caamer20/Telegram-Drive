@@ -687,15 +687,28 @@ struct TelegramSource {
 }
 
 fn supported(message: &Message) -> bool {
-    matches!(
-        message.media(),
-        Some(grammers_client::types::Media::Document(_) | grammers_client::types::Media::Photo(_))
-    )
+    crate::multipart::kind(message) != crate::multipart::Kind::Slice
+        && matches!(
+            message.media(),
+            Some(
+                grammers_client::types::Media::Document(_)
+                    | grammers_client::types::Media::Photo(_)
+            )
+        )
 }
 
 impl Source<Message> for TelegramSource {
     fn history(&self, after: i32) -> BoxFuture<'_, Result<(i32, Vec<Message>), String>> {
         Box::pin(async move {
+            #[cfg(feature = "native-e2e")]
+            if let Some(rows) = crate::native_e2e::multipart::scan(&self.client, &self.peer) {
+                let high = rows.first().map_or(after, |m| m.id().max(after));
+                let rows = rows
+                    .into_iter()
+                    .filter(|m| m.id() > after && supported(m))
+                    .collect();
+                return Ok((high, rows));
+            }
             let mut messages = self.client.iter_messages(&self.peer);
             let mut rows = Vec::new();
             let mut highwater = after;
@@ -730,11 +743,8 @@ impl Source<Message> for TelegramSource {
     fn lookup<'a>(&'a self, ids: &'a [i32]) -> BoxFuture<'a, Result<Vec<Option<Message>>, String>> {
         Box::pin(async move {
             self.account.validate()?;
-            let values = self
-                .client
-                .get_messages_by_id(&self.peer, ids)
-                .await
-                .map_err(|error| error.to_string())?;
+            let values =
+                crate::commands::fs::mutation_messages(&self.client, &self.peer, ids).await?;
             self.account.validate()?;
             Ok(values
                 .into_iter()

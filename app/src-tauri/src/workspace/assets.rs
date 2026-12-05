@@ -431,6 +431,9 @@ pub async fn remote_media(
     file: &WorkspaceFile,
 ) -> Result<(Client, Media), String> {
     account.validate()?;
+    if file.file.reserved_multipart() {
+        return Err(crate::multipart::presentation::UNAVAILABLE.into());
+    }
     if file.file.encryption_state != "plain" {
         return Err(
             "ENCRYPTED_PREVIEW_UNAVAILABLE: Open protected files through the unlocked vault".into(),
@@ -499,6 +502,9 @@ pub(crate) async fn export_media(
     account: &AccountGuard,
     file: &WorkspaceFile,
 ) -> Result<ExportMedia, String> {
+    if file.file.reserved_multipart() {
+        return Err(crate::multipart::presentation::UNAVAILABLE.into());
+    }
     let (client, message, media) = fetch_owned_media(app, account, file).await?;
     let media_id = match &media {
         Media::Document(document) => document.id(),
@@ -1131,6 +1137,9 @@ async fn resolve_asset(
     thumbnail: bool,
     resolved: Option<(Client, Media)>,
 ) -> Result<(WorkspaceFile, Option<Box<dyn AssetSource>>), String> {
+    if file.file.reserved_multipart() {
+        return Err(crate::multipart::presentation::UNAVAILABLE.into());
+    }
     if file.file.encryption_state != "plain" {
         return Err("ENCRYPTED_PREVIEW_UNAVAILABLE".into());
     }
@@ -1213,8 +1222,7 @@ async fn resolve_unindexed(
         .ok_or("NETWORK_UNAVAILABLE: Reconnect to Telegram")?;
     account.validate_client(&client).await?;
     let peer = resolve_peer(&client, folder, &state.peer_cache).await?;
-    let message = client
-        .get_messages_by_id(&peer, &[message])
+    let message = crate::commands::fs::mutation_messages(&client, &peer, &[message])
         .await
         .map_err(|e| e.to_string())?
         .into_iter()
@@ -1246,6 +1254,8 @@ async fn resolve_unindexed(
         tags: Vec::new(),
         collection_ids: Vec::new(),
         file: crate::models::FileMetadata {
+            is_multipart: false,
+            part_count: None,
             document_id: None,
             id: i64::from(message.id()),
             folder_id: folder,
@@ -1340,8 +1350,7 @@ pub(crate) async fn remote_thumbnail_at(
             .ok_or("NETWORK_UNAVAILABLE")?;
         scope.validate_client(&client).await?;
         let peer = resolve_peer(&client, folder, &state.peer_cache).await?;
-        let message = client
-            .get_messages_by_id(&peer, &[message])
+        let message = crate::commands::fs::mutation_messages(&client, &peer, &[message])
             .await
             .map_err(|e| format!("NETWORK_UNAVAILABLE: {e}"))?
             .into_iter()
@@ -1373,6 +1382,8 @@ pub(crate) async fn remote_thumbnail_at(
             tags: Vec::new(),
             collection_ids: Vec::new(),
             file: crate::models::FileMetadata {
+                is_multipart: false,
+                part_count: None,
                 document_id: None,
                 id: i64::from(message.id()),
                 folder_id: folder,

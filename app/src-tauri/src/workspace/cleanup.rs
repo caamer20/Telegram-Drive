@@ -87,8 +87,8 @@ async fn message(
         account.validate()?;
         return Ok((client, peer, row));
     }
-    let value = client
-        .get_messages_by_id(&peer, &[id])
+    account.validate_client(&client).await?;
+    let value = crate::commands::fs::mutation_messages(&client, &peer, &[id])
         .await
         .map_err(|_| "NETWORK_UNAVAILABLE")?
         .into_iter()
@@ -188,6 +188,13 @@ pub async fn cmd_cleanup_schedule(
             let file = stored_file(&account, &key)?;
             let (_, _, remote) = message(&app, &account, &file).await?;
             let remote = remote.ok_or("FILE_NOT_FOUND")?;
+            use crate::multipart::{kind, Kind};
+            match kind(&remote) {
+                Kind::Slice => return Err(crate::multipart::presentation::UNAVAILABLE.into()),
+                Kind::Manifest if !file.file.is_multipart => return Err("FILE_CHANGED".into()),
+                Kind::Ordinary if file.file.is_multipart => return Err("FILE_CHANGED".into()),
+                _ => {}
+            }
             let fingerprint = fingerprint(&remote)?;
             let store = Store::open(&root, account.owner)?;
             account.validate()?;
@@ -260,8 +267,12 @@ where
         removal.error = None;
         Store::open(root, owner)?.put_record("removal", &removal.key, &removal)?;
         validate()?;
-        if delete().await.is_err() {
-            removal.error = Some("NETWORK_UNAVAILABLE".into());
+        if let Err(error) = delete().await {
+            removal.error = Some(if removal.file.file.is_multipart {
+                error
+            } else {
+                "NETWORK_UNAVAILABLE".into()
+            });
             Store::open(root, owner)?.put_record("removal", &removal.key, &removal)?;
             return Ok(removal);
         }
@@ -301,9 +312,34 @@ pub async fn cmd_cleanup_process(
             Err(error) if error == "NETWORK_UNAVAILABLE" => continue,
             Err(error) => return Err(error),
         };
-        let fingerprint = remote.as_ref().map(fingerprint).transpose()?;
+        use crate::multipart::{self, Kind, Scope};
         let id = i32::try_from(removal.file.file.id).map_err(|_| "INVALID_FILE")?;
-        process_one(
+        let folder = removal.file.file.folder_id;
+        let virtual_file = removal.file.file.is_multipart;
+        let expected = if virtual_file {
+            Kind::Manifest
+        } else {
+            Kind::Ordinary
+        };
+        if remote
+            .as_ref()
+            .is_some_and(|message| multipart::kind(message) != expected)
+        {
+            let mut changed = removal;
+            changed.status = "failed".into();
+            changed.error = Some("FILE_CHANGED".into());
+            Store::open(&root, account.owner)?.put_record("removal", &changed.key, &changed)?;
+            continue;
+        }
+        // A missing manifest can mean only the FIRST step of a deletion
+        // finished. Retry solely through the durable identity-bound journal.
+        let fingerprint =
+            if remote.is_none() && virtual_file && multipart::deleting(&account, folder, id)? {
+                Some(removal.fingerprint.clone())
+            } else {
+                remote.as_ref().map(fingerprint).transpose()?
+            };
+        let mut outcome = process_one(
             &root,
             account.owner,
             removal,
@@ -311,6 +347,16 @@ pub async fn cmd_cleanup_process(
             fingerprint,
             || account.validate(),
             || async {
+                if virtual_file {
+                    let scope = Scope {
+                        account: &account,
+                        client: &client,
+                        peer: &peer,
+                        folder,
+                    };
+                    let crypto = app.state::<crate::crypto::state::CryptoState>();
+                    return multipart::remove(&scope, id, Some(crypto.inner())).await;
+                }
                 client
                     .delete_messages(&peer, &[id])
                     .await
@@ -319,6 +365,16 @@ pub async fn cmd_cleanup_process(
             },
         )
         .await?;
+        if virtual_file
+            && outcome.status == "deleting"
+            && outcome.error.is_some()
+            && !multipart::deleting(&account, folder, id)?
+        {
+            // Validation failed before irreversible intent. Restoration is
+            // safe only when the removal coordinator has no deletion claim.
+            outcome.status = "failed".into();
+            Store::open(&root, account.owner)?.put_record("removal", &outcome.key, &outcome)?;
+        }
         let _ = app.emit("workspace-changed", &owner_id);
     }
     cmd_cleanup_list(app, owner_id).await

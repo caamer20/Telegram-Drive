@@ -86,6 +86,58 @@ fn move_failure(error: MoveFailure) -> HttpResponse {
     json_error(error.code, &error.message, status)
 }
 
+fn multipart_unavailable() -> HttpResponse {
+    json_error(
+        crate::multipart::presentation::UNAVAILABLE,
+        "Use the desktop app for multipart files",
+        409,
+    )
+}
+
+/// Check a whole mutation against current remote identities before changing
+/// any source, destination or caption. Cached listings are not authority.
+async fn reject_multipart(
+    account: &crate::workspace::AccountGuard,
+    client: &grammers_client::Client,
+    state: &TelegramState,
+    folder: Option<i64>,
+    ids: &[i32],
+) -> Option<HttpResponse> {
+    let peer = match resolve_peer(client, folder, &state.peer_cache).await {
+        Ok(peer) => peer,
+        Err(e) => return Some(json_error("PEER_ERROR", &e, 400)),
+    };
+    for batch in ids.chunks(100) {
+        let messages = match crate::commands::fs::mutation_messages(client, &peer, batch).await {
+            Ok(messages) => messages,
+            Err(e) => return Some(json_error("FETCH_ERROR", &e, 503)),
+        };
+        if let Some(error) = api_scope_error(account) {
+            return Some(error);
+        }
+        if messages.len() != batch.len() {
+            return Some(json_error(
+                "FETCH_ERROR",
+                "Incomplete Telegram response",
+                503,
+            ));
+        }
+        for (expected, message) in batch.iter().zip(messages) {
+            let Some(m) = message.filter(|row| row.id() == *expected) else {
+                return Some(json_error(
+                    "MESSAGE_NOT_FOUND",
+                    "Refresh the source folder",
+                    404,
+                ));
+            };
+            if crate::multipart::kind(&m) != crate::multipart::Kind::Ordinary {
+                return Some(multipart_unavailable());
+            }
+        }
+    }
+    None
+}
+
 async fn api_registered_encrypted(
     account: &crate::workspace::AccountGuard,
     client: &grammers_client::Client,
@@ -101,6 +153,9 @@ async fn api_registered_encrypted(
         .flatten()
         .next()
         .ok_or("File not found")?;
+    if crate::multipart::kind(&message) != crate::multipart::Kind::Ordinary {
+        return Err(crate::multipart::presentation::UNAVAILABLE.into());
+    }
     let Some(media) = message.media() else {
         account.validate()?;
         return Ok(false);
@@ -266,6 +321,9 @@ async fn api_protected_response(
     .await
     {
         Ok(()) => None,
+        Err(PlaintextError::Unknown(e)) if e == crate::multipart::presentation::UNAVAILABLE => {
+            Some(multipart_unavailable())
+        }
         Err(PlaintextError::Protected(code)) => Some(json_error(code, explanation, 409)),
         Err(PlaintextError::Unknown(error)) => {
             Some(json_error("ENCRYPTION_STATE_UNKNOWN", &error, 503))
@@ -664,16 +722,18 @@ async fn api_get_file(
             Ok(p) => p,
             Err(e) => return json_error("PEER_ERROR", &e, 400),
         };
-        match client.get_messages_by_id(peer, &[message_id]).await {
-            Ok(messages) => match messages
-                .into_iter()
-                .flatten()
-                .next()
-                .and_then(|message| api_catalog::file_from_message(&message, query.folder_id))
-            {
-                Some(file) => HttpResponse::Ok().json(file),
-                None => json_error("NOT_FOUND", "File not found", 404),
-            },
+        match crate::commands::fs::mutation_messages(&client, &peer, &[message_id]).await {
+            Ok(messages) => {
+                if let Some(message) = messages.into_iter().flatten().next() {
+                    if let Some(file) =
+                        api_catalog::logical_file(&account, &client, &message, query.folder_id)
+                            .await
+                    {
+                        return HttpResponse::Ok().json(file);
+                    }
+                }
+                json_error("NOT_FOUND", "File not found", 404)
+            }
             Err(e) => json_error("FETCH_ERROR", &format!("Failed to fetch file: {}", e), 500),
         }
     }
@@ -710,7 +770,7 @@ async fn api_download_file(
         Err(e) => return json_error("PEER_ERROR", &e, 400),
     };
 
-    match client.get_messages_by_id(peer, &[message_id]).await {
+    match crate::commands::fs::mutation_messages(&client, &peer, &[message_id]).await {
         Ok(messages) => {
             if let Some(Some(msg)) = messages.first() {
             if let Some(media) = msg.media() {
@@ -948,6 +1008,9 @@ async fn api_bulk_files(
         Err(error) => return *error,
     };
 
+    if let Some(error) = reject_multipart(&account, &client, &tg_state, source_folder, &ids).await {
+        return error;
+    }
     if !matches!(body.action.as_str(), "delete"|"move") {
         for message_id in &ids {
             match api_registered_encrypted(&account, &client, tg_state.get_ref(), source_folder, *message_id).await {
@@ -1040,6 +1103,9 @@ async fn api_bulk_files(
                         409,
                     );
                 };
+                if crate::multipart::kind(&message) != crate::multipart::Kind::Ordinary {
+                    return multipart_unavailable();
+                }
                 let filename = match &media {
                     Media::Document(document) => sanitise_upload_filename(document.name()),
                     Media::Photo(_) => format!("photo_{mid}.jpg"),
@@ -1254,6 +1320,11 @@ async fn api_delete_file(
     if let Some(error) = api_scope_error(&account) {
         return error;
     }
+    if let Some(error) =
+        reject_multipart(&account, &client, &tg_state, folder_id, &[message_id]).await
+    {
+        return error;
+    }
     match client.delete_messages(&peer, &[message_id]).await {
         Ok(_) => {
             if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(
@@ -1332,6 +1403,9 @@ async fn api_copy_file(
         .await
         {
             Ok(value) => value,
+            Err(e) if e == crate::multipart::presentation::UNAVAILABLE => {
+                return multipart_unavailable()
+            }
             Err(e) => return json_error("ENCRYPTION_REGISTRY_UNAVAILABLE", &e, 503),
         };
 
@@ -1431,6 +1505,23 @@ async fn api_update_file(
         }
         if body.name.is_none() && body.folder_id.is_none() {
             return json_error("INVALID_UPDATE", "Provide a name or target folder ID", 400);
+        }
+
+        if body.name.as_ref().is_some_and(|name| {
+            crate::multipart::classify(name, name) != crate::multipart::Kind::Ordinary
+        }) {
+            return multipart_unavailable();
+        }
+        if let Some(error) = reject_multipart(
+            &account,
+            &client,
+            &tg_state,
+            body.source_folder_id,
+            &[message_id],
+        )
+        .await
+        {
+            return error;
         }
 
         // Rename first — edits the original message's caption so the
@@ -1633,6 +1724,12 @@ async fn api_upload_file(
             file_seen = true;
             if let Some(fname) = content_disposition.and_then(|cd| cd.get_filename()) {
                 filename = sanitise_upload_filename(fname);
+                if crate::multipart::classify(&filename, &filename)
+                    != crate::multipart::Kind::Ordinary
+                {
+                    let _ = tokio::fs::remove_file(&temp_path).await;
+                    return multipart_unavailable();
+                }
             }
             field_mime = field.content_type().map(|m| m.to_string());
             while let Some(chunk) = field.next().await {
@@ -1840,6 +1937,8 @@ async fn api_upload_file(
     };
 
     let response_file = ApiFile {
+        is_multipart: false,
+        part_count: None,
         id: i64::from(msg.id()),
         folder_id,
         document_name: filename.clone(),
@@ -2269,6 +2368,7 @@ async fn api_get_file_thumbnail(
             Ok(bytes) => HttpResponse::Ok().content_type("image/jpeg").body(bytes),
             Err(e) => json_error("STORAGE_UNAVAILABLE", &e.to_string(), 503),
         },
+        Err(e) if e == crate::multipart::presentation::UNAVAILABLE => multipart_unavailable(),
         Err(e) if e.starts_with("ENCRYPTED") => {
             json_error(crate::error_codes::ENCRYPTED_PREVIEW_UNAVAILABLE, &e, 403)
         }
@@ -2319,10 +2419,11 @@ async fn api_media_info(
             Err(e) => return json_error("PEER_ERROR", &e, 400),
         };
 
-        let messages = match client.get_messages_by_id(&peer, &[message_id]).await {
-            Ok(msgs) => msgs,
-            Err(e) => return json_error("GET_MESSAGE_ERROR", &e.to_string(), 500),
-        };
+        let messages =
+            match crate::commands::fs::mutation_messages(&client, &peer, &[message_id]).await {
+                Ok(msgs) => msgs,
+                Err(e) => return json_error("GET_MESSAGE_ERROR", &e.to_string(), 500),
+            };
 
         let msg = match messages.into_iter().flatten().next() {
             Some(m) => m,

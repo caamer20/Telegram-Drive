@@ -182,6 +182,14 @@ impl TelegramDavFs {
                 .ok_or(FsError::Forbidden)?;
             return Ok((client, message));
         }
+        #[cfg(feature = "native-e2e")]
+        if let Some(rows) = crate::native_e2e::multipart::scan(&client, &peer) {
+            return rows
+                .into_iter()
+                .find(|m| m.id() == id)
+                .map(|m| (client, m))
+                .ok_or(FsError::NotFound);
+        }
         let message = client
             .get_messages_by_id(&peer, &[id])
             .await

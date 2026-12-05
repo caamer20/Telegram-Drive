@@ -111,6 +111,7 @@ pub mod jni_cache;
 mod local_cors;
 pub(crate) mod local_search;
 pub mod mp4_utils;
+pub(crate) mod multipart;
 pub mod profiles;
 pub(crate) mod scheduled_publication;
 pub mod server;
@@ -1473,6 +1474,10 @@ pub fn run() {
             commands::cmd_delete_file,
             commands::cmd_download_file,
             commands::cmd_move_files,
+            #[cfg(desktop)]
+            multipart::cmd_copy_multipart,
+            #[cfg(desktop)]
+            multipart::cmd_manage_multipart,
             commands::cmd_create_folder,
             commands::cmd_delete_folder,
             commands::cmd_rename_folder,

@@ -225,6 +225,9 @@ pub async fn preview_pair(
     let (_preview_shutdown, shutdown) = tokio::sync::watch::channel(false);
     let mut remote = super::scan_remote(app, &pair, &synced, shutdown, &account).await?;
     account.validate()?;
+    let multipart_skipped = remote.multipart.len();
+    remote.exclude(&mut local, &mut synced);
+    let mut remote = remote.tree;
     super::retain_tree_paths(&mut local, &mut remote, &mut synced, &pair.preferences);
     // Mirror what execution will do, without persisting anything.
     planner::resume_interrupted_uploads(&local, &remote, &mut synced);
@@ -254,6 +257,11 @@ pub async fn preview_pair(
         }
     }
     let mut warnings = Vec::new();
+    if multipart_skipped > 0 {
+        warnings.push(format!(
+            "Folder Sync skips {multipart_skipped} multipart objects."
+        ));
+    }
     if existing
         .as_ref()
         .is_some_and(|pair| pair.account_owner.is_none())

@@ -353,6 +353,9 @@ async fn cmd_upload_from_url_owned(
             .unwrap_or("remote_file")
             .to_owned()
     });
+    if crate::multipart::classify(&file_name, &file_name) != crate::multipart::Kind::Ordinary {
+        return Err("Reserved multipart filename".into());
+    }
     #[cfg(desktop)]
     let mode = if parsed_protection == UploadProtectionMode::Standard {
         Dedup::parse(options.dedup_mode.as_deref(), &file_name)?

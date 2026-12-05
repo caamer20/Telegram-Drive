@@ -27,6 +27,10 @@ const CATALOG_TTL: Duration = Duration::from_secs(240);
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ApiFile {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_multipart: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_count: Option<usize>,
     pub id: i64,
     pub folder_id: Option<i64>,
     pub name: String,
@@ -71,6 +75,9 @@ pub fn parse_time(value: &str) -> Option<i64> {
 }
 
 pub fn file_from_message(message: &Message, folder_id: Option<i64>) -> Option<ApiFile> {
+    if crate::multipart::kind(message) != crate::multipart::Kind::Ordinary {
+        return None;
+    }
     let media = message.media()?;
     let size = media_size(&media);
     let caption = message.text();
@@ -99,6 +106,8 @@ pub fn file_from_message(message: &Message, folder_id: Option<i64>) -> Option<Ap
         _ => ("Unknown".to_string(), None, "Unknown".to_string(), false),
     };
     Some(ApiFile {
+        is_multipart: false,
+        part_count: None,
         id: i64::from(message.id()),
         folder_id,
         encrypted: is_document
@@ -111,6 +120,43 @@ pub fn file_from_message(message: &Message, folder_id: Option<i64>) -> Option<Ap
         document_name,
         document_id: crate::workspace::content_hash::plaintext_document_id(&media, caption),
         is_document,
+    })
+}
+
+pub(crate) async fn logical_file(
+    account: &AccountGuard,
+    client: &grammers_client::Client,
+    message: &Message,
+    folder_id: Option<i64>,
+) -> Option<ApiFile> {
+    if crate::multipart::kind(message) != crate::multipart::Kind::Manifest {
+        return file_from_message(message, folder_id);
+    }
+    // HTTP clients do not have a vault credential. Never merge an unlocked
+    // desktop row into this catalog, even while the desktop is unlocked.
+    let file = crate::multipart::presentation::metadata(
+        account,
+        client,
+        folder_id,
+        message,
+        None,
+        (false, false),
+    )
+    .await;
+    Some(ApiFile {
+        id: file.id,
+        folder_id,
+        name: file.name.clone(),
+        document_name: file.name,
+        size: file.size,
+        mime_type: file.mime_type,
+        encrypted: file.encryption_state != "plain",
+        created_at: rfc3339(message.date().timestamp()),
+        timestamp: message.date().timestamp(),
+        document_id: None,
+        is_document: true,
+        is_multipart: true,
+        part_count: file.part_count,
     })
 }
 
@@ -468,11 +514,18 @@ pub async fn listing(
     let messages = crate::file_inventory::messages(account, state, folder)
         .await
         .map_err(inventory_error)?;
-    let files = messages
-        .rows
-        .iter()
-        .filter_map(|message| file_from_message(message, folder))
-        .collect();
+    let client = state
+        .client
+        .lock()
+        .await
+        .clone()
+        .ok_or(CatalogError::NotConnected)?;
+    let mut files = Vec::with_capacity(messages.rows.len());
+    for message in messages.rows.iter() {
+        if let Some(row) = logical_file(account, &client, message, folder).await {
+            files.push(row);
+        }
+    }
     messages.ticket.validate(account).map_err(inventory_error)?;
     let complete = messages.complete;
     let listing = Listing {

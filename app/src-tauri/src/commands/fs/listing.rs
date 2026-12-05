@@ -358,10 +358,20 @@ impl<'a> InventoryMetadataReader<'a> {
         msg: &grammers_client::types::Message,
         flags: (bool, bool),
     ) -> Result<Option<FileMetadata>, String> {
+        use crate::multipart::{kind, presentation::metadata, Kind};
         let workspace_account = self.account;
         let client = self.client;
         let folder_id = self.folder;
         let vault_key = self.vault_key;
+        match kind(msg) {
+            Kind::Slice => return Ok(None),
+            Kind::Manifest => {
+                let item = metadata(self.account, client, folder_id, msg, vault_key, flags).await;
+                self.account.validate()?;
+                return Ok(Some(item));
+            }
+            Kind::Ordinary => {}
+        }
         let (is_favorite, is_pinned) = flags;
         #[cfg(desktop)]
         let header_budget = &mut self.header_budget;
@@ -519,6 +529,8 @@ impl<'a> InventoryMetadataReader<'a> {
                 ext = None;
             }
             Ok(Some(FileMetadata {
+                is_multipart: false,
+                part_count: None,
                 id: file_id_i64,
                 document_id: crate::workspace::content_hash::plaintext_document_id(
                     &doc,
