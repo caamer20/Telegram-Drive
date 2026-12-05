@@ -68,6 +68,7 @@ fn init_com_on_worker_thread() {
 pub(crate) mod atomic_fs;
 pub mod bandwidth;
 pub mod commands;
+pub mod error_codes;
 mod external_files;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod heic;
@@ -1256,7 +1257,7 @@ pub fn run() {
                 let start_config = net_config.clone();
                 tauri::async_runtime::spawn(async move {
                     let (enabled, is_http_or_https) = {
-                        let proxy = start_config.proxy.read().unwrap();
+                        let proxy = start_config.proxy.read().unwrap_or_else(|e| e.into_inner());
                         (proxy.enabled, proxy.proxy_type == "http" || proxy.proxy_type == "https")
                     };
                     if enabled && is_http_or_https {

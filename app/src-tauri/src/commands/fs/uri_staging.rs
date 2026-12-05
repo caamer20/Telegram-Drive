@@ -495,7 +495,7 @@ impl UploadCancellation {
         } else {
             get_upload_cancellations()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(transfer_id.to_string(), sender);
             None
         };
@@ -514,7 +514,7 @@ impl Drop for UploadCancellation {
         if !self.transfer_id.is_empty() {
             get_upload_cancellations()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(&self.transfer_id);
         }
     }

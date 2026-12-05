@@ -124,7 +124,10 @@ pub async fn ensure_client_initialized(
     // CRITICAL: Shutdown existing runner before creating a new one
     // This prevents runner task accumulation which causes stack overflow
     let did_shutdown_old_runner = {
-        let mut guard = state.runner_shutdown.lock().unwrap();
+        let mut guard = state
+            .runner_shutdown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(shutdown_tx) = guard.take() {
             log::info!("Signaling old runner to shutdown...");
             let _ = shutdown_tx.send(());
@@ -194,7 +197,7 @@ pub async fn ensure_client_initialized(
 
     let net_config = app_handle.state::<Arc<crate::vpn_optimizer::NetworkConfig>>();
     let preferred_dc = {
-        let vpn = net_config.vpn.read().unwrap();
+        let vpn = net_config.vpn.read().unwrap_or_else(|e| e.into_inner());
         if vpn.enabled {
             vpn.preferred_dc.clone()
         } else {
@@ -227,7 +230,10 @@ pub async fn ensure_client_initialized(
 
     // Create shutdown channel for this runner
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    *state.runner_shutdown.lock().unwrap() = Some(shutdown_tx);
+    *state
+        .runner_shutdown
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(shutdown_tx);
 
     // Spawn the network runner with shutdown support
     let SenderPool { runner, .. } = pool;
@@ -341,7 +347,10 @@ pub async fn cmd_reconnect_with_network_settings(
     {
         let mut clients = state.client.lock().await;
         state.sync_readiness.invalidate();
-        let mut shutdown_guard = state.runner_shutdown.lock().unwrap();
+        let mut shutdown_guard = state
+            .runner_shutdown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(shutdown_tx) = shutdown_guard.take() {
             log::info!("Signaling runner shutdown for reconnect...");
             let _ = shutdown_tx.send(());
@@ -426,7 +435,10 @@ pub async fn cmd_logout(
 
     // 2. Stop the network runner now that no further request is needed.
     {
-        let mut shutdown_guard = state.runner_shutdown.lock().unwrap();
+        let mut shutdown_guard = state
+            .runner_shutdown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(shutdown_tx) = shutdown_guard.take() {
             log::info!("Signaling runner shutdown for logout...");
             let _ = shutdown_tx.send(());

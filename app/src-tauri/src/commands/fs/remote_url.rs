@@ -806,7 +806,7 @@ async fn cmd_upload_from_url_owned(
     #[cfg(not(desktop))]
     get_upload_cancellations()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(transfer_id.clone(), cancel_tx);
 
     let client_clone = client.clone();
@@ -828,7 +828,7 @@ async fn cmd_upload_from_url_owned(
         tokio::select! {
             res = &mut upload_task => {
                 #[cfg(not(desktop))]
-                get_upload_cancellations().lock().unwrap().remove(&transfer_id);
+                get_upload_cancellations().lock().unwrap_or_else(|e| e.into_inner()).remove(&transfer_id);
                 match res {
                     Ok(Ok(file)) => file,
                     Ok(Err(e)) => {

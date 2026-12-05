@@ -94,7 +94,7 @@ pub async fn cmd_cancel_transfer(
         .insert(transfer_id.clone());
     if let Some(tx) = get_upload_cancellations()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .remove(&transfer_id)
     {
         let _ = tx.send(());
@@ -504,7 +504,7 @@ pub(super) async fn cmd_upload_file_inner(
                 Err(err) => {
                     #[cfg(desktop)]
                     if err == "Transfer cancelled"
-                        || err.starts_with("ACCOUNT_CHANGED")
+                        || err.starts_with(crate::error_codes::ACCOUNT_CHANGED)
                         || err.starts_with("[VIDEO_SOURCE_CHANGED]")
                     {
                         return Err(err);
@@ -592,7 +592,10 @@ async fn cmd_upload_file_encrypted(
 
     let vault_credential = if protection_mode.needs_vault() {
         Some(crypto_state.current_credential().map_err(|_| {
-            "[VAULT_LOCKED] Unlock the vault before starting this upload".to_string()
+            crate::error_codes::tagged(
+                crate::error_codes::VAULT_LOCKED,
+                "Unlock the vault before starting this upload",
+            )
         })?)
     } else {
         None
@@ -724,7 +727,10 @@ async fn cmd_upload_file_encrypted(
             crypto_state
                 .with_current_session(session, || ())
                 .map_err(|_| {
-                    "[VAULT_LOCKED] Upload credential changed during preparation".to_string()
+                    crate::error_codes::tagged(
+                        crate::error_codes::VAULT_LOCKED,
+                        "Upload credential changed during preparation",
+                    )
                 })?;
         }
         if state.cancelled_transfers.read().await.contains(&tid) {

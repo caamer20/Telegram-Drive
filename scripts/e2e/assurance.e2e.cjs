@@ -635,3 +635,56 @@ test('RC packaging uses the plain application version for the exact upstream Deb
   assert.match(recipe, /^pkgver=4\.0\.0$/m); assert.match(recipe, /Telegram\.Drive_4\.0\.0_amd64\.deb/);
   assert.doesNotMatch(recipe, /rc\.1/);
 });
+
+test('Rust hygiene rejects oversized stack buffers, poison unwraps, panic macros and duplicate OS renames', t => {
+  const source = fixture(t);
+  const cli = 'check-rust-hygiene.cjs';
+  function write(name, ...lines) {
+    const file = path.join(source, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, lines.join('\n'));
+  }
+
+  const violation = 'panic!(); state.lock().unwrap(); let bytes = [0u8; 1024 * 1024]; MoveFileExW();';
+  for (const file of ['native_e2e.rs', 'native_e2e/deep/example.rs', 'sync_engine/native_fixture.rs', 'startup_smoke.rs']) {
+    write(file, violation);
+  }
+  for (const file of ['atomic_fs.rs', 'commands/download_destination.rs']) write(file, 'MoveFileExW();');
+  write('commands/safe.rs',
+    'let stack = [0u8; 65_536]; let heap = std::vec! /* heap */ [0u8; 1024 * 1024];',
+    'state.lock().unwrap_or_else(|e| e.into_inner());',
+    '// ' + violation,
+    '/* nested /* " */ ' + violation + ' */',
+    'let quote = b\'"\'; let s = "escaped \\" ' + violation + '";',
+    'let raw = br##" " # ' + violation + ' "##;');
+  success(run(cli, source));
+
+  // A name shared with an exempt file does not exempt production siblings.
+  write('commands/native_e2e.rs',
+    'let bytes = [0u8; 1024 * 1024];',
+    'let more = [0_u8;',
+    '  (65_537usize * 2)];',
+    'state.lock().unwrap();',
+    'state.read() /* comment */',
+    '  .unwrap();',
+    'state.write().unwrap();',
+    'panic!();',
+    'std::todo!();',
+    'unimplemented!();',
+    'let nested = vec![[0u8; 65537]];');
+  write('commands/atomic_fs.rs', 'MoveFileExW(); // hygiene-allow: ignored');
+  write('download_destination.rs', 'MoveFileExW();');
+  write('atomic_fs.rs', 'todo!();'); // The OS rename exception is rule-specific.
+  const failed = run(cli, source);
+  assert.equal(failed.status, 1, failed.stdout);
+  for (const [line, rule] of [
+    [1, 'stack'], [2, 'stack'], [4, 'lock'], [5, 'read'], [7, 'write'], [8, 'panic!'],
+    [9, 'todo!'], [10, 'unimplemented!'], [11, 'stack'],
+  ]) {
+    assert.match(failed.stderr, new RegExp('commands/native_e2e\\.rs:' + line + ':.*' + rule));
+  }
+  assert.match(failed.stderr, /commands\/atomic_fs\.rs:1:.*MoveFileExW/);
+  assert.match(failed.stderr, /download_destination\.rs:1:.*MoveFileExW/);
+  assert.match(failed.stderr, /^atomic_fs\.rs:1:.*todo!/m);
+  success(run(cli));
+});

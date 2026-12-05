@@ -211,7 +211,7 @@ fn api_scope_error(account: &crate::workspace::AccountGuard) -> Option<HttpRespo
     account
         .validate()
         .err()
-        .map(|error| json_error("ACCOUNT_CHANGED", &error, 409))
+        .map(|error| json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409))
 }
 
 fn account_response(
@@ -1009,7 +1009,7 @@ async fn api_bulk_files(
                     }
                 };
                 if let Err(error) = crate::file_inventory::changed(&account, target_folder, &[]) {
-                    return json_error("ACCOUNT_CHANGED", &error, 409);
+                    return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
                 }
                 if let Err(error) = verify_forwarded_messages(&ids, &forwarded) {
                     return json_error("MOVE_COPY_INCOMPLETE", &error, 502);
@@ -1118,7 +1118,7 @@ async fn api_bulk_files(
             ));
 
             let mut reservation=match BandwidthReservation::download(req.app_data::<web::Data<Arc<BandwidthManager>>>().expect("Shared bandwidth accounting").get_ref().clone(),total_bytes) {
-                Ok(hold)=>hold,Err(error)=>return json_error("BANDWIDTH_LIMIT",&error,429)
+                Ok(hold)=>hold,Err(error)=>return json_error(crate::error_codes::BANDWIDTH_LIMIT,&error,429)
             };
 
             // Each file goes from Telegram to the ZIP on disk in chunks; the
@@ -1385,7 +1385,7 @@ async fn api_copy_file(
             Ok(forwarded) => {
                 if let Err(error) = crate::file_inventory::changed(&account, target_folder_id, &[])
                 {
-                    return json_error("ACCOUNT_CHANGED", &error, 409);
+                    return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
                 }
                 if source_is_encrypted {
                     let new_id = forwarded
@@ -1459,11 +1459,11 @@ async fn api_update_file(
     let response = async {
     // Reconcile the two mutation scopes even if a remote reply is uncertain.
     if let Err(error) = crate::file_inventory::changed(&account, body.source_folder_id, &[message_id]) {
-        return json_error("ACCOUNT_CHANGED", &error, 409);
+        return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
     }
     if let Some(target) = body.folder_id {
         if let Err(error) = crate::file_inventory::changed(&account, Some(target), &[]) {
-            return json_error("ACCOUNT_CHANGED", &error, 409);
+            return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
         }
     }
     match api_registered_encrypted(&account, &client, tg_state.get_ref(), body.source_folder_id, message_id).await {
@@ -1565,7 +1565,7 @@ async fn api_update_file(
                 Err(e) => return json_error("MOVE_FORWARD_FAILED", &e.to_string(), 500),
             };
             if let Err(error) = crate::file_inventory::changed(&account, Some(target_folder_id), &[]) {
-                return json_error("ACCOUNT_CHANGED", &error, 409);
+                return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
             }
             if let Err(error) = verify_forwarded_messages(&[message_id], &forwarded) {
                 return json_error("MOVE_COPY_INCOMPLETE", &error, 502);
@@ -1683,7 +1683,7 @@ async fn api_upload_file(
                     _ => {
                         let _ = tokio::fs::remove_file(&temp_path).await;
                         return json_error(
-                            "FILE_TOO_LARGE",
+                            crate::error_codes::FILE_TOO_LARGE,
                             "File exceeds Telegram's upload size limit",
                             413,
                         );
@@ -1767,7 +1767,7 @@ async fn api_upload_file(
             Ok(reservation) => reservation,
             Err(error) => {
                 let _ = tokio::fs::remove_file(&temp_path).await;
-                return json_error("BANDWIDTH_LIMIT", &error, 400);
+                return json_error(crate::error_codes::BANDWIDTH_LIMIT, &error, 400);
             }
         };
 
@@ -1829,7 +1829,7 @@ async fn api_upload_file(
         match client.send_message(&peer, message.clone()).await {
             Ok(msg) => {
                 if let Err(error) = crate::file_inventory::changed(&account, folder_id, &[]) {
-                    return json_error("ACCOUNT_CHANGED", &error, 409);
+                    return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
                 }
                 sent_msg = Some(msg);
                 break;
@@ -1938,7 +1938,7 @@ async fn api_create_folder(
         Err(e) => json_error("CREATE_FOLDER_FAILED", &e, 500),
     };
     if let Err(error) = crate::workspace::remote_changes::folders_changed(&account) {
-        return json_error("ACCOUNT_CHANGED", &error, 409);
+        return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
     }
     account_response(&account, response)
 }
@@ -1975,7 +1975,7 @@ async fn api_rename_folder(
             Err(e) => json_error("RENAME_FOLDER_FAILED", &e, 500),
         };
     if let Err(error) = crate::workspace::remote_changes::folders_changed(&account) {
-        return json_error("ACCOUNT_CHANGED", &error, 409);
+        return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
     }
     account_response(&account, response)
 }
@@ -2006,7 +2006,7 @@ async fn api_delete_folder(
         Err(e) => json_error("DELETE_FOLDER_FAILED", &e, 500),
     };
     if let Err(error) = crate::workspace::remote_changes::folders_changed(&account) {
-        return json_error("ACCOUNT_CHANGED", &error, 409);
+        return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
     }
     account_response(&account, response)
 }
@@ -2263,7 +2263,7 @@ async fn api_get_file_thumbnail(
             Err(e) => json_error("STORAGE_UNAVAILABLE", &e.to_string(), 503),
         },
         Err(e) if e.starts_with("ENCRYPTED") => {
-            json_error("ENCRYPTED_PREVIEW_UNAVAILABLE", &e, 403)
+            json_error(crate::error_codes::ENCRYPTED_PREVIEW_UNAVAILABLE, &e, 403)
         }
         Err(e) if e.starts_with("FILE_NOT_FOUND") || e.starts_with("THUMBNAIL_UNAVAILABLE") => {
             json_error("NOT_FOUND", &e, 404)

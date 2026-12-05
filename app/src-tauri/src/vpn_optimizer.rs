@@ -331,13 +331,13 @@ impl NetworkConfig {
 
     pub fn snapshot(&self) -> NetworkConfigSnapshot {
         NetworkConfigSnapshot {
-            proxy: self.proxy.read().unwrap().clone(),
-            vpn: self.vpn.read().unwrap().clone(),
+            proxy: self.proxy.read().unwrap_or_else(|e| e.into_inner()).clone(),
+            vpn: self.vpn.read().unwrap_or_else(|e| e.into_inner()).clone(),
         }
     }
 
     pub fn effective_proxy_url(&self) -> Option<String> {
-        let proxy = self.proxy.read().unwrap();
+        let proxy = self.proxy.read().unwrap_or_else(|e| e.into_inner());
         if !proxy.enabled || proxy.host.is_empty() {
             return None;
         }
@@ -353,7 +353,7 @@ impl NetworkConfig {
                 Some(format!("socks5://{}:{}", proxy.host, proxy.port))
             }
         } else if proxy.proxy_type == "http" || proxy.proxy_type == "https" {
-            let guard = self.bridge_handle.lock().unwrap();
+            let guard = self.bridge_handle.lock().unwrap_or_else(|e| e.into_inner());
             guard.as_ref().map(|bridge| {
                 let auth = &bridge.credentials;
                 format!(
@@ -386,14 +386,17 @@ impl NetworkConfig {
     }
 
     pub fn stop_http_bridge(&self) {
-        self.bridge_handle.lock().unwrap().take();
+        self.bridge_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
 
     // ── Helpers that return effective values ────────────────
 
     /// Network connect timeout in seconds. Default 5s, multiplied when VPN mode on.
     pub fn connect_timeout_secs(&self) -> u64 {
-        let vpn = self.vpn.read().unwrap();
+        let vpn = self.vpn.read().unwrap_or_else(|e| e.into_inner());
         if vpn.enabled {
             5 * vpn.timeout_multiplier as u64
         } else {
@@ -403,7 +406,7 @@ impl NetworkConfig {
 
     /// How many retry attempts for API calls. Default 0 (no retry) when VPN off.
     pub fn retry_attempts(&self) -> u32 {
-        let vpn = self.vpn.read().unwrap();
+        let vpn = self.vpn.read().unwrap_or_else(|e| e.into_inner());
         // One reliability retry is always available so mandatory Telegram
         // FLOOD_WAIT cooling periods can resume even when VPN tuning is off.
         if vpn.enabled {
@@ -415,7 +418,7 @@ impl NetworkConfig {
 
     /// Base backoff duration in milliseconds for retries.
     pub fn retry_base_backoff_ms(&self) -> u64 {
-        let vpn = self.vpn.read().unwrap();
+        let vpn = self.vpn.read().unwrap_or_else(|e| e.into_inner());
         if vpn.enabled {
             vpn.retry_base_backoff_ms
         } else {
@@ -425,7 +428,7 @@ impl NetworkConfig {
 
     /// Max backoff duration in milliseconds for retries.
     pub fn retry_max_backoff_ms(&self) -> u64 {
-        let vpn = self.vpn.read().unwrap();
+        let vpn = self.vpn.read().unwrap_or_else(|e| e.into_inner());
         if vpn.enabled {
             vpn.retry_max_backoff_ms
         } else {
@@ -435,7 +438,7 @@ impl NetworkConfig {
 
     /// Whether to automatically sleep on FLOOD_WAIT errors.
     pub fn should_respect_flood_wait(&self) -> bool {
-        let vpn = self.vpn.read().unwrap();
+        let vpn = self.vpn.read().unwrap_or_else(|e| e.into_inner());
         // Telegram rate limits must be honored on every network. The setting
         // remains an advanced override while VPN mode is active.
         if vpn.enabled {
@@ -447,13 +450,13 @@ impl NetworkConfig {
 
     /// Whether proxy is active and has a valid host.
     pub fn is_proxy_active(&self) -> bool {
-        let proxy = self.proxy.read().unwrap();
+        let proxy = self.proxy.read().unwrap_or_else(|e| e.into_inner());
         proxy.enabled && !proxy.host.is_empty()
     }
 
     /// Get proxy address as "host:port" if active.
     pub fn proxy_addr(&self) -> Option<String> {
-        let proxy = self.proxy.read().unwrap();
+        let proxy = self.proxy.read().unwrap_or_else(|e| e.into_inner());
         if proxy.enabled && !proxy.host.is_empty() {
             Some(format!("{}:{}", proxy.host, proxy.port))
         } else {
@@ -463,7 +466,7 @@ impl NetworkConfig {
 
     /// Download bandwidth limit in bytes/sec. 0 = unlimited.
     pub fn download_limit_bytes_per_sec(&self) -> u64 {
-        let vpn = self.vpn.read().unwrap();
+        let vpn = self.vpn.read().unwrap_or_else(|e| e.into_inner());
         if vpn.bandwidth_limit_down_kbs > 0 {
             vpn.bandwidth_limit_down_kbs as u64 * 1024
         } else {
@@ -473,7 +476,7 @@ impl NetworkConfig {
 
     /// Chunk size in bytes for transfers.
     pub fn chunk_size_bytes(&self) -> usize {
-        let vpn = self.vpn.read().unwrap();
+        let vpn = self.vpn.read().unwrap_or_else(|e| e.into_inner());
         if vpn.enabled {
             (vpn.chunk_size_kb as usize) * 1024
         } else {
@@ -483,7 +486,7 @@ impl NetworkConfig {
 
     /// Keep-alive ping interval in seconds. 0 = disabled.
     pub fn keep_alive_interval_sec(&self) -> u32 {
-        let vpn = self.vpn.read().unwrap();
+        let vpn = self.vpn.read().unwrap_or_else(|e| e.into_inner());
         if vpn.enabled {
             vpn.keep_alive_interval_sec
         } else {
@@ -494,7 +497,7 @@ impl NetworkConfig {
     /// Maximum total uncompressed bytes for a single bulk archive (API).
     /// 0 = unlimited.
     pub fn archive_max_bytes(&self) -> u64 {
-        let vpn = self.vpn.read().unwrap();
+        let vpn = self.vpn.read().unwrap_or_else(|e| e.into_inner());
         if vpn.enabled {
             vpn.archive_max_bytes // 0 = unlimited when VPN is on
         } else {

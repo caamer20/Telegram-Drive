@@ -75,7 +75,7 @@ fn bounded_read(path: &Path, max: usize) -> Result<Vec<u8>> {
         .read_to_end(&mut data)
         .map_err(io_error)?;
     if data.len() > max {
-        return Err("FILE_TOO_LARGE".into());
+        return Err(crate::error_codes::FILE_TOO_LARGE.into());
     }
     Ok(data)
 }
@@ -534,7 +534,7 @@ fn export_pack(
         match pack_input(account, &store, &pack, item) {
             Ok(_) => total
                 .checked_add(item.file.file.size)
-                .ok_or_else(|| "FILE_TOO_LARGE".to_string()),
+                .ok_or_else(|| crate::error_codes::FILE_TOO_LARGE.to_string()),
             Err(error) if pack_skip_reason(&error).is_some() => Ok(total),
             Err(error) => Err(error),
         }
@@ -986,7 +986,7 @@ async fn export_selection(
         .iter()
         .flatten()
         .try_fold(0u64, |sum, f| sum.checked_add(f.file.size))
-        .ok_or("FILE_TOO_LARGE")?;
+        .ok_or(crate::error_codes::FILE_TOO_LARGE)?;
     let directory = ExportDirectory::new(root, account.owner, destination, bytes)?;
     let mut entries = Vec::with_capacity(inputs.len());
     for (index, input) in inputs.iter().enumerate() {

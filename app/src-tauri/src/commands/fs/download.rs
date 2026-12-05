@@ -181,7 +181,10 @@ fn initialize_tdenc2_decryptor_with_kind(
             slot.kind == policy::SlotKind::Passphrase as u8 && prompt_passphrase.is_some()
         })
     {
-        return Err("[VAULT_LOCKED] Unlock the vault to decrypt this file".to_string());
+        return Err(crate::error_codes::tagged(
+            crate::error_codes::VAULT_LOCKED,
+            "Unlock the vault to decrypt this file",
+        ));
     }
     Err("[WRONG_KEY_OR_CORRUPT] The supplied credential could not unlock this file".to_string())
 }
@@ -334,7 +337,10 @@ async fn cmd_download_file_owned(
             );
         }
         if protection_mode == "vault" && crypto_state.is_locked() {
-            return Err("[VAULT_LOCKED] Unlock the vault before downloading this file".to_string());
+            return Err(crate::error_codes::tagged(
+                crate::error_codes::VAULT_LOCKED,
+                "Unlock the vault before downloading this file",
+            ));
         }
         transfer_account.validate()?;
         return cmd_download_encrypted_file(
@@ -760,8 +766,10 @@ async fn cmd_download_encrypted_file(
                             crypto_state
                                 .with_current_session(session, || ())
                                 .map_err(|_| {
-                                    "[VAULT_LOCKED] Download credential changed during preparation"
-                                        .to_string()
+                                    crate::error_codes::tagged(
+                                        crate::error_codes::VAULT_LOCKED,
+                                        "Download credential changed during preparation",
+                                    )
                                 })?;
                         }
                         if state.cancelled_transfers.read().await.contains(&tid) {

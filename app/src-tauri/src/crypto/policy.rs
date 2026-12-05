@@ -182,7 +182,7 @@ pub enum PlaintextUse {
 impl PlaintextUse {
     fn refusal(self) -> &'static str {
         match self {
-            Self::Preview => "ENCRYPTED_PREVIEW_UNAVAILABLE",
+            Self::Preview => crate::error_codes::ENCRYPTED_PREVIEW_UNAVAILABLE,
             Self::Archive => "ENCRYPTED_PREVIEW_UNAVAILABLE: Encrypted archives cannot be opened in the archive viewer",
             Self::WorkspacePreview => "ENCRYPTED_PREVIEW_UNAVAILABLE: Open protected files through the unlocked vault",
             Self::Sharing => "[ENCRYPTED_SHARE_UNAVAILABLE] Encrypted sharing is disabled until a credential-safe sharing flow is available",

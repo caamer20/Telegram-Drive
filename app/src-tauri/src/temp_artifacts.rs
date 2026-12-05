@@ -57,7 +57,7 @@ pub fn validate_transfer_id(id: &str) -> Result<&str, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
-        return Err("INVALID_TRANSFER_ID".into());
+        return Err(crate::error_codes::INVALID_TRANSFER_ID.into());
     }
     Ok(id)
 }
