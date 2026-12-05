@@ -22,6 +22,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
+mod encrypted;
+use encrypted::{Consent, EncryptedRead, Exposure};
+
 use crate::bandwidth::{BandwidthManager, BandwidthReservation};
 use crate::commands::utils::{media_size, resolve_peer};
 use crate::commands::{
@@ -109,6 +112,7 @@ where
 }
 
 struct DavRequestAccess {
+    generation: Option<u64>,
     account: AccountGuard,
     client: tokio::sync::OnceCell<grammers_client::Client>,
 }
@@ -119,10 +123,12 @@ tokio::task_local! {
 
 async fn scoped_dav_request<T>(
     account: &AccountGuard,
+    generation: Option<u64>,
     operation: impl std::future::Future<Output = FsResult<T>>,
 ) -> FsResult<T> {
     account.validate().map_err(|_| FsError::Forbidden)?;
     let access = Arc::new(DavRequestAccess {
+        generation,
         account: account.clone(),
         client: tokio::sync::OnceCell::new(),
     });
@@ -159,12 +165,20 @@ async fn protected_media(
 
 const INDEX_TTL: Duration = crate::file_inventory::POLL_INTERVAL;
 const MAX_LISTED_FILES: usize = 50_000;
-type DavFolderFile = (i32, String, u64, SystemTime, bool);
+struct DavFolderFile {
+    message_id: i32,
+    name: String,
+    size: u64,
+    modified: SystemTime,
+    encrypted: bool,
+    access: Option<Exposure>,
+}
 const READ_CHUNK_SIZE: i32 = 524_288;
 const CDN_ALIGNMENT: u64 = 524_288;
 
 #[derive(Clone)]
 pub struct WebDavAuth {
+    fs: TelegramDavFs,
     token_hash: String,
 }
 
@@ -181,6 +195,7 @@ enum DavNode {
         size: u64,
         modified: SystemTime,
         encrypted: bool,
+        access: Option<Exposure>,
     },
 }
 
@@ -206,6 +221,8 @@ impl DavNode {
 
 #[derive(Default)]
 struct DavIndex {
+    generation: Option<u64>,
+    revoked: HashSet<[u8; 32]>,
     updates: Option<crate::api_catalog::Subscription>,
     account: Option<AccountGuard>,
     nodes: HashMap<String, DavNode>,
@@ -250,6 +267,34 @@ impl DavIndex {
         };
     }
 
+    fn bind_generation(&mut self, generation: Option<u64>) {
+        if self.generation == generation {
+            return;
+        }
+        // A partial inventory normally keeps older rows. Remove all
+        // disclosed names/sizes before such a merge. Retain only a digest
+        // so attempts to reopen a revoked URL remain forbidden.
+        self.nodes.retain(|path, node| {
+            if matches!(
+                node,
+                DavNode::File {
+                    access: Some(_),
+                    ..
+                }
+            ) {
+                self.revoked.insert(encrypted::fingerprint(path));
+                false
+            } else {
+                true
+            }
+        });
+        for children in self.children.values_mut() {
+            children.retain(|name| self.nodes.contains_key(name));
+        }
+        self.refreshed.retain(|path, _| path == "/");
+        self.generation = generation;
+    }
+
     fn invalidate_files(&mut self, folder: Option<i64>, ids: &[i32]) {
         let Some(path) = self.children.get("/").and_then(|paths| paths.iter().find(|path| {
             matches!(self.nodes.get(*path), Some(DavNode::Folder{folder_id,..}) if *folder_id == folder)
@@ -276,6 +321,7 @@ impl DavIndex {
 
 #[derive(Clone)]
 pub struct TelegramDavFs {
+    consent: Option<Consent>,
     state: Arc<TelegramState>,
     bandwidth: Arc<BandwidthManager>,
     network: Arc<NetworkConfig>,
@@ -305,6 +351,7 @@ impl TelegramDavFs {
             write_enabled,
             staging_dir,
             account_root,
+            consent: None,
             index: Arc::new(tokio::sync::RwLock::new(DavIndex::default())),
             #[cfg(feature = "native-e2e")]
             remote_error: None,
@@ -368,8 +415,11 @@ impl TelegramDavFs {
 
     fn account(&self) -> FsResult<AccountGuard> {
         let account = DAV_REQUEST
-            .try_with(|access| access.account.clone())
-            .map_err(|_| FsError::Forbidden)?;
+            .try_with(|access| {
+                (access.generation == self.generation()).then(|| access.account.clone())
+            })
+            .map_err(|_| FsError::Forbidden)?
+            .ok_or(FsError::Forbidden)?;
         account.validate().map_err(|_| FsError::Forbidden)?;
         Ok(account)
     }
@@ -388,8 +438,21 @@ impl TelegramDavFs {
         account: &AccountGuard,
         operation: impl std::future::Future<Output = FsResult<T>>,
     ) -> FsResult<T> {
-        self.index.write().await.bind(account)?;
-        scoped_dav_request(account, operation).await
+        let generation = {
+            let mut index = self.index.write().await;
+            let generation = self.generation();
+            if generation.is_none() && self.consent.is_some() {
+                return Err(FsError::Forbidden);
+            }
+            index.bind(account)?;
+            index.bind_generation(generation);
+            generation
+        };
+        let result = scoped_dav_request(account, generation, operation).await;
+        if self.generation() != generation {
+            return Err(FsError::Forbidden);
+        }
+        result
     }
 
     async fn client(&self) -> FsResult<grammers_client::Client> {
@@ -545,19 +608,24 @@ impl TelegramDavFs {
             let mut files = listing.files.iter().collect::<Vec<_>>();
             files.sort_by_key(|file| std::cmp::Reverse(file.id));
             let complete = listing.complete && files.len() <= MAX_LISTED_FILES;
-            let raw = files
+            let mut raw: Vec<DavFolderFile> = files
                 .into_iter()
                 .take(MAX_LISTED_FILES)
-                .map(|file| {
-                    (
-                        file.id as i32,
-                        file.name.clone(),
-                        file.size,
-                        UNIX_EPOCH + Duration::from_secs(file.timestamp.max(0) as u64),
-                        file.encrypted,
-                    )
+                .map(|file| DavFolderFile {
+                    message_id: file.id as i32,
+                    name: file.name.clone(),
+                    size: file.size,
+                    modified: UNIX_EPOCH + Duration::from_secs(file.timestamp.max(0) as u64),
+                    encrypted: file.encrypted,
+                    access: None,
                 })
                 .collect();
+            if self.consent.as_ref().is_some_and(Consent::unlocked) {
+                for row in raw.iter_mut().filter(|row| row.encrypted) {
+                    let (client, message) = self.current_message(folder_id, row.message_id).await?;
+                    self.expose(row, folder_id, &message, &client).await;
+                }
+            }
             self.fixture_wait_to_publish(&account, folder_id).await?;
             return self
                 .publish_folder_rows(&account, ticket, folder_id, folder_path, raw, complete)
@@ -598,13 +666,18 @@ impl TelegramDavFs {
                 caption.to_string()
             };
             let timestamp = message.date().timestamp().max(0) as u64;
-            raw_files.push((
-                message.id(),
+            let mut row = DavFolderFile {
+                message_id: message.id(),
                 name,
                 size,
-                UNIX_EPOCH + Duration::from_secs(timestamp),
+                modified: UNIX_EPOCH + Duration::from_secs(timestamp),
                 encrypted,
-            ));
+                access: None,
+            };
+            if encrypted && self.consent.as_ref().is_some_and(Consent::unlocked) {
+                self.expose(&mut row, folder_id, message, &client).await;
+            }
+            raw_files.push(row);
         }
         self.publish_folder_rows(
             &account,
@@ -626,22 +699,23 @@ impl TelegramDavFs {
         mut raw_files: Vec<DavFolderFile>,
         complete: bool,
     ) -> FsResult<()> {
-        raw_files.sort_by_key(|entry| entry.0);
+        raw_files.sort_by_key(|entry| entry.message_id);
         let aliases = unique_aliases(
             raw_files
                 .iter()
-                .map(|(id, name, ..)| (i64::from(*id), name.as_str())),
+                .map(|row| (i64::from(row.message_id), row.name.as_str())),
         );
 
         let mut index = self.index.write().await;
         ticket
             .with(account, || {
                 index.bind(account).map_err(|error| error.to_string())?;
+                self.account().map_err(|_| "ACCOUNT_CHANGED")?;
                 if !matches!(index.nodes.get(folder_path), Some(DavNode::Folder { folder_id: current, .. }) if *current == folder_id) {
                     return Err("Folder not found".into());
                 }
                 let previous = index.children.remove(folder_path).unwrap_or_default();
-                let fresh_ids = raw_files.iter().map(|file| file.0).collect::<HashSet<_>>();
+                let fresh_ids = raw_files.iter().map(|file| file.message_id).collect::<HashSet<_>>();
                 let mut children = Vec::new();
                 for path in previous {
                     let refreshed = matches!(index.nodes.get(&path), Some(DavNode::File { message_id, .. }) if fresh_ids.contains(message_id));
@@ -649,7 +723,7 @@ impl TelegramDavFs {
                     else { children.push(path); }
                 }
                 let mut occupied = children.iter().map(|path| path.to_lowercase()).collect::<HashSet<_>>();
-                for ((message_id, _name, size, modified, encrypted), alias) in
+                for (DavFolderFile {message_id, size, modified, encrypted, access, ..}, alias) in
                     raw_files.into_iter().zip(aliases)
                 {
                     let mut path = format!("{}/{}", folder_path, alias);
@@ -667,6 +741,7 @@ impl TelegramDavFs {
                             size,
                             modified,
                             encrypted,
+                            access,
                         },
                     );
                     children.push(path);
@@ -695,13 +770,17 @@ impl TelegramDavFs {
 
     async fn node(&self, path: &str) -> FsResult<DavNode> {
         self.refresh_for_path(path).await?;
-        self.index
-            .read()
-            .await
-            .nodes
-            .get(path)
-            .cloned()
-            .ok_or(FsError::NotFound)
+        let index = self.index.read().await;
+        self.account()?;
+        match index.nodes.get(path) {
+            Some(node) => Ok(node.clone()),
+            None if !index.revoked.is_empty()
+                && index.revoked.contains(&encrypted::fingerprint(path)) =>
+            {
+                Err(FsError::Forbidden)
+            }
+            None => Err(FsError::NotFound),
+        }
     }
 
     async fn folder_for_path(&self, path: &str) -> FsResult<(String, Option<i64>)> {
@@ -722,19 +801,7 @@ impl TelegramDavFs {
         folder_id: Option<i64>,
         message_id: i32,
     ) -> FsResult<(grammers_client::Client, Media, DavMetadata)> {
-        let client = self.client().await?;
-        let peer = resolve_peer(&client, folder_id, &self.state.peer_cache)
-            .await
-            .map_err(inventory_error)?;
-        let messages = client
-            .get_messages_by_id(&peer, &[message_id])
-            .await
-            .map_err(telegram_error)?;
-        let message = messages
-            .into_iter()
-            .flatten()
-            .next()
-            .ok_or(FsError::NotFound)?;
+        let (client, message) = self.current_message(folder_id, message_id).await?;
         let media = message.media().ok_or(FsError::NotFound)?;
         let account = self.account()?;
         if protected_media(
@@ -759,6 +826,32 @@ impl TelegramDavFs {
         Ok((client, media, metadata))
     }
 
+    async fn writable_node(&self, path: &str) -> FsResult<Option<DavNode>> {
+        match self.node(path).await {
+            Ok(DavNode::File {
+                encrypted: true, ..
+            })
+            | Err(FsError::Forbidden) => Err(FsError::Forbidden),
+            Ok(node) => Ok(Some(node)),
+            Err(FsError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn preflight_mutation(&self, path: &str) -> FsResult<()> {
+        // A remote edit can replace the document without changing its
+        // message ID. Never authorize an overwrite from the listing alone.
+        if let Some(DavNode::File {
+            folder_id,
+            message_id,
+            ..
+        }) = self.writable_node(path).await?
+        {
+            self.fetch_media(folder_id, message_id).await?;
+        }
+        Ok(())
+    }
+
     async fn upload_temp_file(&self, target_path: &str, temp_path: &Path) -> FsResult<DavMetadata> {
         if !self.write_enabled {
             return Err(FsError::Forbidden);
@@ -772,16 +865,7 @@ impl TelegramDavFs {
             return Err(FsError::Forbidden);
         }
         let (_, folder_id) = self.folder_for_path(target_path).await?;
-        let existing = self.node(target_path).await.ok();
-        if matches!(
-            existing,
-            Some(DavNode::File {
-                encrypted: true,
-                ..
-            })
-        ) {
-            return Err(FsError::Forbidden);
-        }
+        let existing = self.writable_node(target_path).await?;
         if let Some(DavNode::File {
             folder_id,
             message_id,
@@ -907,6 +991,12 @@ impl TelegramDavFs {
             .await
             .map_err(inventory_error)?;
         self.account()?;
+        #[cfg(feature = "native-e2e")]
+        if self.fixture_catalog {
+            return crate::native_e2e::encrypted_moves::delete(&peer, &[*message_id])
+                .ok_or(FsError::Forbidden)?
+                .map_err(inventory_error);
+        }
         client
             .delete_messages(&peer, &[*message_id])
             .await
@@ -973,6 +1063,7 @@ impl TelegramDavFs {
         if to_segments.len() != 2 {
             return Err(FsError::Forbidden);
         }
+        self.writable_node(to).await?;
         let new_name = validate_portable_name(to_segments[1])?;
         self.folder_for_path(from).await?;
         let (_, target_folder_id) = self.folder_for_path(to).await?;
@@ -1026,6 +1117,7 @@ impl TelegramDavFs {
                     &self.account()?,
                     vec![
                         crate::workspace::remote_changes::Change::Move {
+                            envelope: None,
                             source: source_folder_id,
                             message: message_id,
                             target: target_folder_id,
@@ -1058,7 +1150,9 @@ impl DavFileSystem for TelegramDavFs {
                 if !self.write_enabled || !supports_staged_write(&options) {
                     return Err(FsError::Forbidden);
                 }
-                if options.create_new && self.node(&path).await.is_ok() {
+                // Refuse protected targets before opening a staging file.
+                let existing = self.writable_node(&path).await?;
+                if options.create_new && existing.is_some() {
                     return Err(FsError::Exists);
                 }
                 tokio::fs::create_dir_all(&self.staging_dir)
@@ -1105,6 +1199,15 @@ impl DavFileSystem for TelegramDavFs {
             else {
                 return Err(FsError::Forbidden);
             };
+            if matches!(
+                node,
+                DavNode::File {
+                    encrypted: true,
+                    ..
+                }
+            ) {
+                return self.open_encrypted(&node).await;
+            }
             let (client, media, metadata) = self.fetch_media(folder_id, message_id).await?;
             Ok(Box::new(TelegramDavFile::Read {
                 account: self.account()?,
@@ -1146,6 +1249,13 @@ impl DavFileSystem for TelegramDavFs {
                         account: account.clone(),
                         name,
                         metadata: child.metadata(),
+                        access: match child {
+                            DavNode::File {
+                                access: Some(access),
+                                ..
+                            } => Some((self.consent.clone()?, access)),
+                            _ => None,
+                        },
                     }) as Box<dyn DavDirEntry>))
                 })
                 .collect();
@@ -1276,10 +1386,15 @@ impl DavFileSystem for TelegramDavFs {
     }
 }
 
-// Both variants own substantial async state. Boxing the media would add indirection to every
+// The upload and ordinary read variants own substantial async state. Boxing the media would add indirection to every
 // read, while the enum itself is already heap-owned behind DavFile trait objects.
 #[allow(clippy::large_enum_variant)]
 enum TelegramDavFile {
+    ReadEncrypted {
+        file: Box<EncryptedRead>,
+        position: u64,
+        metadata: DavMetadata,
+    },
     Read {
         account: AccountGuard,
         client: grammers_client::Client,
@@ -1303,6 +1418,7 @@ enum TelegramDavFile {
 impl TelegramDavFile {
     fn account(&self) -> &AccountGuard {
         match self {
+            Self::ReadEncrypted { file, .. } => &file.account,
             Self::Read { account, .. } | Self::Write { account, .. } => account,
         }
     }
@@ -1311,6 +1427,7 @@ impl TelegramDavFile {
 impl fmt::Debug for TelegramDavFile {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ReadEncrypted { .. } => formatter.write_str("TelegramDavFile::ReadEncrypted"),
             Self::Read { position, .. } => formatter
                 .debug_struct("TelegramDavFile::Read")
                 .field("position", position)
@@ -1348,6 +1465,10 @@ impl DavFile for TelegramDavFile {
         Box::pin(async move {
             self.account().validate().map_err(|_| FsError::Forbidden)?;
             let metadata = match self {
+                Self::ReadEncrypted { file, metadata, .. } => {
+                    file.validate()?;
+                    metadata.clone()
+                }
                 Self::Read { metadata, .. } | Self::Write { metadata, .. } => metadata.clone(),
             };
             Ok(Box::new(metadata) as Box<dyn DavMetaData>)
@@ -1379,6 +1500,9 @@ impl DavFile for TelegramDavFile {
 
     fn read_bytes(&mut self, count: usize) -> FsFuture<'_, Bytes> {
         Box::pin(async move {
+            if let Self::ReadEncrypted { file, position, .. } = self {
+                return file.read(position, count).await;
+            }
             let Self::Read {
                 account,
                 client,
@@ -1399,7 +1523,10 @@ impl DavFile for TelegramDavFile {
             let wanted = remaining.min(count as u64) as usize;
             let mut reservation = BandwidthReservation::download(bandwidth.clone(), wanted as u64)
                 .map_err(|_| FsError::InsufficientStorage)?;
-            let bytes = read_media_range(client, media, *position, wanted).await?;
+            let bytes = read_media_range(client, media, *position, wanted, || {
+                account.validate().map_err(|_| FsError::Forbidden)
+            })
+            .await?;
             network
                 .pacer
                 .wait(
@@ -1424,6 +1551,15 @@ impl DavFile for TelegramDavFile {
         Box::pin(async move {
             self.account().validate().map_err(|_| FsError::Forbidden)?;
             match self {
+                Self::ReadEncrypted {
+                    file,
+                    position,
+                    metadata,
+                } => {
+                    file.validate()?;
+                    *position = checked_seek(*position, metadata.len, seek)?;
+                    Ok(*position)
+                }
                 Self::Read {
                     position, metadata, ..
                 } => {
@@ -1509,14 +1645,25 @@ impl DavMetaData for DavMetadata {
 }
 
 struct TelegramDavDirEntry {
+    access: Option<(Consent, Exposure)>,
     account: AccountGuard,
     name: Vec<u8>,
     metadata: DavMetadata,
 }
 
+impl TelegramDavDirEntry {
+    fn validate(&self) -> FsResult<()> {
+        self.account.validate().map_err(|_| FsError::Forbidden)?;
+        if let Some((state, access)) = &self.access {
+            access.validate(state)?;
+        }
+        Ok(())
+    }
+}
+
 impl DavDirEntry for TelegramDavDirEntry {
     fn name(&self) -> Vec<u8> {
-        if self.account.validate().is_ok() {
+        if self.validate().is_ok() {
             self.name.clone()
         } else {
             Vec::new()
@@ -1526,7 +1673,7 @@ impl DavDirEntry for TelegramDavDirEntry {
     fn metadata(&self) -> FsFuture<'_, Box<dyn DavMetaData>> {
         let metadata = self.metadata.clone();
         Box::pin(async move {
-            self.account.validate().map_err(|_| FsError::Forbidden)?;
+            self.validate()?;
             Ok(Box::new(metadata) as Box<dyn DavMetaData>)
         })
     }
@@ -1534,12 +1681,12 @@ impl DavDirEntry for TelegramDavDirEntry {
 
 pub fn build_handler(fs: TelegramDavFs, token_hash: String) -> (DavHandler, WebDavAuth) {
     let handler = DavHandler::builder()
-        .filesystem(Box::new(fs))
+        .filesystem(Box::new(fs.clone()))
         .locksystem(MemLs::new())
         .principal("telegram-drive-webdav")
         .read_buf_size(READ_CHUNK_SIZE as usize)
         .build_handler();
-    (handler, WebDavAuth { token_hash })
+    (handler, WebDavAuth { fs, token_hash })
 }
 
 /// Serve WebDAV on an already bound loopback listener.
@@ -1565,11 +1712,12 @@ pub fn serve(
 
 pub async fn webdav_handler(
     request: DavRequest,
+    req: actix_web::HttpRequest,
     handler: web::Data<DavHandler>,
     auth: web::Data<WebDavAuth>,
 ) -> Either<DavResponse, HttpResponse> {
     let original_path = request.request.uri().path().to_string();
-    let Some((token, _relative_path)) = split_authenticated_path(&original_path) else {
+    let Some((token, relative_path)) = split_authenticated_path(&original_path) else {
         return Either::Right(HttpResponse::NotFound().finish());
     };
     if !crate::commands::webdav_settings::verify_token(token, &auth.token_hash) {
@@ -1597,12 +1745,74 @@ pub async fn webdav_handler(
         }
     }
 
+    let generation = auth.fs.generation();
+    if generation.is_none() && auth.fs.consent.is_some() {
+        return Either::Right(HttpResponse::Forbidden().finish());
+    }
+    // dav-server can process Overwrite on the destination before invoking
+    // the source's copy/rename. Check both first to avoid side effects.
+    if auth.fs.write_enabled
+        && matches!(
+            request.request.method().as_str(),
+            "PUT" | "DELETE" | "COPY" | "MOVE"
+        )
+    {
+        let target = request
+            .request
+            .headers()
+            .get("destination")
+            .and_then(|value| value.to_str().ok())
+            .and_then(destination_path)
+            .and_then(split_authenticated_path)
+            .map(|(_, path)| path);
+        for encoded in [Some(relative_path), target].into_iter().flatten() {
+            let Some(path) = DavPath::new(encoded)
+                .ok()
+                .and_then(|path| dav_path_string(&path).ok())
+            else {
+                return Either::Right(HttpResponse::BadRequest().finish());
+            };
+            if path_segments(&path).len() == 2
+                && auth
+                    .fs
+                    .with_account(auth.fs.preflight_mutation(&path))
+                    .await
+                    .is_err()
+            {
+                return Either::Right(HttpResponse::Forbidden().finish());
+            }
+        }
+    }
+    if generation != auth.fs.generation() {
+        return Either::Right(HttpResponse::Forbidden().finish());
+    }
     // Keep the authenticated prefix in the request and let dav-server strip it.
     // This makes every href in PROPFIND/LOCK responses include /dav/<token>/,
     // which Finder and Explorer require when following child resources.
     let prefix = format!("/dav/{token}");
     let config = DavHandler::builder().strip_prefix(prefix);
-    Either::Left(handler.handle_with(config, request.request).await.into())
+    let response: DavResponse = handler.handle_with(config, request.request).await.into();
+    if let (Some(consent), Some(generation)) = (&auth.fs.consent, generation) {
+        use actix_web::Responder;
+        if Some(generation) != consent.generation() {
+            return Either::Right(HttpResponse::Forbidden().finish());
+        }
+        let mut response = response.respond_to(&req);
+        response.headers_mut().insert(
+            actix_web::http::header::CACHE_CONTROL,
+            actix_web::http::header::HeaderValue::from_static("private, no-store"),
+        );
+        return Either::Right(
+            response
+                .map_body(|_, body| encrypted::VaultBody {
+                    consent: consent.clone(),
+                    generation,
+                    body,
+                })
+                .map_into_boxed_body(),
+        );
+    }
+    Either::Left(response)
 }
 
 fn destination_path(destination: &str) -> Option<&str> {
@@ -1772,6 +1982,7 @@ async fn read_media_range(
     media: &Media,
     start: u64,
     count: usize,
+    validate: impl Fn() -> FsResult<()>,
 ) -> FsResult<Bytes> {
     let aligned_start = (start / CDN_ALIGNMENT) * CDN_ALIGNMENT;
     let skip_chunks = (aligned_start / READ_CHUNK_SIZE as u64) as i32;
@@ -1782,6 +1993,7 @@ async fn read_media_range(
     }
     let mut output = Vec::with_capacity(count);
     while output.len() < count {
+        validate()?;
         let Some(chunk) = downloader
             .next()
             .await

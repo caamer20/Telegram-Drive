@@ -1,5 +1,6 @@
 import { HardDrive, Key, Copy, Check, RefreshCw, Info, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { SettingsRow, SettingsToggle } from '../SettingsControls';
 import { useWebDavSettingsTab } from './useWebDavSettingsTab';
 
 export default function WebDavSettingsTab({ openAccessInfo }: { openAccessInfo: () => void }) {
@@ -7,7 +8,7 @@ export default function WebDavSettingsTab({ openAccessInfo }: { openAccessInfo: 
     const {
         webDavSettings, webDavPort, setWebDavPort, webDavLoading, webDavGenerating,
         generatedWebDavUrl, webDavUrlCopied, generateWebDavLink, handleWebDavToggle,
-        handleWebDavPortApply, handleWebDavWriteToggle, handleCopyWebDavUrl
+        handleWebDavPortApply, handleWebDavWriteToggle, handleEncryptedAccess, handleCopyWebDavUrl
     } = useWebDavSettingsTab();
 
     return (
@@ -101,6 +102,17 @@ export default function WebDavSettingsTab({ openAccessInfo }: { openAccessInfo: 
                             <span className={`absolute start-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${webDavSettings.write_enabled ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'}`} />
                         </button>
                     </div>
+
+                    <SettingsRow
+                        title={t('settings.webdav_unlocked')}
+                        description={t('settings.webdav_unlocked_help')}
+                        control={<SettingsToggle
+                            label={t('settings.webdav_unlocked')}
+                            checked={webDavSettings.expose_unlocked_encrypted === true}
+                            disabled={webDavLoading || webDavGenerating}
+                            onChange={handleEncryptedAccess}
+                        />}
+                    />
 
                     <div className="space-y-3 rounded-lg bg-telegram-hover/50 p-3">
                         <div className="flex items-center justify-between gap-3">

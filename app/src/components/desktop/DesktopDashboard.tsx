@@ -1,5 +1,5 @@
 import { clearImageMemoryCaches } from '../../services/imagePreviewCache';
-import { sourceFolder } from '../../services/fileIdentity';
+import { renameKind, sourceFolder } from '../../services/fileIdentity';
 import { lazy, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { ORGANIZE_FILES_EVENT } from '../../services/workspace';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -191,6 +191,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             fileLoadScopeRef.current.generation++;
             fileLoadSequenceRef.current++;
             setPreviewFile(file => file?.encryption_state === 'encrypted_unlocked' ? null : file);
+            setRenameRequest(request => request && renameKind(request.file) === 'alias' ? null : request);
             setMoveRequest(null);
             setFolderSyncProgress({ active: false, count: 0 });
             void queryClient.cancelQueries({ queryKey: ['files'] }).then(() => {
@@ -547,6 +548,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
 
     const handleRename = useCallback((file: TelegramFile) => {
         if (!accountId || !captureMutationScope()()) return;
+        if (!renameKind(file)) return;
         setRenameRequest({ ownerId: accountId, file: { ...file, folder_id: sourceFolder(file, activeFolderId) } });
     }, [accountId, activeFolderId, captureMutationScope]);
 
@@ -1301,6 +1303,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             {renameFileTarget && (
                 <LazyFeatureBoundary><LazyRenameFileModal
                     fileName={renameFileTarget.name}
+                    localOnly={renameKind(renameFileTarget) === 'alias'}
                     onRename={handleRenameSubmit}
                     onClose={() => setRenameRequest(current => current === renameRequest ? null : current)}
                 /></LazyFeatureBoundary>

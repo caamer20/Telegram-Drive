@@ -2,6 +2,7 @@
 //!
 //! The protocol drives production storage, crypto and loopback HTTP services.
 //! It does not simulate a Tauri window or claim authenticated Telegram coverage.
+pub(crate) mod encrypted_moves;
 mod offline_resume;
 mod organization;
 mod profiles;
@@ -252,7 +253,7 @@ async fn persist_settings_concurrently(
 ) -> Result<Value, String> {
     use crate::commands::{api_settings, supporter, webdav_settings};
     api_settings::cmd_update_api_settings(false, 8550, app.clone()).await?;
-    webdav_settings::cmd_update_webdav_settings(false, 8551, false, app.clone()).await?;
+    webdav_settings::cmd_update_webdav_settings(false, 8551, false, None, app.clone()).await?;
     #[cfg(unix)]
     {
         // Model older permissive settings even on hosts with a strict umask.
@@ -1673,6 +1674,7 @@ impl Driver {
             | "notification_transition"
             | "notification_replay"
             | "notification_deliveries" => self.dispatch_notifications(request).await,
+            "encrypted_move_fixture" => Box::pin(self.encrypted_move_fixture(request)).await,
             "profile_fixture" => Box::pin(self.profile_fixture(request)).await,
             "workspace_suspend"
             | "workspace_resume"
@@ -1824,6 +1826,7 @@ impl Driver {
             | "integration_enqueue_url"
             | "integration_rotate"
             | "integration_enable"
+            | "integration_webdav_read"
             | "integration_file_mutation"
             | "integration_revoke"
             | "start_api"
@@ -4591,6 +4594,7 @@ impl Driver {
             | "integration_enqueue_url"
             | "integration_rotate"
             | "integration_enable"
+            | "integration_webdav_read"
             | "integration_file_mutation"
             | "integration_revoke" => {
                 use crate::commands::{api_settings, webdav_settings};
@@ -4607,6 +4611,9 @@ impl Driver {
                     return Err("Integration profile must resolve inside the fixture".into());
                 }
                 match text(&request, "command")? {
+                    "integration_webdav_read" => Ok(
+                        json!({"settings":webdav_settings::cmd_get_webdav_settings(app).await?, "data":data}),
+                    ),
                     "integration_prepare" => {
                         std::fs::create_dir_all(&data).map_err(error)?;
                         std::fs::copy(root.join("telegram.session"), data.join("telegram.session"))
@@ -4738,7 +4745,7 @@ impl Driver {
                                     None,
                                     name.to_owned(),
                                     app.state(),
-                                    app.state(),
+                                    Some(false),
                                     app.clone(),
                                     Some(owner),
                                 )
@@ -4791,7 +4798,11 @@ impl Driver {
                             )),
                             "dav" => Ok(json!(
                                 webdav_settings::cmd_update_webdav_settings(
-                                    enabled, port, false, app
+                                    enabled,
+                                    port,
+                                    false,
+                                    request["exposeUnlockedEncrypted"].as_bool(),
+                                    app
                                 )
                                 .await?
                             )),
@@ -4807,7 +4818,11 @@ impl Driver {
                 let address = listener.local_addr().map_err(error)?;
                 let staging = self.root.join("webdav-staging");
                 std::fs::create_dir_all(&staging).map_err(error)?;
-                let state = disconnected();
+                let state = if request["encryptedFixture"] == true {
+                    Arc::new(self.sync_app()?.state::<TelegramState>().inner().clone())
+                } else {
+                    disconnected()
+                };
                 if request["retainSession"] == true {
                     // Match a live runner's session lifetime, without a Telegram client.
                     let session = crate::workspace::open_session(&self.root).map_err(error)?;
@@ -4815,6 +4830,15 @@ impl Driver {
                     *state.session.lock().await = Some(session);
                     self.retained_sessions.push(state.clone());
                 }
+                let lifecycle = self
+                    .sync_app
+                    .as_ref()
+                    .and_then(|app| {
+                        app.try_state::<crate::WebDavServerLifecycle>()
+                            .map(|l| l.0.clone())
+                    })
+                    .unwrap_or_else(crate::server_lifecycle::LocalServerLifecycle::new);
+                let generation = lifecycle.request_restart();
                 let filesystem = crate::webdav::TelegramDavFs::new(
                     state,
                     self.bandwidth.clone(),
@@ -4824,7 +4848,13 @@ impl Driver {
                     self.root.clone(),
                 )
                 .with_remote_error(request["remoteError"].as_str().map(str::to_string))
-                .with_catalog_fixture(request["catalogFixture"] == true);
+                .with_catalog_fixture(request["catalogFixture"] == true)
+                .with_unlocked_encrypted(
+                    self.crypto.clone(),
+                    request["exposeUnlockedEncrypted"] == true,
+                    lifecycle,
+                    generation,
+                );
                 self.webdav_filesystems.push(filesystem.clone());
                 let server = crate::webdav::serve(
                     listener,

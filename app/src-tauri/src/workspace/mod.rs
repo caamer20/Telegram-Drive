@@ -11,6 +11,7 @@ pub(crate) mod cache_core;
 pub mod cleanup;
 pub(crate) mod content_hash;
 pub mod device_cache;
+pub(crate) mod encrypted_alias;
 pub mod envelope_cache;
 pub(crate) mod pack_resume;
 pub mod packs;

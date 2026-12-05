@@ -495,6 +495,24 @@ impl<'a> InventoryMetadataReader<'a> {
                 } else if !info.remote_name.is_empty() && name == "TDENC2" {
                     name = info.remote_name.clone();
                 }
+                if enc_state == "encrypted_unlocked" {
+                    if let (Media::Document(doc), Some(key)) = (&doc, vault_key) {
+                        if let Some(alias) = crate::workspace::encrypted_alias::read(
+                            workspace_account,
+                            doc.id(),
+                            info,
+                            key,
+                        )
+                        .await?
+                        {
+                            ext = std::path::Path::new(&alias)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(str::to_owned);
+                            name = alias;
+                        }
+                    }
+                }
             } else if suspected_tdenc2 {
                 name = "Encrypted file".to_string();
                 mime = Some("application/octet-stream".to_string());

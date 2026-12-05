@@ -124,3 +124,81 @@ pub fn upsert_encrypted_file(
         .map_err(|error| CryptoError::internal(error.to_string()))?;
     Ok(())
 }
+
+/// Execute a complete batch on the initiating profile's connection.
+pub(crate) fn transaction(
+    conn: &sqlite::Connection,
+    action: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    conn.execute("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+    let result = action().and_then(|()| conn.execute("COMMIT").map_err(|e| e.to_string()));
+    if result.is_err() {
+        let _ = conn.execute("ROLLBACK");
+    }
+    result
+}
+
+/// Never claim a legacy row by folder and message alone. A fresh install
+/// might have no registry yet; reconstruct it from the bound remote header.
+pub(crate) fn ensure_source(
+    conn: &sqlite::Connection,
+    record: &EncryptedFileRecord,
+) -> Result<(), String> {
+    let mut row=conn.prepare("SELECT file_uuid, ciphertext_size, header_blob FROM encrypted_files WHERE folder_key=? AND message_id=?").map_err(|e|e.to_string())?;
+    row.bind((1, record.folder_key.as_str()))
+        .map_err(|e| e.to_string())?;
+    row.bind((2, i64::from(record.message_id)))
+        .map_err(|e| e.to_string())?;
+    if row.next().map_err(|e| e.to_string())? == sqlite::State::Done {
+        return upsert_encrypted_file(conn, record).map_err(|e| e.to_string());
+    }
+    if row.read::<Vec<u8>, _>(0).map_err(|e| e.to_string())? != record.file_uuid
+        || row.read::<i64, _>(1).map_err(|e| e.to_string())? != record.ciphertext_size as i64
+        || row
+            .read::<Option<Vec<u8>>, _>(2)
+            .map_err(|e| e.to_string())?
+            != record.header_blob
+    {
+        return Err("Registry conflict: the local entry belongs to a different envelope".into());
+    }
+    Ok(())
+}
+
+/// Preserve every stored field verbatim, including reconciliation timestamps.
+/// Explicit columns work with both new and ALTER TABLE migrated databases.
+pub(crate) fn clone_entry_for_move(
+    conn: &sqlite::Connection,
+    src_folder: &str,
+    src_msg: i32,
+    dst_folder: &str,
+    dst_msg: i32,
+) -> Result<(), String> {
+    const FIELDS:&str="file_uuid,envelope_version,cipher_suite,ciphertext_size,plaintext_size,remote_name,key_profile_id,protection_mode,metadata_protected,header_blob,header_sha256,record_state,reconciliation_state,created_at,last_verified_at";
+    let mut stmt=conn.prepare(format!("INSERT INTO encrypted_files (folder_key,message_id,{FIELDS}) SELECT ?,?,{FIELDS} FROM encrypted_files WHERE folder_key=? AND message_id=?")).map_err(|e|e.to_string())?;
+    stmt.bind((1, dst_folder)).map_err(|e| e.to_string())?;
+    stmt.bind((2, i64::from(dst_msg)))
+        .map_err(|e| e.to_string())?;
+    stmt.bind((3, src_folder)).map_err(|e| e.to_string())?;
+    stmt.bind((4, i64::from(src_msg)))
+        .map_err(|e| e.to_string())?;
+    stmt.next().map_err(|e| e.to_string())?;
+    if conn.change_count() != 1 {
+        return Err("Encrypted registry copy was not committed".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_entry(
+    conn: &sqlite::Connection,
+    src_folder: &str,
+    src_msg: i32,
+) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("DELETE FROM encrypted_files WHERE folder_key=? AND message_id=?")
+        .map_err(|e| e.to_string())?;
+    stmt.bind((1, src_folder)).map_err(|e| e.to_string())?;
+    stmt.bind((2, i64::from(src_msg)))
+        .map_err(|e| e.to_string())?;
+    stmt.next().map_err(|e| e.to_string())?;
+    Ok(())
+}

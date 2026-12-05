@@ -1,6 +1,6 @@
 use crate::api_catalog::{self, ApiFile, CatalogError};
 use crate::bandwidth::{BandwidthManager, BandwidthReservation};
-use crate::commands::fs::verify_forwarded_messages;
+use crate::commands::fs::{move_files, MoveFailure};
 use crate::commands::preview::THUMBNAIL_EXTS;
 use crate::commands::utils::{map_error, media_size, resolve_peer};
 use crate::commands::TelegramState;
@@ -75,6 +75,17 @@ fn json_error(code: &str, message: &str, status: u16) -> HttpResponse {
     HttpResponse::build(actix_web::http::StatusCode::from_u16(status).unwrap()).json(body)
 }
 
+fn move_failure(error: MoveFailure) -> HttpResponse {
+    let status = match error.code {
+        "PEER_ERROR" | "INVALID_FILE_IDS" => 400,
+        "MESSAGE_NOT_FOUND" => 404,
+        "ENCRYPTION_STATE_UNKNOWN" => 503,
+        "MOVE_COPY_INCOMPLETE" | "FETCH_ERROR" => 502,
+        _ => 500,
+    };
+    json_error(error.code, &error.message, status)
+}
+
 async fn api_registered_encrypted(
     account: &crate::workspace::AccountGuard,
     client: &grammers_client::Client,
@@ -84,10 +95,8 @@ async fn api_registered_encrypted(
 ) -> Result<bool, String> {
     account.validate()?;
     let peer = resolve_peer(client, folder_id, &state.peer_cache).await?;
-    let message = client
-        .get_messages_by_id(peer, &[message_id])
-        .await
-        .map_err(|error| error.to_string())?
+    let message = crate::commands::fs::mutation_messages(client, &peer, &[message_id])
+        .await?
         .into_iter()
         .flatten()
         .next()
@@ -762,6 +771,14 @@ struct BulkResponse {
     count: usize,
 }
 
+fn bulk_folder(value: Option<&serde_json::Value>) -> Result<Option<i64>, Box<HttpResponse>> {
+    match value {
+        None => Ok(None),
+        Some(serde_json::Value::String(text)) => folder_scope(Some(text)).map(Option::flatten),
+        Some(other) => folder_scope(Some(&other.to_string())).map(Option::flatten),
+    }
+}
+
 fn parse_bulk_file_ids(values: &[serde_json::Value]) -> Result<Vec<i32>, String> {
     if values.is_empty() {
         return Err("Select at least one file".to_string());
@@ -902,6 +919,7 @@ async fn api_bulk_files(
     api_state: web::Data<ApiState>,
     net_config: web::Data<Arc<NetworkConfig>>,
     cache_dirs: web::Data<CacheDirs>,
+    database: web::Data<crate::db::DbConnection>,
 ) -> impl Responder {
     if let Err(e) = check_auth(&req, &api_state) {
         return *e;
@@ -921,35 +939,20 @@ async fn api_bulk_files(
         Err(error) => return json_error("INVALID_FILE_IDS", &error, 400),
     };
 
-    let source_folder: Option<i64> = body.folder_id.as_ref().and_then(|val| {
-        if let Some(i) = val.as_i64() {
-            Some(i)
-        } else if let Some(s) = val.as_str() {
-            s.parse::<i64>().ok()
-        } else {
-            None
-        }
-    });
+    let source_folder = match bulk_folder(body.folder_id.as_ref()) {
+        Ok(id) => id,
+        Err(error) => return *error,
+    };
+    let target_folder = match bulk_folder(body.payload.as_ref().and_then(|p| p.folder_id.as_ref())) {
+        Ok(id) => id,
+        Err(error) => return *error,
+    };
 
-    let target_folder: Option<i64> = body
-        .payload
-        .as_ref()
-        .and_then(|p| p.folder_id.as_ref())
-        .and_then(|val| {
-            if let Some(i) = val.as_i64() {
-                Some(i)
-            } else if let Some(s) = val.as_str() {
-                s.parse::<i64>().ok()
-            } else {
-                None
-            }
-        });
-
-    if body.action != "delete" {
+    if !matches!(body.action.as_str(), "delete"|"move") {
         for message_id in &ids {
             match api_registered_encrypted(&account, &client, tg_state.get_ref(), source_folder, *message_id).await {
                 Ok(false) => {},
-                Ok(true) => return json_error("ENCRYPTED_BULK_ACTION_UNAVAILABLE", "This bulk action is disabled for encrypted files until registry-safe handling is available", 409),
+                Ok(true) => return json_error("ENCRYPTED_BULK_ACTION_UNAVAILABLE", "This bulk action is unavailable for encrypted files", 409),
                 Err(error) => return json_error("ENCRYPTION_STATE_UNKNOWN", &error, 503),
             }
         }
@@ -983,52 +986,9 @@ async fn api_bulk_files(
             );
         }
         "move" => {
-            let source_peer = match resolve_peer(&client, source_folder, &tg_state.peer_cache).await
-            {
-                Ok(p) => p,
-                Err(e) => return json_error("PEER_ERROR", &e, 400),
-            };
-            let target_peer = match resolve_peer(&client, target_folder, &tg_state.peer_cache).await
-            {
-                Ok(p) => p,
-                Err(e) => return json_error("PEER_ERROR", &e, 400),
-            };
             if source_folder != target_folder {
-                if let Some(error) = api_scope_error(&account) { return error; }
-            let forwarded = match client
-                    .forward_messages(&target_peer, &ids, &source_peer)
-                    .await
-                {
-                    Ok(messages) => messages,
-                    Err(e) => {
-                        return json_error(
-                            "MOVE_FORWARD_FAILED",
-                            &format!("Forward failed: {}", e),
-                            500,
-                        )
-                    }
-                };
-                if let Err(error) = crate::file_inventory::changed(&account, target_folder, &[]) {
-                    return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
-                }
-                if let Err(error) = verify_forwarded_messages(&ids, &forwarded) {
-                    return json_error("MOVE_COPY_INCOMPLETE", &error, 502);
-                }
-                if let Some(error) = api_scope_error(&account) { return error; }
-            if let Err(e) = client.delete_messages(&source_peer, &ids).await {
-                    return json_error(
-                        "MOVE_DELETE_FAILED",
-                        &format!("Delete original failed: {}", e),
-                        500,
-                    );
-                }
-
-                // Clean up stale thumbnail and preview caches for the old message IDs.
-                let changes = ids.iter().zip(forwarded.iter().flatten()).map(|(message, forwarded)| crate::workspace::remote_changes::Change::Move {
-                    source: source_folder, message: *message, target: target_folder, new_message: forwarded.id(),
-                }).collect();
-                if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(&account, changes).await {
-                    return json_error("LOCAL_UPDATE_FAILED", &error, 500);
+                if let Err(error) = move_files(&account, &client, tg_state.get_ref(), database.get_ref(), source_folder, target_folder, &ids).await {
+                    return move_failure(error);
                 }
                 // After a move (forward+delete), messages get new IDs in the target folder,
                 // so any cached thumbnails/previews under the old IDs are orphaned.
@@ -1442,6 +1402,7 @@ async fn api_update_file(
     tg_state: web::Data<Arc<TelegramState>>,
     api_state: web::Data<ApiState>,
     cache_dirs: web::Data<CacheDirs>,
+    database: web::Data<crate::db::DbConnection>,
 ) -> impl Responder {
     if let Err(e) = check_auth(&req, &api_state) {
         return *e;
@@ -1457,146 +1418,150 @@ async fn api_update_file(
             Err(error) => return json_error("ACCOUNT_UNAVAILABLE", &error, 503),
         };
     let response = async {
-    // Reconcile the two mutation scopes even if a remote reply is uncertain.
-    if let Err(error) = crate::file_inventory::changed(&account, body.source_folder_id, &[message_id]) {
-        return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
-    }
-    if let Some(target) = body.folder_id {
-        if let Err(error) = crate::file_inventory::changed(&account, Some(target), &[]) {
+        // Reconcile the two mutation scopes even if a remote reply is uncertain.
+        if let Err(error) =
+            crate::file_inventory::changed(&account, body.source_folder_id, &[message_id])
+        {
             return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
         }
-    }
-    match api_registered_encrypted(&account, &client, tg_state.get_ref(), body.source_folder_id, message_id).await {
-        Ok(true) => return json_error(
-            "ENCRYPTED_UPDATE_UNAVAILABLE",
-            "Encrypted rename/move through the local API is disabled until authenticated metadata and registry updates are supported",
-            409,
-        ),
-        Ok(false) => {}
-        Err(error) => return json_error("ENCRYPTION_STATE_UNKNOWN", &error, 503),
-    }
-
-
-
-    // Rename first — edits the original message's caption so the
-    // updated name is carried over if a move (forward) follows.
-    if let Some(ref new_name) = body.name {
-        let rename_peer =
-            match resolve_peer(&client, body.source_folder_id, &tg_state.peer_cache).await {
-                Ok(p) => p,
-                Err(e) => return json_error("PEER_ERROR", &e, 400),
-            };
-
-        // Verify the message exists before attempting to edit it.
-        // This avoids a cryptic MESSAGE_ID_INVALID RPC error when the message
-        // was moved or deleted since the file list was loaded.
-        let messages = match client.get_messages_by_id(&rename_peer, &[message_id]).await {
-            Ok(msgs) => msgs,
-            Err(e) => {
-                return json_error(
-                    "FETCH_ERROR",
-                    &format!("Failed to fetch message for rename: {}", e),
-                    500,
-                )
-            }
-        };
-        if messages.iter().flatten().next().is_none() {
-            return json_error(
-                "MESSAGE_NOT_FOUND",
-                &format!(
-                    "Message {} not found in folder {:?}. The file may have been moved or deleted. Please refresh.",
-                    message_id, body.source_folder_id
-                ),
-                404,
-            );
-        }
-
-        let input_peer = match peer_to_input_peer(&rename_peer) {
-            Ok(ip) => ip,
-            Err(e) => return json_error("PEER_CONVERT_ERROR", &e, 400),
-        };
-
-        if let Some(error) = api_scope_error(&account) { return error; }
-        if let Err(e) = client
-            .invoke(&tl::functions::messages::EditMessage {
-                peer: input_peer,
-                id: message_id,
-                no_webpage: false,
-                invert_media: false,
-                message: Some(new_name.clone()),
-                media: None,
-                reply_markup: None,
-                entities: None,
-                schedule_date: None,
-                quick_reply_shortcut_id: None,
-                schedule_repeat_period: None,
-            })
-            .await
-        {
-            return json_error("RENAME_FAILED", &e.to_string(), 500);
-        }
-        if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(&account, vec![crate::workspace::remote_changes::Change::Rename {
-            folder: body.source_folder_id, message: message_id, name: new_name.clone(),
-        }]).await {
-            return json_error("LOCAL_UPDATE_FAILED", &error, 500);
-        }
-    }
-
-    if let Some(target_folder_id) = body.folder_id {
-        let source_folder_id = body.source_folder_id;
-        if source_folder_id != body.folder_id {
-            let source_peer =
-                match resolve_peer(&client, source_folder_id, &tg_state.peer_cache).await {
-                    Ok(p) => p,
-                    Err(e) => return json_error("SOURCE_PEER_ERROR", &e, 400),
-                };
-            let target_peer =
-                match resolve_peer(&client, Some(target_folder_id), &tg_state.peer_cache).await {
-                    Ok(p) => p,
-                    Err(e) => return json_error("TARGET_PEER_ERROR", &e, 400),
-                };
-
-            if let Some(error) = api_scope_error(&account) { return error; }
-            let forwarded = match client
-                .forward_messages(&target_peer, &[message_id], &source_peer)
-                .await
-            {
-                Ok(messages) => messages,
-                Err(e) => return json_error("MOVE_FORWARD_FAILED", &e.to_string(), 500),
-            };
-            if let Err(error) = crate::file_inventory::changed(&account, Some(target_folder_id), &[]) {
+        if let Some(target) = body.folder_id {
+            if let Err(error) = crate::file_inventory::changed(&account, Some(target), &[]) {
                 return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
             }
-            if let Err(error) = verify_forwarded_messages(&[message_id], &forwarded) {
-                return json_error("MOVE_COPY_INCOMPLETE", &error, 502);
-            }
-            if let Some(error) = api_scope_error(&account) { return error; }
-            if let Err(e) = client.delete_messages(&source_peer, &[message_id]).await {
-                return json_error("MOVE_DELETE_FAILED", &e.to_string(), 500);
+        }
+        if body.name.is_none() && body.folder_id.is_none() {
+            return json_error("INVALID_UPDATE", "Provide a name or target folder ID", 400);
+        }
+
+        // Rename first — edits the original message's caption so the
+        // updated name is carried over if a move (forward) follows.
+        if let Some(ref new_name) = body.name {
+            let rename_peer =
+                match resolve_peer(&client, body.source_folder_id, &tg_state.peer_cache).await {
+                    Ok(p) => p,
+                    Err(e) => return json_error("PEER_ERROR", &e, 400),
+                };
+
+            // Verify the message exists before attempting to edit it.
+            // This avoids a cryptic MESSAGE_ID_INVALID RPC error when the message
+            // was moved or deleted since the file list was loaded.
+            let messages =
+                match crate::commands::fs::mutation_messages(&client, &rename_peer, &[message_id])
+                    .await
+                {
+                    Ok(msgs) => msgs,
+                    Err(e) => {
+                        return json_error(
+                            "FETCH_ERROR",
+                            &format!("Failed to fetch message for rename: {}", e),
+                            500,
+                        )
+                    }
+                };
+            let Some(message) = messages.first().and_then(Option::as_ref) else {
+                return json_error("MESSAGE_NOT_FOUND", "Refresh the source folder", 404);
+            };
+            // A protected marker suffices to refuse even a corrupt envelope. No
+            // plaintext caption may be sent by a combined rename/move request.
+            if let Some(media) = message.media() {
+                use crate::crypto::policy::{ensure_plaintext_media, PlaintextError, PlaintextUse};
+                match ensure_plaintext_media(
+                    &account,
+                    &client,
+                    body.source_folder_id,
+                    message_id,
+                    &media,
+                    message.text(),
+                    PlaintextUse::Preview,
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(PlaintextError::Protected(_)) => {
+                        return json_error(
+                            "ENCRYPTED_UPDATE_UNAVAILABLE",
+                            "Encrypted names can only be changed locally in the unlocked app",
+                            409,
+                        )
+                    }
+                    Err(PlaintextError::Unknown(error)) => {
+                        return json_error("ENCRYPTION_STATE_UNKNOWN", &error, 503)
+                    }
+                }
             }
 
-            // Clean up stale thumbnail and preview caches for the old message ID
-            let changes = forwarded.iter().flatten().map(|forwarded| crate::workspace::remote_changes::Change::Move {
-                source: source_folder_id, message: message_id, target: Some(target_folder_id), new_message: forwarded.id(),
-            }).collect();
-            if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(&account, changes).await {
+            let input_peer = match peer_to_input_peer(&rename_peer) {
+                Ok(ip) => ip,
+                Err(e) => return json_error("PEER_CONVERT_ERROR", &e, 400),
+            };
+
+            if let Some(error) = api_scope_error(&account) {
+                return error;
+            }
+            if let Err(e) = client
+                .invoke(&tl::functions::messages::EditMessage {
+                    peer: input_peer,
+                    id: message_id,
+                    no_webpage: false,
+                    invert_media: false,
+                    message: Some(new_name.clone()),
+                    media: None,
+                    reply_markup: None,
+                    entities: None,
+                    schedule_date: None,
+                    quick_reply_shortcut_id: None,
+                    schedule_repeat_period: None,
+                })
+                .await
+            {
+                return json_error("RENAME_FAILED", &e.to_string(), 500);
+            }
+            if let Err(error) = crate::workspace::remote_changes::record_and_invalidate(
+                &account,
+                vec![crate::workspace::remote_changes::Change::Rename {
+                    folder: body.source_folder_id,
+                    message: message_id,
+                    name: new_name.clone(),
+                }],
+            )
+            .await
+            {
                 return json_error("LOCAL_UPDATE_FAILED", &error, 500);
             }
-            let source_folder_key = source_folder_id
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "home".to_string());
-            spawn_cache_cleanup(
-                account.clone(),
-                cache_dirs.thumbnail_dir.clone(),
-                cache_dirs.preview_dir.clone(),
-                vec![message_id],
-                source_folder_key,
-            );
         }
-    }
 
-    HttpResponse::Ok().json(serde_json::json!({ "success": true }))
-    }.await;
+        if let Some(target_folder_id) = body.folder_id {
+            let source_folder_id = body.source_folder_id;
+            if source_folder_id != body.folder_id {
+                if let Err(error) = move_files(
+                    &account,
+                    &client,
+                    tg_state.get_ref(),
+                    database.get_ref(),
+                    source_folder_id,
+                    Some(target_folder_id),
+                    &[message_id],
+                )
+                .await
+                {
+                    return move_failure(error);
+                }
+                let source_folder_key = source_folder_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "home".to_string());
+                spawn_cache_cleanup(
+                    account.clone(),
+                    cache_dirs.thumbnail_dir.clone(),
+                    cache_dirs.preview_dir.clone(),
+                    vec![message_id],
+                    source_folder_key,
+                );
+            }
+        }
+
+        HttpResponse::Ok().json(serde_json::json!({ "success": true }))
+    }
+    .await;
     account_response(&account, response)
 }
 

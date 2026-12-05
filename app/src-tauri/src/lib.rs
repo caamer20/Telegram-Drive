@@ -347,6 +347,8 @@ pub async fn restart_webdav_server(app: &tauri::AppHandle) -> Result<(), String>
         .state::<Arc<vpn_optimizer::NetworkConfig>>()
         .inner()
         .clone();
+    let crypto = app.state::<crypto::state::CryptoState>().inner().clone();
+    let expose = settings.expose_unlocked_encrypted;
     let webdav_account_root = app
         .path()
         .app_data_dir()
@@ -396,6 +398,12 @@ pub async fn restart_webdav_server(app: &tauri::AppHandle) -> Result<(), String>
                 write_enabled,
                 staging_dir,
                 webdav_account_root,
+            )
+            .with_unlocked_encrypted(
+                crypto,
+                expose,
+                lifecycle_for_thread.clone(),
+                generation,
             );
             log::info!("Starting WebDAV server on 127.0.0.1:{port}");
             let listener = match server_lifecycle::bind_loopback_with_retry(

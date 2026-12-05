@@ -283,7 +283,9 @@ Rename (edit description) or move a file.
 * **Method:** `PATCH`
 * **Auth Required:** Yes
 
-#### Request Body (All fields optional)
+For an encrypted file, set `folder_id` and omit `name`. Include `source_folder_id` when moving out of a folder. The vault can stay locked. A caption rename or combined rename and move returns `409 ENCRYPTED_UPDATE_UNAVAILABLE`. In the desktop app, an unlocked vault can store an encrypted display name for this device. This leaves the Telegram caption and TDENC2 bytes unchanged.
+
+#### Example for a standard file
 ```json
 {
   "name": "new_name.txt",
@@ -339,7 +341,7 @@ Retrieve total storage consumed, file counts, and breakdown by folders and MIME 
 ```
 
 #### Duplicate Files Finder
-List groups of files with identical uploaded filenames and sizes. A file renamed in Telegram Drive is still matched by the name it was uploaded with. The response header `X-Inventory-Complete` reports whether all folders were fully inspected.
+Groups with `match_kind: "exact_hash"` have verified plaintext content hashes and include `content_sha256`. Groups with `match_kind: "name_and_size"` are possible duplicates based on the uploaded name and size. A caption rename does not change the uploaded name. Encrypted content is never hashed. The response header `X-Inventory-Complete` reports whether all folders were fully inspected.
 * **URL:** `/storage/duplicates`
 * **Method:** `GET`
 
@@ -393,6 +395,9 @@ Download selected files as a zip archive. The selection is checked first (missin
 ```
 
 #### Bulk Move
+
+Single and bulk encrypted moves verify the forwarded documents and save the destination registry entries, envelope headers and any local aliases before removing the originals. An interrupted or refused move can leave copies in both locations. Inspect both folders before retrying.
+
 ```json
 {
   "action": "move",
@@ -411,7 +416,7 @@ Download selected files as a zip archive. The selection is checked first (missin
 - The API listens only on `127.0.0.1` and is intended for trusted software running on the same computer.
 - Treat the API key as a password. Any local process or user with the key can use the enabled operations.
 - Telegram Drive stores only a hash of the key and does not write the plaintext key to application logs.
-- Encrypted files fail closed wherever plaintext would be exposed or the envelope's record could be lost: download, thumbnail, media-info, rename, move, bulk move, and bulk archive return `409`, or `503` when the encryption state cannot be determined. Delete, bulk delete, and copy are permitted because they neither decrypt the file nor separate it from its record.
+- For encrypted files, download, thumbnail, media-info, caption rename and bulk archive return `409`. An unknown protection state fails closed. Delete, bulk delete, copy and verified moves are supported. The WebDAV opt-in does not enable plaintext REST downloads.
 - Every request acts for the account that was signed in when it started. If the account changes before the response is ready, the request returns `409 ACCOUNT_CHANGED` and no data from either account.
 - Telegram service limits, channel permissions, proxy/VPN settings, bandwidth limits, and flood waits still apply.
 - Folder Sync, WebDAV, and the REST API operate on the same Telegram channels. Allow one operation to finish before changing the same file through another integration.
@@ -441,6 +446,7 @@ The API returns standardized JSON error formats on failure:
 | `404` | `NOT_FOUND`, `MESSAGE_NOT_FOUND`, `ARCHIVE_FILE_MISSING` | No such file or route |
 | `409` | `ACCOUNT_CHANGED`, `ENCRYPTED_ROUTE_UNAVAILABLE`, `ENCRYPTED_UPDATE_UNAVAILABLE`, `ENCRYPTED_BULK_ACTION_UNAVAILABLE` | The account changed, or the operation is not available for an encrypted file |
 | `413` | `FILE_TOO_LARGE`, `ARCHIVE_TOO_LARGE` | Over a size limit |
+| `500` | `MOVE_FORWARD_FAILED`, `MOVE_DELETE_FAILED`, `LOCAL_UPDATE_FAILED` | Inspect both folders before retrying a move. A partial copy or deletion may have occurred. |
 | `502` | `FETCH_ERROR`, `ARCHIVE_DOWNLOAD_FAILED`, `ARCHIVE_DOWNLOAD_INCOMPLETE`, `MOVE_COPY_INCOMPLETE` | Telegram did not return a complete result; nothing partial is reported as complete |
 | `503` | `NOT_CONNECTED`, `ACCOUNT_UNAVAILABLE`, `ENCRYPTION_STATE_UNKNOWN` | The app is not connected or not signed in |
 

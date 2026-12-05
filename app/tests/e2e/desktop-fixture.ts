@@ -47,6 +47,7 @@ export async function desktopFixture(page: Page, options: {
   /** Persist the controlled native queue and its call history through document reload. */
   persistTransfersAcrossReload?: boolean;
   networkEnabled?: boolean;
+  protectedAlias?: boolean;
   platform?: 'windows' | 'android';
   isTelevision?: boolean;
 } = {}) {
@@ -106,6 +107,16 @@ export async function desktopFixture(page: Page, options: {
         for (const [id, listener] of listeners) if (listener.event === event) callbacks.get(listener.handler)?.({ id, event, payload });
       },
     };
+    // Omit the new flag until a user opts in, like a pre-upgrade settings file.
+    const webdav = {
+      enabled: options.networkEnabled ?? false, running: options.networkEnabled ?? false,
+      port: 14202, supported: true, token_set: true, write_enabled: true, last_error: null,
+    };
+    let alias = 'original-secret.txt';
+    let releaseAlias: (() => void) | undefined;
+    const aliasGate = new Promise<void>(resolve => { releaseAlias = resolve; });
+    const aliasControl = { hold: false, release: releaseAlias };
+    if (options.protectedAlias) Object.assign(state, { aliasControl });
     const profiles = {
       primary_owner: 101, active_owner: 101 as number | null,
       profiles: [
@@ -299,6 +310,19 @@ export async function desktopFixture(page: Page, options: {
             return pair;
           }
           if (['cmd_get_groups', 'cmd_get_cached_files', 'cmd_get_sync_jobs', 'cmd_list_shares', 'cmd_list_cached_files'].includes(command)) return [];
+          if (options.protectedAlias) {
+            if (command === 'cmd_get_file_activity') return [{
+              ...file(71, null), type: 'file', mime_type: 'text/plain', file_ext: 'txt',
+              name: state.vaultLocked ? 'Protected file.tdenc' : alias,
+              encryption_state: state.vaultLocked ? 'encrypted_locked' : 'encrypted_unlocked',
+            }];
+            if (command === 'cmd_rename_file') {
+              if (state.vaultLocked) throw new Error('VAULT_LOCKED');
+              alias = args.newName;
+              if (aliasControl.hold) await aliasGate;
+              return;
+            }
+          }
           if (command === 'cmd_get_file_activity') return [file(42, 9)];
           if (command === 'cmd_touch_file_inventory') return state.inventoryPresent;
           if (command === 'cmd_get_files') {
@@ -422,7 +446,12 @@ export async function desktopFixture(page: Page, options: {
             state.jobs=state.jobs.filter(job=>!ids.includes(job.id));for(const id of ids)state.emit('transfer-removed',id);return ids;
           }
           if (command === 'cmd_get_api_settings') return { enabled: options.networkEnabled ?? false, running: options.networkEnabled ?? false, port: 14201,key_set:true,last_error:null };
-          if (command === 'cmd_get_webdav_settings') return { enabled: options.networkEnabled ?? false, running: options.networkEnabled ?? false, port: 14202,supported:true,token_set:true,write_enabled:true,last_error:null };
+          if (command === 'cmd_get_webdav_settings') return structuredClone(webdav);
+          if (command === 'cmd_update_webdav_settings') {
+            Object.assign(webdav, { enabled: args.enabled, running: args.enabled, port: args.port, write_enabled: args.writeEnabled });
+            if (args.exposeUnlockedEncrypted !== undefined) Object.assign(webdav, { expose_unlocked_encrypted: args.exposeUnlockedEncrypted });
+            return structuredClone(webdav);
+          }
           if (command === 'cmd_get_offline_cache_status') return { files: [], total_bytes: 0, max_bytes: 1_000_000_000 };
           if (command === 'cmd_get_installation_info') return { managedByPackageManager: options.packageManaged ?? false, packageManager: options.packageManaged ? 'pacman' : null };
           if (command === 'plugin:updater|check') return state.update ? { rid: 100, currentVersion: '3.9.0', version: '3.9.6', body: 'Reliability update' } : null;

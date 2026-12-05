@@ -11,6 +11,10 @@ use std::{
 
 #[path = "native_e2e/archive_bounds.rs"]
 mod archive_bounds;
+#[path = "native_e2e/encrypted_dav.rs"]
+mod encrypted_dav;
+#[path = "native_e2e/encrypted_moves.rs"]
+mod encrypted_moves;
 #[path = "native_e2e/export_journal.rs"]
 mod export_journal;
 #[cfg(unix)]

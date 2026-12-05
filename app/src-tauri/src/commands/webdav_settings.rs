@@ -11,6 +11,8 @@ pub struct WebDavSettingsFile {
     pub enabled: bool,
     pub port: u16,
     pub write_enabled: bool,
+    #[serde(default)]
+    pub expose_unlocked_encrypted: bool,
     pub token_hash: Option<String>,
 }
 
@@ -20,6 +22,7 @@ impl Default for WebDavSettingsFile {
             enabled: false,
             port: DEFAULT_WEBDAV_PORT,
             write_enabled: false,
+            expose_unlocked_encrypted: false,
             token_hash: None,
         }
     }
@@ -31,6 +34,8 @@ pub struct WebDavSettingsResponse {
     pub enabled: bool,
     pub port: u16,
     pub write_enabled: bool,
+    #[serde(default)]
+    pub expose_unlocked_encrypted: bool,
     pub token_set: bool,
     pub running: bool,
     pub last_error: Option<String>,
@@ -80,6 +85,7 @@ fn response(app: &AppHandle, settings: WebDavSettingsFile) -> WebDavSettingsResp
         enabled: settings.enabled,
         port: settings.port,
         write_enabled: settings.write_enabled,
+        expose_unlocked_encrypted: settings.expose_unlocked_encrypted,
         token_set: settings.token_hash.is_some(),
         running,
         last_error,
@@ -113,6 +119,7 @@ pub async fn cmd_update_webdav_settings(
     enabled: bool,
     port: u16,
     write_enabled: bool,
+    expose_unlocked_encrypted: Option<bool>,
     app: AppHandle,
 ) -> Result<WebDavSettingsResponse, String> {
     if cfg!(any(target_os = "android", target_os = "ios")) {
@@ -127,12 +134,15 @@ pub async fn cmd_update_webdav_settings(
     if enabled && settings.token_hash.is_none() {
         return Err("Generate a WebDAV connection link before enabling the server".to_string());
     }
-    let changed = settings.enabled != enabled
+    let expose = expose_unlocked_encrypted.unwrap_or(settings.expose_unlocked_encrypted);
+    let changed = settings.expose_unlocked_encrypted != expose
+        || settings.enabled != enabled
         || settings.port != port
         || settings.write_enabled != write_enabled;
     settings.enabled = enabled;
     settings.port = port;
     settings.write_enabled = write_enabled;
+    settings.expose_unlocked_encrypted = expose;
     save_settings(&app, &settings)?;
     drop(write_guard);
 

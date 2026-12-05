@@ -111,6 +111,10 @@ export function FileExplorer({
         setContextMenu({ x: e.clientX, y: e.clientY, file });
     }, []);
 
+    // Drop stale actions (and any decrypted name) when a vault lock or
+    // inventory refresh removes the exact row that opened the menu.
+    if (contextMenu && !files.includes(contextMenu.file)) setContextMenu(null);
+
     const sortedFiles = useMemo(() => {
         return [...files].sort((a, b) => {
             let comparison = 0;

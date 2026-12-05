@@ -11,6 +11,7 @@ interface WebDavSettings {
     enabled: boolean;
     port: number;
     write_enabled: boolean;
+    expose_unlocked_encrypted?: boolean;
     token_set: boolean;
     running: boolean;
     last_error: string | null;
@@ -35,6 +36,7 @@ export function useWebDavSettingsTab() {
         enabled: false,
         port: 8551,
         write_enabled: false,
+        expose_unlocked_encrypted: false,
         token_set: false,
         running: false,
         last_error: null,
@@ -191,6 +193,41 @@ export function useWebDavSettingsTab() {
         }
     };
 
+    // Only this action sends exposeUnlockedEncrypted. Other updates must
+    // never re-enable exposure using a stale copy of the preference.
+    const handleEncryptedAccess = async () => {
+        const current = capture();
+        if (!current() || webDavLoading || !webDavSettings.supported) return;
+        const enable = webDavSettings.expose_unlocked_encrypted !== true;
+        if (enable) {
+            const accepted = await confirm({
+                title: t('settings.webdav_unlocked'),
+                message: t('settings.webdav_unlocked_help'),
+                confirmText: t('common.confirm'),
+                variant: 'danger',
+            });
+            if (!accepted || !current()) return;
+        }
+        setWebDavLoading(true);
+        try {
+            const updated = await invoke<WebDavSettings>('cmd_update_webdav_settings', {
+                enabled: webDavSettings.enabled,
+                port: webDavSettings.port,
+                writeEnabled: webDavSettings.write_enabled,
+                exposeUnlockedEncrypted: enable,
+            });
+            if (!current()) return;
+            setWebDavSettings(updated);
+            if (updated.last_error || (updated.expose_unlocked_encrypted === true) !== enable) {
+                toast.error(t('common.operation_failed'));
+            }
+        } catch {
+            if (current()) toast.error(t('common.operation_failed'));
+        } finally {
+            setWebDavLoading(false);
+        }
+    };
+
     const handleCopyWebDavUrl = async () => {
         const current = capture();
         if (!generatedWebDavUrl) return;
@@ -207,6 +244,6 @@ export function useWebDavSettingsTab() {
     return {
         webDavSettings, webDavPort, setWebDavPort, webDavLoading, webDavGenerating,
         generatedWebDavUrl, webDavUrlCopied, generateWebDavLink, handleWebDavToggle,
-        handleWebDavPortApply, handleWebDavWriteToggle, handleCopyWebDavUrl
+        handleWebDavPortApply, handleWebDavWriteToggle, handleEncryptedAccess, handleCopyWebDavUrl
     };
 }

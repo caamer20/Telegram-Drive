@@ -464,6 +464,7 @@
       "post": {
         "operationId": "bulkFiles",
         "summary": "Delete, move or archive several files",
+        "description": "Encrypted files support delete and move. A move verifies each forwarded document and records its recovery metadata at the destination before deleting the originals. If verification fails, inspect both locations before retrying. Archive refuses encrypted files.",
         "requestBody": {
           "required": true,
           "content": {
@@ -667,7 +668,7 @@
       "patch": {
         "operationId": "updateFile",
         "summary": "Rename or move a file",
-        "description": "Refused for encrypted files.",
+        "description": "To move an encrypted file, set folder_id and omit name. The vault can stay locked. The destination document and recovery metadata are verified before removing the original. Any encrypted caption rename, including a combined move and rename, returns 409 ENCRYPTED_UPDATE_UNAVAILABLE.",
         "parameters": [
           {
             "name": "message_id",

@@ -4,6 +4,7 @@ use crate::crypto::preparation::{self, Kind, Operation, Value};
 use crate::crypto::secret::{SecretBytes, SecretKey};
 use crate::crypto::vault::CryptoVault;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ pub type OperationHandle = u64;
 #[derive(Clone)]
 pub struct CryptoState {
     inner: Arc<Mutex<CryptoStateInner>>,
+    revision: Arc<AtomicU64>,
     auto_lock_changed: Arc<tokio::sync::Notify>,
     #[cfg(feature = "native-e2e")]
     prepare_gate: PrepareGate,
@@ -29,7 +31,6 @@ pub struct CryptoState {
 type PrepareGate = Arc<Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>>;
 
 struct CryptoStateInner {
-    revision: u64,
     vault: Box<dyn CryptoVault>,
     current_session: Option<UnlockSessionId>,
     sessions: HashMap<UnlockSessionId, SessionInfo>,
@@ -75,8 +76,8 @@ impl CryptoState {
     /// Create a new CryptoState with the given vault implementation.
     pub fn new(vault: Box<dyn CryptoVault>) -> Self {
         Self {
+            revision: Arc::new(AtomicU64::new(0)),
             inner: Arc::new(Mutex::new(CryptoStateInner {
-                revision: 0,
                 vault,
                 current_session: None,
                 sessions: HashMap::new(),
@@ -129,8 +130,14 @@ impl CryptoState {
         self.auto_lock_changed.notify_one();
     }
 
-    fn lock_inner(inner: &mut CryptoStateInner) {
-        inner.revision = inner.revision.wrapping_add(1);
+    /// Snapshot for revocable, in-memory views. Writers advance this under
+    /// the vault lock, including on automatic expiry and account changes.
+    pub fn vault_generation(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    fn lock_inner(&self, inner: &mut CryptoStateInner) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
         inner.vault.lock();
         inner.current_session = None;
         inner.sessions.clear();
@@ -155,7 +162,7 @@ impl CryptoState {
                 return Err(CryptoError::vault_locked());
             }
             (
-                inner.revision,
+                self.vault_generation(),
                 inner.current_session,
                 inner.vault.preparation_snapshot()?,
             )
@@ -179,7 +186,7 @@ impl CryptoState {
             .inner
             .lock()
             .map_err(|_| CryptoError::internal("Lock poisoned"))?;
-        if inner.revision != revision
+        if self.vault_generation() != revision
             || inner.current_session != session
             || (requires_unlocked && inner.locked)
         {
@@ -193,7 +200,7 @@ impl CryptoState {
                 .auto_lock_timeout
                 .is_some_and(|timeout| inner.last_activity.elapsed() >= timeout)
         {
-            Self::lock_inner(&mut inner);
+            self.lock_inner(&mut inner);
             drop(inner);
             crate::local_search::invalidate();
             self.signal_auto_lock_change();
@@ -215,12 +222,12 @@ impl CryptoState {
                 inner.current_session = Some(session_id);
                 inner.locked = false;
                 inner.vault = prepared.vault;
-                inner.revision = inner.revision.wrapping_add(1);
+                self.revision.fetch_add(1, Ordering::AcqRel);
                 Value::Session(session_id)
             }
             Kind::Change => {
                 inner.vault = prepared.vault;
-                inner.revision = inner.revision.wrapping_add(1);
+                self.revision.fetch_add(1, Ordering::AcqRel);
                 Value::Unit
             }
             Kind::Export | Kind::Verify => prepared.value,
@@ -271,7 +278,7 @@ impl CryptoState {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Self::lock_inner(&mut inner);
+        self.lock_inner(&mut inner);
         if let Some(mut vault) = next {
             vault.lock();
             inner.vault = vault;
@@ -578,7 +585,7 @@ impl CryptoState {
             return Err(CryptoError::vault_locked());
         }
         inner.vault.save_profile(profile_id, wrapping_key)?;
-        inner.revision = inner.revision.wrapping_add(1);
+        self.revision.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
@@ -631,7 +638,7 @@ impl CryptoState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.features = features;
-        inner.revision = inner.revision.wrapping_add(1);
+        self.revision.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Get feature flags.
@@ -706,7 +713,7 @@ impl CryptoState {
                 .auto_lock_timeout
                 .is_some_and(|timeout| inner.last_activity.elapsed() >= timeout);
         if due {
-            Self::lock_inner(&mut inner);
+            self.lock_inner(&mut inner);
         }
         drop(inner);
         if due {
@@ -731,7 +738,7 @@ impl CryptoState {
             .auto_lock_timeout
             .is_some_and(|timeout| inner.last_activity.elapsed() >= timeout);
         if auto_locked {
-            Self::lock_inner(&mut inner);
+            self.lock_inner(&mut inner);
         } else {
             inner.last_activity = Instant::now();
         }

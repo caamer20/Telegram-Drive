@@ -1,6 +1,6 @@
 import i18n from '../i18n';
 import { searchLocal } from '../services/localSearch';
-import { sourceFolder } from '../services/fileIdentity';
+import { renameKind, sourceFolder } from '../services/fileIdentity';
 import { useCallback, useRef } from 'react';
 import { useActionScope } from './useActionScope';
 import { showFileDialogFallback, pickWithFallback, sanitizeFilename } from '../utils';
@@ -97,11 +97,17 @@ export function useFileOperations(
         const id = file.id;
         const folderId = sourceFolder(file, activeFolderId);
         try {
-            await invoke('cmd_rename_file', { ownerId, messageId: id, folderId, newName });
+            const kind = renameKind(file);
+            if (!kind) return false;
+            await invoke('cmd_rename_file', { ownerId, messageId: id, folderId, newName, localOnly: kind === 'alias' });
             if (!isCurrent()) return false;
-            updateFileQueryData(queryClient, folderId, new Set([id]), item => ({ ...item, name: newName }), ownerId);
+            // A vault lock can arrive before this IPC reply. Only a fresh,
+            // authenticated listing may publish a protected display name.
+            if (kind === 'remote') {
+                updateFileQueryData(queryClient, folderId, new Set([id]), item => ({ ...item, name: newName }), ownerId);
+                toast.success(t('operations.renamed', { name: newName }));
+            }
             void invalidateOwnedFileQueries(queryClient, ownerId);
-            toast.success(t('operations.renamed',{name:newName}));
             return true;
         } catch (error) {
             if (isCurrent()) toast.error(userFacingError(error, t));

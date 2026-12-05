@@ -720,7 +720,7 @@ pub async fn execute(
                                                         Some(pair.channel_id),
                                                         path.clone(),
                                                         app.state::<TelegramState>(),
-                                                        app.state::<DbConnection>(),
+                                                        Some(false),
                                                         app.clone(),
                                                         Some(account.owner.to_string()),
                                                     )).await.map(|_| ())
