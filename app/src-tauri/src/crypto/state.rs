@@ -607,16 +607,20 @@ impl CryptoState {
         vault_passphrase: Option<&[u8]>,
         allow_key_replacement: bool,
         replace_existing: bool,
-    ) -> CryptoResult<()> {
-        self.run_vault_operation(Operation::Import {
-            bundle: bundle.to_vec(),
-            recovery: SecretBytes::from_slice(recovery_passphrase),
-            vault_passphrase: vault_passphrase.map(SecretBytes::from_slice),
-            allow_replacement: allow_key_replacement,
-            replace_existing,
-        })
-        .await?;
-        Ok(())
+    ) -> CryptoResult<UnlockSessionId> {
+        match self
+            .run_vault_operation(Operation::Import {
+                bundle: bundle.to_vec(),
+                recovery: SecretBytes::from_slice(recovery_passphrase),
+                vault_passphrase: vault_passphrase.map(SecretBytes::from_slice),
+                allow_replacement: allow_key_replacement,
+                replace_existing,
+            })
+            .await?
+        {
+            Value::Session(id) => Ok(id),
+            _ => Err(CryptoError::internal("Invalid import outcome")),
+        }
     }
     pub async fn change_vault_passphrase(
         &self,

@@ -4,7 +4,6 @@ use super::*;
 use crate::crypto::{
     envelope::{decrypt_reader::DecryptReader, range::chunk_ciphertext_offset, EnvelopeHeader},
     policy,
-    secret::SecretBytes,
     state::{CryptoState, UnlockSessionId},
 };
 use sha2::{Digest, Sha256};
@@ -253,7 +252,7 @@ pub(super) struct EncryptedRead {
     header: EnvelopeHeader,
     reader: DecryptReader,
     next_record: u32,
-    cache: Option<(u32, SecretBytes)>,
+    cache: Option<(u32, Bytes)>,
 }
 
 impl EncryptedRead {
@@ -330,7 +329,7 @@ impl EncryptedRead {
         if sequential {
             self.next_record += 1;
         }
-        self.cache = Some((i, SecretBytes::new(plain)));
+        self.cache = Some((i, Bytes::from_owner(plain)));
         Ok(())
     }
 
@@ -356,9 +355,12 @@ impl EncryptedRead {
             })
             .await
             .map_err(|_| FsError::Forbidden)?;
-        let data = self.cache.as_ref().ok_or(FsError::Forbidden)?.1.expose();
-        let bytes =
-            Bytes::copy_from_slice(data.get(start..start + wanted).ok_or(FsError::Forbidden)?);
+        let data = &self.cache.as_ref().ok_or(FsError::Forbidden)?.1;
+        let end = start
+            .checked_add(wanted)
+            .filter(|end| *end <= data.len())
+            .ok_or(FsError::Forbidden)?;
+        let bytes = data.slice(start..end);
         self.validate()?;
         *position += bytes.len() as u64;
         reservation.commit();

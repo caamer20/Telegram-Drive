@@ -385,7 +385,9 @@ impl Driver {
                     plaintext = Some(reader.feed(&body).map_err(error)?);
                     reader.finish().map_err(error)?;
                 }
-                Ok(json!({"name":file.name,"plaintext":plaintext,"caption":message.text()}))
+                Ok(
+                    json!({"name":file.name,"plaintext":plaintext.as_deref(),"caption":message.text()}),
+                )
             }
             _ => Err("Unknown encrypted move action".into()),
         }

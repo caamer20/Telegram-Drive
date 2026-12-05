@@ -293,7 +293,7 @@ pub fn recover_local(
         if n == 0 {
             break;
         }
-        let plain = Zeroizing::new(decoder.feed(&buf[..n]).map_err(|e| e.to_string())?);
+        let plain = decoder.feed(&buf[..n]).map_err(|e| e.to_string())?;
         out.write_all(&plain).map_err(io_error)?;
     }
     decoder.finish().map_err(|e| e.to_string())?;

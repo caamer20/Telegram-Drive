@@ -462,6 +462,7 @@ pub async fn cmd_import_vault_recovery(
     replace_existing: Option<bool>,
     allow_key_replacement: Option<bool>,
     crypto_state: State<'_, CryptoState>,
+    app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
     let mut recovery_passphrase = Zeroizing::new(recovery_passphrase);
     let mut vault_passphrase = vault_passphrase
@@ -511,7 +512,13 @@ pub async fn cmd_import_vault_recovery(
     bundle.zeroize();
     recovery_passphrase.zeroize();
     vault_passphrase.zeroize();
-    result
+    let session = result?;
+    // A lock or account switch can retire this session immediately after
+    // the import commits. Never advertise a retired credential as unlocked.
+    let _ = crypto_state.with_current_session(session, || {
+        let _ = app_handle.emit("vault-unlocked", "recovery_import");
+    });
+    Ok(())
 }
 
 /// Generate a recovery key (256-bit random, displayed to user).

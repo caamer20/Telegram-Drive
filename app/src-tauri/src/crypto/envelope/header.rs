@@ -426,7 +426,10 @@ impl EnvelopeHeader {
     }
 
     /// Verify the keyed header authenticator and decrypt authenticated metadata.
-    pub fn verify_and_decrypt_metadata(&self, dek: &SecretKey) -> CryptoResult<Vec<u8>> {
+    pub fn verify_and_decrypt_metadata(
+        &self,
+        dek: &SecretKey,
+    ) -> CryptoResult<zeroize::Zeroizing<Vec<u8>>> {
         let prefix = &self.raw_header[..policy::CORE_PREFIX_SIZE];
         let authenticated_tail = &self.raw_header[policy::CORE_HEADER_SIZE..];
         let header_key = kdf::derive_domain_key_32(dek.expose(), kdf::domains::HEADER_AUTH)?;
@@ -439,7 +442,7 @@ impl EnvelopeHeader {
             .map_err(|_| CryptoError::auth_failed())?;
 
         if self.encrypted_metadata.is_empty() {
-            return Ok(Vec::new());
+            return Ok(zeroize::Zeroizing::new(Vec::new()));
         }
         let slot_end = policy::CORE_HEADER_SIZE + self.core.key_slot_table_length as usize;
         let slot_bytes = &self.raw_header[policy::CORE_HEADER_SIZE..slot_end];
@@ -462,6 +465,7 @@ impl EnvelopeHeader {
                     aad: &aad,
                 },
             )
+            .map(zeroize::Zeroizing::new)
             .map_err(|_| CryptoError::auth_failed())
     }
 

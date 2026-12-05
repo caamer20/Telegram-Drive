@@ -9488,6 +9488,52 @@ fn encryption_beta_file_passphrase_upload_resumes_and_decrypts_without_a_vault()
 }
 
 #[test]
+fn tdenc2_recovery_emits_unlock_only_after_commit_and_never_revives_revoked_prompts() {
+    let fixture = Fixture::new();
+    let vectors = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-support/crypto-vectors");
+    for (source, target) in [
+        ("v3.9.8-vault.bin", "crypto.vault"),
+        ("v3.9.8-recovery.bin", "recovery.bundle"),
+        ("v3.9.8-envelope.tdenc", "document.tdenc"),
+    ] {
+        fixture.write(target, std::fs::read(vectors.join(source)).unwrap());
+    }
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"vault_unlock","passphrase":"public v3.9.8 vault fixture passphrase"}));
+    let token = app.ok(json!({"command":"vault_stage_and_lock"}));
+    let read = json!({"command":"read_envelope","source":"document.tdenc","destination":"revoked.bin","promptToken":token});
+    assert!(app.failure(read.clone()).contains("KeyRequired"));
+    let before = fixture.read("crypto.vault");
+    let pass = "public v3.9.8 recovery fixture passphrase";
+    let import = |password: &str, revoke: bool| json!({"command":"vault_import_command","passphrase":password,"vaultPassphrase":"replacement vault fixture passphrase","revoke":revoke});
+    for request in [
+        import("wrong recovery passphrase", false),
+        import(pass, true),
+    ] {
+        let reply = app.ok(request.clone());
+        assert!(reply["error"].is_string());
+        if request["revoke"] == true {
+            assert!(reply["error"].as_str().unwrap().contains("VAULT_CHANGED"));
+        }
+        assert_eq!(reply["locked"], true);
+        assert_eq!(reply["events"], json!([]));
+        assert_eq!(fixture.read("crypto.vault"), before);
+    }
+    let reply = app.ok(import(pass, false));
+    assert_eq!(reply["error"], Value::Null);
+    assert_eq!(reply["locked"], false);
+    assert_eq!(reply["events"], json!(["recovery_import"]));
+    assert!(app.failure(read).contains("KeyRequired"));
+    assert!(!fixture.path("revoked.bin").exists());
+    app.ok(
+        json!({"command":"read_envelope","source":"document.tdenc","destination":"recovered.bin"}),
+    );
+    let expected: Vec<u8> = (0..1_048_593).map(|i| (i % 251) as u8).collect();
+    assert_eq!(fixture.read("recovered.bin"), expected);
+    app.stop();
+}
+
+#[test]
 fn tdenc2_known_answers_survive_restart_and_recovery() {
     let fixture = Fixture::new();
     let vectors = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-support/crypto-vectors");

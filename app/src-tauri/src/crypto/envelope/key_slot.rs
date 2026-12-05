@@ -5,6 +5,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     XChaCha20Poly1305, XNonce,
 };
+use zeroize::Zeroizing;
 
 const SLOT_AAD_DOMAIN: &[u8] = b"telegram-drive:tdenc2:key-slot";
 
@@ -122,11 +123,12 @@ pub fn unwrap_dek(
                 aad: &aad,
             },
         )
+        .map(Zeroizing::new)
         .map_err(|_| CryptoError::wrong_key_or_corrupt())?;
     if plaintext.len() != 32 {
         return Err(CryptoError::wrong_key_or_corrupt());
     }
-    let mut dek = [0u8; 32];
+    let mut dek = Zeroizing::new([0u8; 32]);
     dek.copy_from_slice(&plaintext);
-    Ok(SecretKey::new(dek))
+    Ok(SecretKey::new(*dek))
 }

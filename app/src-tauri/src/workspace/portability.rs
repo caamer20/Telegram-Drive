@@ -497,7 +497,7 @@ pub async fn encrypt_bytes(plaintext: &[u8], passphrase: &[u8]) -> Result<Vec<u8
     let session = EncryptionSession::new_with_keys(
         plaintext.len() as u64,
         vec![slot],
-        Vec::new(),
+        Zeroizing::new(Vec::new()),
         dek,
         uuid,
         crypto::random::random_nonce_prefix(),
@@ -543,11 +543,9 @@ fn decrypt_bytes(bytes: &[u8], passphrase: &[u8]) -> Result<Zeroizing<Vec<u8>>> 
     let size = header.core.header_length as usize;
     let mut reader =
         DecryptReader::new(&bytes[..size], dek).map_err(|_| "ORGANIZATION_AUTH_FAILED")?;
-    let plaintext = Zeroizing::new(
-        reader
-            .feed(&bytes[size..])
-            .map_err(|_| "ORGANIZATION_AUTH_FAILED")?,
-    );
+    let plaintext = reader
+        .feed(&bytes[size..])
+        .map_err(|_| "ORGANIZATION_AUTH_FAILED")?;
     reader.finish().map_err(|_| "ORGANIZATION_AUTH_FAILED")?;
     Ok(plaintext)
 }

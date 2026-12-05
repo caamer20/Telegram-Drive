@@ -1848,6 +1848,8 @@ impl Driver {
             | "vault_lock"
             | "vault_change_passphrase"
             | "vault_export"
+            | "vault_import_command"
+            | "vault_stage_and_lock"
             | "vault_recover"
             | "vault_verify_recovery"
             | "vault_identity"
@@ -5202,6 +5204,72 @@ impl Driver {
                 std::fs::write(self.root.join("recovery.bundle"), bundle).map_err(error)?;
                 Ok(json!(true))
             }
+            "vault_stage_and_lock" => {
+                let app = self.sync_app()?.handle().clone();
+                let token = crate::crypto_commands::cmd_stage_file_passphrase(
+                    "private file fixture passphrase".into(),
+                    app.state(),
+                )
+                .await?;
+                crate::crypto_commands::cmd_lock_vault(app.state(), app.clone()).await?;
+                Ok(json!(token))
+            }
+            "vault_import_command" => {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                use tauri::Listener;
+                let app = self.sync_app()?.handle().clone();
+                let bundle = STANDARD
+                    .encode(std::fs::read(self.root.join("recovery.bundle")).map_err(error)?);
+                let pass = text(&request, "passphrase")?.to_owned();
+                let target = text(&request, "vaultPassphrase")?.to_owned();
+                let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let observed = events.clone();
+                let listener = app.listen("vault-unlocked", move |event| {
+                    observed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(event.payload().to_owned());
+                });
+                let import = crate::crypto_commands::cmd_import_vault_recovery(
+                    bundle,
+                    pass,
+                    Some(target),
+                    Some(true),
+                    Some(false),
+                    app.state(),
+                    app.clone(),
+                );
+                let result = if request["revoke"] == true {
+                    let started = self.root.join("recovery-import.started");
+                    let release = self.root.join("recovery-import.release");
+                    self.crypto
+                        .install_prepare_gate(started.clone(), release.clone());
+                    let revoke = async {
+                        tokio::time::timeout(Duration::from_secs(10), async {
+                            while !started.is_file() {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                        })
+                        .await
+                        .map_err(error)?;
+                        crate::crypto_commands::cmd_lock_vault(app.state(), app.clone()).await?;
+                        std::fs::write(release, b"continue").map_err(error)
+                    };
+                    let (result, revoked) = tokio::join!(import, revoke);
+                    revoked?;
+                    result
+                } else {
+                    import.await
+                };
+                app.unlisten(listener);
+                let payloads = events
+                    .lock()
+                    .map_err(error)?
+                    .iter()
+                    .map(|s| serde_json::from_str::<Value>(s).map_err(error))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(json!({"error":result.err(),"locked":self.crypto.is_locked(),"events":payloads}))
+            }
             "vault_recover" => {
                 let bundle = std::fs::read(self.root.join("recovery.bundle")).map_err(error)?;
                 self.crypto
@@ -6070,7 +6138,7 @@ impl Driver {
         let session = EncryptionSession::new_with_keys(
             size,
             vec![slot],
-            br#"{"schema_version":1,"original_name":"private-e2e-document.bin","mime_type":"application/octet-stream"}"#.to_vec(),
+            br#"{"schema_version":1,"original_name":"private-e2e-document.bin","mime_type":"application/octet-stream"}"#.to_vec().into(),
             dek,
             uuid,
             crypto::random::random_nonce_prefix(),
@@ -6220,9 +6288,13 @@ impl Driver {
         let destination = child(&self.root, text(request, "destination")?)?;
         let bytes = tokio::fs::read(source).await.map_err(error)?;
         let header = EnvelopeHeader::parse(&bytes).map_err(error)?;
-        let passphrase = request["filePassphrase"]
-            .as_str()
-            .map(|value| crypto::secret::SecretBytes::from_slice(value.as_bytes()));
+        let passphrase = if let Some(token) = request["promptToken"].as_u64() {
+            Some(self.crypto.consume_prompt_secret(token).map_err(error)?)
+        } else {
+            request["filePassphrase"]
+                .as_str()
+                .map(|value| crypto::secret::SecretBytes::from_slice(value.as_bytes()))
+        };
         let key = if passphrase.is_some() {
             self.crypto.get_current_wrapping_key().ok()
         } else {
@@ -6236,7 +6308,7 @@ impl Driver {
         .await?;
         let mut plaintext = Vec::new();
         for chunk in bytes[header.core.header_length as usize..].chunks(8191) {
-            plaintext.extend(decoder.feed(chunk).map_err(error)?);
+            plaintext.extend_from_slice(&decoder.feed(chunk).map_err(error)?);
         }
         decoder.finish().map_err(error)?;
         tokio::fs::write(destination, &plaintext)

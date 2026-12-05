@@ -1317,7 +1317,7 @@ where
             }
             let from = start.saturating_sub(plaintext_offset) as usize;
             let to = (end - plaintext_offset + 1).min(plaintext_length as u64) as usize;
-            yield Ok(web::Bytes::from(plaintext).slice(from..to));
+            yield Ok(web::Bytes::from_owner(plaintext).slice(from..to));
         }
     };
     let reservation = match crate::bandwidth::BandwidthReservation::download(

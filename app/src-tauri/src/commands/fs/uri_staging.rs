@@ -687,7 +687,8 @@ fn resumed_envelope_session(
         dek = Some(unwrapped);
     }
     let dek = dek?;
-    if !proof.matches(&dek) || header.verify_and_decrypt_metadata(&dek).ok()? != metadata_plaintext
+    if !proof.matches(&dek)
+        || header.verify_and_decrypt_metadata(&dek).ok()?.as_slice() != metadata_plaintext
     {
         return None;
     }
@@ -700,7 +701,7 @@ fn new_envelope_session(
     protection_mode: UploadProtectionMode,
     vault_key: Option<&SecretKey>,
     prompt_passphrase: Option<&SecretBytes>,
-    metadata_plaintext: Vec<u8>,
+    metadata_plaintext: zeroize::Zeroizing<Vec<u8>>,
 ) -> Result<EncryptionSession, String> {
     let dek = SecretKey::new(random::random_key());
     let file_uuid = random::random_uuid();
@@ -782,9 +783,9 @@ pub(crate) fn protected_metadata_bytes(
     path: &str,
     protect_metadata: bool,
     sync_path: Option<&str>,
-) -> Result<Vec<u8>, String> {
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     if !protect_metadata {
-        return Ok(Vec::new());
+        return Ok(zeroize::Zeroizing::new(Vec::new()));
     }
     let original_name = std::path::Path::new(path)
         .file_name()
@@ -796,6 +797,7 @@ pub(crate) fn protected_metadata_bytes(
         mime_type: inferred_mime_type(path),
         sync_path,
     })
+    .map(zeroize::Zeroizing::new)
     .map_err(|e| format!("Failed to encode protected metadata: {}", e))
 }
 
@@ -804,7 +806,7 @@ fn prepare_protected_envelope(
     protection_mode_name: &str,
     vault_key: Option<&SecretKey>,
     prompt_passphrase: Option<&SecretBytes>,
-    metadata_plaintext: Vec<u8>,
+    metadata_plaintext: zeroize::Zeroizing<Vec<u8>>,
     proof: Option<&SourceProof>,
 ) -> Result<(EncryptionSession, bool), String> {
     let protection_mode = UploadProtectionMode::parse(Some(protection_mode_name))?;
@@ -877,7 +879,7 @@ pub(crate) async fn protected_upload_stream_off_worker<R: tokio::io::AsyncRead +
     protection_mode_name: &str,
     vault_key: Option<&SecretKey>,
     prompt_passphrase: Option<&SecretBytes>,
-    metadata_plaintext: Vec<u8>,
+    metadata_plaintext: zeroize::Zeroizing<Vec<u8>>,
     proof: Option<SourceProof>,
 ) -> Result<ProtectedUploadStream<R>, String> {
     let mode = protection_mode_name.to_string();

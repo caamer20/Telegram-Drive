@@ -4,6 +4,7 @@ use crate::crypto::secret::SecretKey;
 use argon2::{Algorithm, Argon2, Params, Version};
 use hkdf::Hkdf;
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 /// Derive a 256-bit key from a passphrase using Argon2id.
 pub fn derive_passphrase_key(
@@ -26,19 +27,23 @@ pub fn derive_passphrase_key(
 
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
 
-    let mut output = [0u8; 32];
+    let mut output = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(passphrase, salt, &mut output)
+        .hash_password_into(passphrase, salt, &mut output[..])
         .map_err(|e| CryptoError::internal(format!("Argon2 hash failed: {}", e)))?;
 
-    Ok(SecretKey::new(output))
+    Ok(SecretKey::new(*output))
 }
 
 /// Derive a domain-separated key from high-entropy key material using HKDF-SHA-256.
-pub fn derive_domain_key(ikm: &[u8], domain: &[u8], output_len: usize) -> CryptoResult<Vec<u8>> {
+pub fn derive_domain_key(
+    ikm: &[u8],
+    domain: &[u8],
+    output_len: usize,
+) -> CryptoResult<Zeroizing<Vec<u8>>> {
     let hkdf = Hkdf::<Sha256>::new(None, ikm);
-    let mut output = vec![0u8; output_len];
-    hkdf.expand(domain, &mut output)
+    let mut output = Zeroizing::new(vec![0u8; output_len]);
+    hkdf.expand(domain, &mut output[..])
         .map_err(|e| CryptoError::internal(format!("HKDF expand failed: {}", e)))?;
     Ok(output)
 }
@@ -46,9 +51,9 @@ pub fn derive_domain_key(ikm: &[u8], domain: &[u8], output_len: usize) -> Crypto
 /// Derive a 32-byte domain-separated key using HKDF-SHA-256.
 pub fn derive_domain_key_32(ikm: &[u8], domain: &[u8]) -> CryptoResult<SecretKey> {
     let output = derive_domain_key(ikm, domain, 32)?;
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&output);
-    Ok(SecretKey::new(key))
+    Ok(SecretKey::new(*key))
 }
 
 /// Derive a file-specific wrapping key from a vault/recovery master key. The
@@ -66,10 +71,10 @@ pub fn derive_file_wrapping_key(
     info.extend_from_slice(file_uuid);
     info.push(slot_kind);
     info.push(slot_id);
-    let mut output = [0u8; 32];
-    hkdf.expand(&info, &mut output)
+    let mut output = Zeroizing::new([0u8; 32]);
+    hkdf.expand(&info, &mut output[..])
         .map_err(|_| CryptoError::internal("File wrapping-key derivation failed"))?;
-    Ok(SecretKey::new(output))
+    Ok(SecretKey::new(*output))
 }
 
 /// Domain separation labels for HKDF.

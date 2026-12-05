@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, ReadBuf};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const CHUNK_AAD_DOMAIN: &[u8] = b"telegram-drive:tdenc2:chunk";
 const FINAL_AAD_DOMAIN: &[u8] = b"telegram-drive:tdenc2:final";
@@ -36,7 +36,7 @@ impl EncryptionSession {
     pub fn new_with_keys(
         plaintext_length: u64,
         key_slots: Vec<KeySlotEntry>,
-        metadata_plaintext: Vec<u8>,
+        metadata_plaintext: Zeroizing<Vec<u8>>,
         dek: SecretKey,
         file_uuid: [u8; 16],
         nonce_prefix: [u8; 16],
@@ -149,7 +149,7 @@ pub struct EncryptingReader<R: AsyncRead + Unpin> {
     state: EncryptState,
     output: Vec<u8>,
     output_position: usize,
-    plaintext_chunk: Vec<u8>,
+    plaintext_chunk: Zeroizing<Vec<u8>>,
     plaintext_chunk_filled: usize,
     chunk_index: u64,
     plaintext_read: u64,
@@ -166,7 +166,7 @@ impl<R: AsyncRead + Unpin> EncryptingReader<R> {
             state: EncryptState::EmittingHeader,
             output: Vec::new(),
             output_position: 0,
-            plaintext_chunk: Vec::new(),
+            plaintext_chunk: Zeroizing::new(Vec::new()),
             plaintext_chunk_filled: 0,
             chunk_index: 0,
             plaintext_read: 0,
@@ -227,7 +227,7 @@ impl<R: AsyncRead + Unpin> EncryptingReader<R> {
 
     fn build_final_record(&mut self) -> std::io::Result<Vec<u8>> {
         let digest = self.plaintext_hasher.clone().finalize();
-        let mut plaintext = vec![0u8; policy::FINAL_RECORD_PLAINTEXT_SIZE];
+        let mut plaintext = Zeroizing::new([0u8; policy::FINAL_RECORD_PLAINTEXT_SIZE]);
         plaintext[..4].copy_from_slice(&self.session.chunk_count.to_le_bytes());
         plaintext[4..12].copy_from_slice(&self.session.total_plaintext_length.to_le_bytes());
         plaintext[12..44].copy_from_slice(&digest);
@@ -237,12 +237,11 @@ impl<R: AsyncRead + Unpin> EncryptingReader<R> {
             .encrypt(
                 XNonce::from_slice(&self.session.nonce(policy::FINAL_RECORD_NONCE_INDEX)),
                 Payload {
-                    msg: &plaintext,
+                    msg: &plaintext[..],
                     aad: &self.session.final_aad(),
                 },
             )
             .map_err(|_| std::io::Error::other("Final record encryption failed"))?;
-        plaintext.zeroize();
         Ok(ciphertext)
     }
 }
@@ -307,8 +306,8 @@ impl<R: AsyncRead + Unpin> AsyncRead for EncryptingReader<R> {
                     }
                 }
                 EncryptState::CheckingEof => {
-                    let mut extra = [0u8; 1];
-                    let mut read_buffer = ReadBuf::new(&mut extra);
+                    let mut extra = Zeroizing::new([0u8; 1]);
+                    let mut read_buffer = ReadBuf::new(&mut extra[..]);
                     match Pin::new(&mut this.inner).poll_read(cx, &mut read_buffer) {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
