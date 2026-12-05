@@ -41,6 +41,8 @@ mod profiles;
 #[cfg(unix)]
 #[path = "native_e2e/remote_upload.rs"]
 mod remote_upload;
+#[path = "native_e2e/sync_paths.rs"]
+mod sync_paths;
 #[path = "native_e2e/upload_order.rs"]
 mod upload_order;
 

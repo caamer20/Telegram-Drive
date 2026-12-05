@@ -108,9 +108,71 @@ fn validate_portable_relative_path(relative_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn safe_download_path(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
-    validate_portable_relative_path(relative_path)?;
-    safe_local_path(root, relative_path)
+fn collision(path: &str) -> String {
+    format!("case_collision: Rename the conflicting file or folder before syncing '{path}'")
+}
+
+/// Recover the actual on-disk spelling of each component. Refuse aliases
+/// even on a case-sensitive mount so a mapping stays portable across devices.
+fn mapped_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let mut path = root.canonicalize().map_err(|e| e.to_string())?;
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let key = super::canonical_sync_key(part);
+        if key.contains('/') || !super::is_safe_relative(&key) {
+            return Err(format!("Unsafe sync path: {relative}"));
+        }
+        let folded = key.to_lowercase();
+        let mut found = None;
+        let entries = match std::fs::read_dir(&path) {
+            Ok(entries) => Some(entries),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        for entry in entries.into_iter().flatten() {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            let Some(raw) = name.to_str() else { continue };
+            let other = super::canonical_sync_key(raw);
+            if other.to_lowercase() != folded {
+                continue;
+            }
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if found.is_some()
+                || other != key
+                || kind.is_symlink()
+                || (parts.peek().is_some() && !kind.is_dir())
+                || (parts.peek().is_none() && !kind.is_file())
+            {
+                return Err(collision(relative));
+            }
+            found = Some(name);
+        }
+        if let Some(name) = found {
+            path.push(name);
+        } else {
+            path.push(part);
+            // Some volumes recognize aliases beyond Unicode lowercasing.
+            if path.try_exists().map_err(|e| e.to_string())? {
+                return Err(collision(relative));
+            }
+        }
+    }
+    Ok(path)
+}
+
+async fn resolve_path(root: &Path, relative: &str, download: bool) -> Result<PathBuf, String> {
+    if download {
+        validate_portable_relative_path(relative)?;
+    }
+    let root = root.to_owned();
+    let relative = relative.to_owned();
+    tokio::task::spawn_blocking(move || {
+        safe_local_path(&root, &relative)?;
+        mapped_path(&root, &relative)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn conflict_path(path: &Path) -> PathBuf {
@@ -473,6 +535,21 @@ async fn download(
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let queue: Option<()> = None;
     let result = match queue {
+        #[cfg(feature = "native-e2e")]
+        _ if app
+            .try_state::<Arc<super::native_fixture::NativeSyncFixture>>()
+            .is_some()
+            && account.root.join("sync-downloads").is_dir() =>
+        {
+            let remote = account
+                .root
+                .join("sync-downloads")
+                .join(message_id.to_string());
+            match tokio::fs::copy(&remote, &temporary).await {
+                Ok(n) if n == total_bytes => Ok(()),
+                _ => Err("Synthetic Telegram payload missing or incomplete".to_string()),
+            }
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Some(queue) => match app.state::<SyncEngine>().subscribe_shutdown() {
             Ok(stop) => queue
@@ -556,14 +633,20 @@ async fn download(
         let _ = tokio::fs::remove_file(&temporary).await;
         return Err(error);
     }
-    atomic_replace(&temporary, destination)
-        .await
-        .map_err(|error| {
-            format!(
-                "Downloaded safely to {} but atomic rename failed: {error}",
-                temporary.display()
-            )
-        })?;
+    let published = publish_checked(
+        Path::new(&pair.local_path),
+        &temporary,
+        destination,
+        expected_local_hash.is_some(),
+        account,
+    )
+    .await;
+    if let Err(error) = published {
+        if error.starts_with(super::planner::COLLISION) {
+            let _ = tokio::fs::remove_file(&temporary).await;
+        }
+        return Err(error);
+    }
     Ok(published_hash)
 }
 
@@ -596,14 +679,50 @@ async fn verify_local_precondition(path: &Path, expected_hash: Option<&str>) -> 
     Ok(())
 }
 
-async fn atomic_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+/// Check again after the transfer. A destination that was absent at plan
+/// time always uses an exclusive rename, including keep-both copies.
+async fn publish_checked(
+    root: &Path,
+    source: &Path,
+    destination: &Path,
+    replace: bool,
+    account: &crate::workspace::AccountGuard,
+) -> Result<(), String> {
+    let root = root.to_owned();
     let source = source.to_owned();
     let destination = destination.to_owned();
+    let account = account.clone();
     tokio::task::spawn_blocking(move || {
-        crate::atomic_fs::replace_file_atomic(&source, &destination)
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let relative = destination
+            .strip_prefix(&root)
+            .map_err(|e| e.to_string())?
+            .to_str()
+            .ok_or("Invalid destination filename")?
+            .replace('\\', "/");
+        if mapped_path(&root, &relative)? != destination {
+            return Err(collision(&relative));
+        }
+        account.commit(|| {
+            let moved = if replace {
+                crate::atomic_fs::replace_file_atomic(&source, &destination)
+            } else {
+                commands::download_destination::rename_without_replace(&source, &destination)
+            };
+            moved.map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    collision(&relative)
+                } else {
+                    format!(
+                        "Downloaded safely to {} but atomic rename failed: {e}",
+                        source.display()
+                    )
+                }
+            })
+        })
     })
     .await
-    .map_err(std::io::Error::other)?
+    .map_err(|e| e.to_string())?
 }
 
 pub async fn execute(
@@ -618,7 +737,7 @@ pub async fn execute(
     let mut results = Vec::with_capacity(operations.len());
     for operation in operations {
         let path = operation.path().to_string();
-        let action = match &operation {
+        let mut action = match &operation {
             SyncOperation::Upload { .. } => "upload",
             SyncOperation::Download {
                 keep_both: true, ..
@@ -645,7 +764,7 @@ pub async fn execute(
                 SyncOperation::Upload { local, .. } => {
                     match validate_upload_size(local.file_size) {
                         Err(error) => Err(error),
-                        Ok(()) => match safe_local_path(root, &path) {
+                        Ok(()) => match safe_local_path(root, &local.relative_path) {
                             Ok(local_path) if local_path.is_file() => {
                                 match tokio::fs::metadata(&local_path).await {
                                     Err(error) => Err(error.to_string()),
@@ -749,7 +868,7 @@ pub async fn execute(
                     ..
                 } => match remote.message_id {
                     None => Err("Remote file has no Telegram message id".to_string()),
-                    Some(message_id) => match safe_download_path(root, &path) {
+                    Some(message_id) => match resolve_path(root, &path, true).await {
                         Ok(destination) => {
                             let destination = if keep_both {
                                 conflict_path(&destination)
@@ -786,7 +905,7 @@ pub async fn execute(
                 SyncOperation::DeleteLocal {
                     expected_local_hash,
                     ..
-                } => match safe_local_path(root, &path) {
+                } => match resolve_path(root, &path, false).await {
                     Ok(local) => {
                         match verify_local_precondition(&local, Some(&expected_local_hash)).await {
                             Ok(()) => match account.validate() {
@@ -818,6 +937,10 @@ pub async fn execute(
                         Err(error) => Err(error),
                     }
                 }
+                SyncOperation::Conflict {
+                    reason: Some(super::planner::COLLISION),
+                    ..
+                } => Err(collision(&path)),
                 SyncOperation::Conflict { .. } => {
                     Err("Conflict requires user resolution".to_string())
                 }
@@ -828,6 +951,12 @@ pub async fn execute(
             Ok(()) => (true, None),
             Err(error) => (false, Some(error)),
         };
+        if detail
+            .as_deref()
+            .is_some_and(|s| s.starts_with(super::planner::COLLISION))
+        {
+            action = "conflict".into();
+        }
         log_sync(
             db.clone(),
             Some(pair.id),

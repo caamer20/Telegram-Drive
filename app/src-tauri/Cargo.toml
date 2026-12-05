@@ -83,6 +83,7 @@ zip = { version = "9.0", default-features = false, features = ["deflate"] }
 sevenz-rust2 = { version = "0.21.1", default-features = false }
 path-clean = "1"
 walkdir = "2"
+unicode-normalization = "0.1"
 sqlite = { version = "0.37.0", features = ["bundled"] }
 mp4parse = "0.17"
 urlencoding = "2"

@@ -127,6 +127,10 @@ fn summarize_operations(
             }
             SyncOperation::DeleteLocal { .. } => { counts.delete_local += 1; ("delete_local", "Delete the local copy because its Telegram copy was deleted") }
             SyncOperation::DeleteRemote { .. } => { counts.delete_remote += 1; ("delete_remote", "Delete the Telegram copy because its local copy was deleted") }
+            op if op.is_collision() => {
+                counts.conflicts += 1;
+                ("conflict", "These names may refer to the same file or folder. Rename the conflicting entries before syncing.")
+            }
             SyncOperation::Conflict { .. } => {
                 counts.conflicts += 1;
                 ("conflict", match (local.contains_key(path), remote.contains_key(path)) {
@@ -229,10 +233,11 @@ pub async fn preview_pair(
     remote.exclude(&mut local, &mut synced);
     let mut remote = remote.tree;
     super::retain_tree_paths(&mut local, &mut remote, &mut synced, &pair.preferences);
+    let collisions = planner::collision_paths(&local, &remote);
     // Mirror what execution will do, without persisting anything.
-    planner::resume_interrupted_uploads(&local, &remote, &mut synced);
+    planner::resume_interrupted_uploads(&local, &remote, &mut synced, &collisions);
     if pair.preferences.adopt_matching_files {
-        planner::adopt_matching_files(&local, &remote, &mut synced);
+        planner::adopt_matching_files(&local, &remote, &mut synced, &collisions);
     }
     let operations = planner::operations_for_policy(
         &local,
@@ -240,6 +245,7 @@ pub async fn preview_pair(
         &synced,
         &pair.sync_direction,
         pair.preferences.propagate_deletions,
+        &collisions,
     );
     let (counts, entries) =
         summarize_operations(&operations, &local, &remote, &pair.sync_direction);
@@ -257,6 +263,9 @@ pub async fn preview_pair(
         }
     }
     let mut warnings = Vec::new();
+    if !collisions.is_empty() {
+        warnings.push("Some names collide across filesystems. Rename them before syncing.".into());
+    }
     if multipart_skipped > 0 {
         warnings.push(format!(
             "Folder Sync skips {multipart_skipped} multipart objects."

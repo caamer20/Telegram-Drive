@@ -1,10 +1,14 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeEntry {
     pub relative_path: String,
+    /// Set if multiple raw entries normalize to this same key. None
+    /// of their contents or message IDs may be selected for a transfer.
+    #[serde(skip)]
+    pub(super) ambiguous: bool,
     pub hash: String,
     pub file_size: u64,
     pub modified_at: Option<i64>,
@@ -51,6 +55,8 @@ pub enum SyncOperation {
     },
     Conflict {
         relative_path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
     },
     Skip {
         relative_path: String,
@@ -64,9 +70,19 @@ impl SyncOperation {
             | Self::Download { relative_path, .. }
             | Self::DeleteLocal { relative_path, .. }
             | Self::DeleteRemote { relative_path, .. }
-            | Self::Conflict { relative_path }
+            | Self::Conflict { relative_path, .. }
             | Self::Skip { relative_path } => relative_path,
         }
+    }
+
+    pub fn is_collision(&self) -> bool {
+        matches!(
+            self,
+            Self::Conflict {
+                reason: Some(COLLISION),
+                ..
+            }
+        )
     }
 
     pub fn is_delete(&self) -> bool {
@@ -90,6 +106,74 @@ impl std::fmt::Display for SyncError {
     }
 }
 
+pub(super) const COLLISION: &str = "case_collision";
+
+/// Index components, including their use as a file or directory. A
+/// collision in a directory must block *every* descendant, even if the
+/// leaf names have nothing in common. Compare normalized names across
+/// devices but also detect distinct native spellings on the same side.
+pub(super) fn collision_paths(local: &FileTree, remote: &FileTree) -> BTreeSet<String> {
+    struct Node<'a> {
+        parent: usize,
+        name: &'a str,
+        native: [Option<&'a str>; 2],
+        leaf: bool,
+        blocked: bool,
+    }
+    let mut names = HashMap::new();
+    let mut nodes = vec![Node {
+        parent: 0,
+        name: "",
+        native: [None; 2],
+        leaf: false,
+        blocked: false,
+    }];
+    let mut files = Vec::new();
+    for (side, tree) in [local, remote].into_iter().enumerate() {
+        for (key, entry) in tree {
+            let mut parent = 0;
+            let mut components = key.split('/').peekable();
+            let mut native = entry.relative_path.split(['/', '\\']);
+            while let Some(name) = components.next() {
+                let raw = native.next().unwrap_or(name);
+                let leaf = components.peek().is_none();
+                let index = *names
+                    .entry((parent, name.to_lowercase()))
+                    .or_insert_with(|| {
+                        nodes.push(Node {
+                            parent,
+                            name,
+                            native: [None; 2],
+                            leaf,
+                            blocked: false,
+                        });
+                        nodes.len() - 1
+                    });
+                let node = &mut nodes[index];
+                node.blocked |= node.leaf != leaf
+                    || node.name != name
+                    || node.native[side].is_some_and(|previous| previous != raw);
+                node.native[side] = Some(raw);
+                parent = index;
+            }
+            nodes[parent].blocked |= entry.ambiguous;
+            files.push((key, parent));
+        }
+    }
+    // Parents precede their children. Propagate once, in linear space,
+    // without constructing every possible prefix of an untrusted caption.
+    for index in 1..nodes.len() {
+        if nodes[nodes[index].parent].blocked {
+            nodes[index].blocked = true;
+        }
+    }
+    files
+        .into_iter()
+        .filter(|(_, id)| nodes[*id].blocked)
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
 /// Baseline files that exist on both sides of a mapping that has never
 /// recorded them, when they share a path and a byte size. Local and Telegram
 /// trees use different fingerprints, so without this an already-populated
@@ -99,6 +183,7 @@ pub fn adopt_matching_files(
     local: &FileTree,
     remote: &FileTree,
     synced: &mut SyncedTree,
+    collisions: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut adopted = Vec::new();
     for (relative_path, local_entry) in local {
@@ -113,7 +198,7 @@ pub fn adopt_matching_files(
                 && previous.local_hash.as_deref() == Some(local_entry.hash.as_str())
                 && previous.remote_hash.as_deref() == Some(remote_entry.hash.as_str())
         });
-        if !adoptable {
+        if !adoptable || collisions.contains(relative_path) {
             continue;
         }
         if local_entry.file_size != remote_entry.file_size {
@@ -146,10 +231,14 @@ pub fn resume_interrupted_uploads(
     local: &FileTree,
     remote: &FileTree,
     synced: &mut SyncedTree,
+    collisions: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut resumed = Vec::new();
     for (relative_path, previous) in synced.iter_mut() {
-        if previous.sync_status != "syncing" || previous.message_id.is_none() {
+        if previous.sync_status != "syncing"
+            || previous.message_id.is_none()
+            || collisions.contains(relative_path)
+        {
             continue;
         }
         let (Some(local_entry), Some(remote_entry)) =
@@ -175,7 +264,7 @@ pub fn plan(
     remote: &FileTree,
     synced: &SyncedTree,
 ) -> Result<Vec<SyncOperation>, SyncError> {
-    let operations = plan_unchecked(local, remote, synced);
+    let operations = plan_unchecked(local, remote, synced, &collision_paths(local, remote));
     enforce_mass_deletion(operations, synced)
 }
 
@@ -185,7 +274,14 @@ pub fn plan_for_direction(
     synced: &SyncedTree,
     direction: &str,
 ) -> Result<Vec<SyncOperation>, SyncError> {
-    plan_for_policy(local, remote, synced, direction, true)
+    plan_for_policy(
+        local,
+        remote,
+        synced,
+        direction,
+        true,
+        &collision_paths(local, remote),
+    )
 }
 
 pub fn plan_for_policy(
@@ -194,9 +290,17 @@ pub fn plan_for_policy(
     synced: &SyncedTree,
     direction: &str,
     propagate_deletions: bool,
+    collisions: &BTreeSet<String>,
 ) -> Result<Vec<SyncOperation>, SyncError> {
     enforce_mass_deletion(
-        operations_for_policy(local, remote, synced, direction, propagate_deletions),
+        operations_for_policy(
+            local,
+            remote,
+            synced,
+            direction,
+            propagate_deletions,
+            collisions,
+        ),
         synced,
     )
 }
@@ -209,8 +313,9 @@ pub fn operations_for_policy(
     synced: &SyncedTree,
     direction: &str,
     propagate_deletions: bool,
+    collisions: &BTreeSet<String>,
 ) -> Vec<SyncOperation> {
-    plan_unchecked(local, remote, synced)
+    plan_unchecked(local, remote, synced, collisions)
         .into_iter()
         .map(|operation| {
             // A user-selected conflict resolution is a single explicit action,
@@ -238,10 +343,13 @@ pub fn operations_for_policy(
                 ("upload_only", SyncOperation::Download { relative_path, .. }) => {
                     SyncOperation::Skip { relative_path }
                 }
-                ("upload_only", SyncOperation::Conflict { relative_path })
-                    if local.contains_key(&relative_path)
-                        && !remote.contains_key(&relative_path) =>
-                {
+                (
+                    "upload_only",
+                    SyncOperation::Conflict {
+                        relative_path,
+                        reason: None,
+                    },
+                ) if local.contains_key(&relative_path) && !remote.contains_key(&relative_path) => {
                     SyncOperation::Upload {
                         local: local[&relative_path].clone(),
                         relative_path,
@@ -263,10 +371,13 @@ pub fn operations_for_policy(
                 ("download_only", SyncOperation::Upload { relative_path, .. }) => {
                     SyncOperation::Skip { relative_path }
                 }
-                ("download_only", SyncOperation::Conflict { relative_path })
-                    if remote.contains_key(&relative_path)
-                        && !local.contains_key(&relative_path) =>
-                {
+                (
+                    "download_only",
+                    SyncOperation::Conflict {
+                        relative_path,
+                        reason: None,
+                    },
+                ) if remote.contains_key(&relative_path) && !local.contains_key(&relative_path) => {
                     SyncOperation::Download {
                         remote: remote[&relative_path].clone(),
                         relative_path,
@@ -289,7 +400,12 @@ pub fn operations_for_policy(
         .collect()
 }
 
-fn plan_unchecked(local: &FileTree, remote: &FileTree, synced: &SyncedTree) -> Vec<SyncOperation> {
+fn plan_unchecked(
+    local: &FileTree,
+    remote: &FileTree,
+    synced: &SyncedTree,
+    collisions: &BTreeSet<String>,
+) -> Vec<SyncOperation> {
     let paths: BTreeSet<_> = local
         .keys()
         .chain(remote.keys())
@@ -299,6 +415,13 @@ fn plan_unchecked(local: &FileTree, remote: &FileTree, synced: &SyncedTree) -> V
     let mut operations = Vec::new();
 
     for relative_path in paths {
+        if collisions.contains(&relative_path) {
+            operations.push(SyncOperation::Conflict {
+                relative_path,
+                reason: Some(COLLISION),
+            });
+            continue;
+        }
         let local_entry = local.get(&relative_path);
         let remote_entry = remote.get(&relative_path);
         let synced_entry = synced.get(&relative_path);
@@ -332,6 +455,7 @@ fn plan_unchecked(local: &FileTree, remote: &FileTree, synced: &SyncedTree) -> V
             if let Some(resolution) = resolution {
                 if local_entry.is_some() || remote_entry.is_some() {
                     operations.push(resolution.unwrap_or_else(|| SyncOperation::Conflict {
+                        reason: None,
                         relative_path: relative_path.clone(),
                     }));
                 }
@@ -341,7 +465,10 @@ fn plan_unchecked(local: &FileTree, remote: &FileTree, synced: &SyncedTree) -> V
         if synced_entry.is_some_and(|previous| previous.sync_status == "conflict")
             && (local_entry.is_some() || remote_entry.is_some())
         {
-            operations.push(SyncOperation::Conflict { relative_path });
+            operations.push(SyncOperation::Conflict {
+                relative_path,
+                reason: None,
+            });
             continue;
         }
         let operation = match (local_entry, remote_entry, synced_entry) {
@@ -359,6 +486,7 @@ fn plan_unchecked(local: &FileTree, remote: &FileTree, synced: &SyncedTree) -> V
                 relative_path: relative_path.clone(),
             },
             (Some(_), Some(_), None) => SyncOperation::Conflict {
+                reason: None,
                 relative_path: relative_path.clone(),
             },
             (Some(local), None, Some(previous)) if previous.remote_hash.is_none() => {
@@ -379,6 +507,7 @@ fn plan_unchecked(local: &FileTree, remote: &FileTree, synced: &SyncedTree) -> V
                 if previous.local_hash.as_deref() != Some(local.hash.as_str()) =>
             {
                 SyncOperation::Conflict {
+                    reason: None,
                     relative_path: relative_path.clone(),
                 }
             }
@@ -398,11 +527,13 @@ fn plan_unchecked(local: &FileTree, remote: &FileTree, synced: &SyncedTree) -> V
                 if previous.remote_hash.as_deref() != Some(remote.hash.as_str()) =>
             {
                 SyncOperation::Conflict {
+                    reason: None,
                     relative_path: relative_path.clone(),
                 }
             }
             (None, Some(remote), Some(_)) => remote.message_id.map_or_else(
                 || SyncOperation::Conflict {
+                    reason: None,
                     relative_path: relative_path.clone(),
                 },
                 |message_id| SyncOperation::DeleteRemote {
@@ -432,6 +563,7 @@ fn plan_unchecked(local: &FileTree, remote: &FileTree, synced: &SyncedTree) -> V
                         relative_path: relative_path.clone(),
                     },
                     (true, true) => SyncOperation::Conflict {
+                        reason: None,
                         relative_path: relative_path.clone(),
                     },
                 }

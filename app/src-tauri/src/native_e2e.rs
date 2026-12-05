@@ -1876,6 +1876,7 @@ impl Driver {
             "sync_seed_pair"
             | "sync_set_preferences"
             | "sync_cycle"
+            | "sync_execute"
             | "sync_record"
             | "sync_state" => self.dispatch_sync(request).await,
             "video_upload_prepare"
@@ -5642,6 +5643,29 @@ impl Driver {
                     "multipart_skipped": prepared.multipart_skipped,
                 });
                 self.planned_sync = Some((pair_id, prepared));
+                Ok(summary)
+            }
+            "sync_execute" => {
+                // Run the prepared plan across the real executor, local
+                // staging, atomic publication and state writes.
+                let (pair_id, mut plan) = self.planned_sync.take().ok_or("Run sync_cycle first")?;
+                let db = crate::db::init_db_at(&self.root)?;
+                let pair = sync_config::load_pairs(db.clone(), false)
+                    .await?
+                    .into_iter()
+                    .find(|pair| pair.id == pair_id)
+                    .ok_or("Missing pair")?;
+                let settings = sync_config::load_settings(db.clone()).await?;
+                let app = self.sync_app()?.handle().clone();
+                let account = sync_engine::pair_account(&app, &pair)?;
+                let operations = std::mem::take(&mut plan.operations);
+                let results = sync_engine::executor::execute(
+                    &app, &db, &pair, &settings, operations, &account,
+                )
+                .await;
+                let summary = serde_json::to_value(&results).map_err(error)?;
+                sync_engine::record_results(&db, pair_id, &plan, results, &Default::default())
+                    .await?;
                 Ok(summary)
             }
             "sync_record" => {

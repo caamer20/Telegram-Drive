@@ -42,6 +42,7 @@ impl SyncPreferences {
             {
                 return Err("Ignore patterns must be relative paths using / separators".into());
             }
+            *pattern = super::canonical_sync_key(pattern);
         }
         self.ignore_patterns.retain(|pattern| !pattern.is_empty());
         self.ignore_patterns.sort();
