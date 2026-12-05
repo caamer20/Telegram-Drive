@@ -2057,16 +2057,17 @@ async fn serve_hls_file(
     manager: &TranscodeManager,
     token_data: &StreamTokenData,
 ) -> impl Responder {
-    // Validate token
-    match &query.token {
-        Some(t) if token_data.accepts(t) => {}
-        _ => return HttpResponse::Forbidden().body("Invalid or missing stream token"),
-    }
+    let Some(token) = query.token.as_deref().filter(|t| token_data.accepts(t)) else {
+        return HttpResponse::Forbidden().body("Invalid or missing stream token");
+    };
 
     let account = match manager.account_for_key(file_key) {
         Ok(account) => account,
         Err(_) => return HttpResponse::Forbidden().body("Account changed"),
     };
+    if !token_data.accepts(token) {
+        return HttpResponse::Forbidden().body("Account changed");
+    }
     // Validate path
     let file_path = match manager.validate_hls_path(file_key, quality, segment) {
         Some(p) => p,
@@ -2094,9 +2095,7 @@ async fn serve_hls_file(
             }
             let body = if is_playlist {
                 match String::from_utf8(data) {
-                    Ok(playlist) => {
-                        playlist_with_stream_token(&playlist, &token_data.token).into_bytes()
-                    }
+                    Ok(playlist) => playlist_with_stream_token(&playlist, token).into_bytes(),
                     Err(error) => {
                         log::error!(
                             "Transcode: Invalid UTF-8 HLS playlist {:?}: {}",
@@ -2140,16 +2139,17 @@ async fn hls_master_playlist(
 ) -> impl Responder {
     let file_key = path.into_inner();
 
-    // Validate token
-    match &query.token {
-        Some(t) if token_data.accepts(t) => {}
-        _ => return HttpResponse::Forbidden().body("Invalid or missing stream token"),
-    }
+    let Some(token) = query.token.as_deref().filter(|t| token_data.accepts(t)) else {
+        return HttpResponse::Forbidden().body("Invalid or missing stream token");
+    };
 
     let account = match manager.account_for_key(&file_key) {
         Ok(account) => account,
         Err(_) => return HttpResponse::Forbidden().body("Account changed"),
     };
+    if !token_data.accepts(token) {
+        return HttpResponse::Forbidden().body("Account changed");
+    }
     // Build master playlist from available variants
     let mut playlist = String::from("#EXTM3U\n#EXT-X-VERSION:3\n");
 
@@ -2175,7 +2175,7 @@ async fn hls_master_playlist(
     HttpResponse::Ok()
         .content_type("application/vnd.apple.mpegurl")
         .insert_header(("Cache-Control", "private, no-store"))
-        .body(playlist_with_stream_token(&playlist, &token_data.token))
+        .body(playlist_with_stream_token(&playlist, token))
 }
 
 /// GET /hls/{file_key}/{quality}/index.m3u8

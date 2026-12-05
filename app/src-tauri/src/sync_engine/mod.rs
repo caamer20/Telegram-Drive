@@ -82,6 +82,7 @@ pub struct SyncEngine {
     task: Mutex<Option<JoinHandle<()>>>,
     pub(crate) operation_lock: AsyncMutex<()>,
     pub(crate) reconfigure_lock: AsyncMutex<()>,
+    profile_paused: AtomicBool,
     pub(crate) preview_receipts: Mutex<HashMap<String, preview::PreviewReceipt>>,
     active_transfer: Arc<Mutex<Option<ActiveSyncTransfer>>>,
 }
@@ -123,6 +124,7 @@ impl SyncEngine {
             task: Mutex::new(None),
             operation_lock: AsyncMutex::new(()),
             reconfigure_lock: AsyncMutex::new(()),
+            profile_paused: AtomicBool::new(false),
             preview_receipts: Mutex::new(HashMap::new()),
             active_transfer: Arc::new(Mutex::new(None)),
         }
@@ -163,7 +165,40 @@ impl SyncEngine {
         Some(active.transfer_id)
     }
 
+    pub(crate) async fn pause_for_profile(&self) -> Result<(), String> {
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        self.profile_paused.store(true, Ordering::Release);
+        self.app_handle
+            .state::<TelegramState>()
+            .sync_readiness
+            .invalidate();
+        self.shutdown_and_wait().await?;
+        let _operation = self.operation_lock.lock().await;
+        self.preview_receipts
+            .lock()
+            .map_err(|_| "Sync preview lock poisoned")?
+            .clear();
+        *self.status.write().await = SyncStatus::default();
+        Ok(())
+    }
+
+    pub(crate) async fn resume_profile(&self) -> Result<(), String> {
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        self.profile_paused.store(false, Ordering::Release);
+        self.start_locked().await
+    }
+
     pub async fn start(&self) -> Result<(), String> {
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        self.start_locked().await
+    }
+
+    // Startup and commands that reconfigure mappings must obey the same
+    // barrier as a profile switch, including when startup has been delayed.
+    pub(crate) async fn start_locked(&self) -> Result<(), String> {
+        if self.profile_paused.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let settings = load_settings(self.db.clone()).await?;
         let pairs = load_pairs(self.db.clone(), false).await?;
         if !settings.enabled {
@@ -293,7 +328,7 @@ impl SyncEngine {
     pub async fn restart(&self) -> Result<(), String> {
         let _reconfigure = self.reconfigure_lock.lock().await;
         self.shutdown_and_wait().await?;
-        self.start().await
+        self.start_locked().await
     }
 }
 

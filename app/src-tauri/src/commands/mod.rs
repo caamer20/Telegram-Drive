@@ -38,6 +38,8 @@ pub struct TelegramState {
     /// Uses std::sync::Mutex (not tokio) so it can be locked from synchronous
     /// contexts like the RunEvent::Exit handler.
     pub runner_shutdown: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    /// Awaited before replacing the session or swapping account stores.
+    pub runner_done: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
     /// Counter for debugging runner lifecycle
     pub runner_count: Arc<std::sync::atomic::AtomicU32>,
     #[cfg(desktop)]

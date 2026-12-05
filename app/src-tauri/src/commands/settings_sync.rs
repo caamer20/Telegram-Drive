@@ -331,7 +331,10 @@ fn device_id(path: &Path) -> Result<String, String> {
     Ok(id)
 }
 
+/// The caller holds the profile action lock until the last RPC and KDF
+/// complete. Bind Saved Messages to the verified owner before either.
 async fn client_and_peer(
+    app: &tauri::AppHandle,
     state: &TelegramState,
 ) -> Result<(grammers_client::Client, grammers_client::types::Peer), String> {
     let client = state
@@ -340,7 +343,13 @@ async fn client_and_peer(
         .await
         .clone()
         .ok_or_else(|| "Connect to Telegram before syncing settings".to_string())?;
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let account = crate::workspace::AccountGuard::open(&root, None)?;
     let peer = resolve_peer(&client, None, &state.peer_cache).await?;
+    account.validate()?;
+    if !matches!(&peer, grammers_client::types::Peer::User(user) if user.bare_id()==account.owner) {
+        return Err("ACCOUNT_CHANGED: Cannot sync settings with a different account".into());
+    }
     Ok((client, peer))
 }
 
@@ -363,6 +372,9 @@ pub async fn cmd_get_settings_sync_status(
     app_handle: tauri::AppHandle,
     state: State<'_, TelegramState>,
 ) -> Result<SettingsSyncStatus, String> {
+    #[cfg(desktop)]
+    let _profile = crate::commands::auth::try_profile_action()?;
+    let (client, peer) = client_and_peer(&app_handle, state.inner()).await?;
     let local_id = device_id(
         &app_handle
             .path()
@@ -370,7 +382,6 @@ pub async fn cmd_get_settings_sync_status(
             .map_err(|error| error.to_string())?
             .join(DEVICE_ID_FILE),
     )?;
-    let (client, peer) = client_and_peer(state.inner()).await?;
     let Some((_, message)) = settings_messages(&client, &peer).await?.into_iter().next() else {
         return Ok(SettingsSyncStatus {
             available: false,
@@ -395,6 +406,9 @@ pub async fn cmd_upload_settings_sync(
     settings: Value,
     passphrase: String,
 ) -> Result<SettingsSyncStatus, String> {
+    #[cfg(desktop)]
+    let _profile = crate::commands::auth::try_profile_action()?;
+    let (client, peer) = client_and_peer(&app_handle, state.inner()).await?;
     let local_id = device_id(
         &app_handle
             .path()
@@ -409,7 +423,6 @@ pub async fn cmd_upload_settings_sync(
     })
     .await
     .map_err(|error| format!("Settings encryption task failed: {error}"))??;
-    let (client, peer) = client_and_peer(state.inner()).await?;
     let old_ids = settings_messages(&client, &peer)
         .await?
         .into_iter()
@@ -435,10 +448,13 @@ pub async fn cmd_upload_settings_sync(
 
 #[tauri::command]
 pub async fn cmd_download_settings_sync(
+    app_handle: tauri::AppHandle,
     state: State<'_, TelegramState>,
     passphrase: String,
 ) -> Result<SettingsSyncDownload, String> {
-    let (client, peer) = client_and_peer(state.inner()).await?;
+    #[cfg(desktop)]
+    let _profile = crate::commands::auth::try_profile_action()?;
+    let (client, peer) = client_and_peer(&app_handle, state.inner()).await?;
     let (_, message) = settings_messages(&client, &peer)
         .await?
         .into_iter()

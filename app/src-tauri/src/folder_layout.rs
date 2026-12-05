@@ -47,10 +47,30 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn read_marker(root: &Path) -> Option<i64> {
-    std::fs::read_to_string(root.join(OWNER_MARKER))
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
+// Markers belong beside the database they describe. Workspace snapshots
+// remain under the device root, even for a secondary profile.
+fn layout_dir(connection: &Connection, root: &Path) -> Result<std::path::PathBuf, String> {
+    let dir = crate::profiles::active_data_dir(root)?;
+    let mut databases = connection.prepare("PRAGMA database_list").map_err(text)?;
+    while databases.next().map_err(text)? == State::Row {
+        if databases.read::<String, _>(1).map_err(text)? == "main" {
+            let file = databases.read::<String, _>(2).map_err(text)?;
+            if std::fs::canonicalize(file).map_err(text)?
+                == dir.join("shares.db").canonicalize().map_err(text)?
+            {
+                return Ok(dir);
+            }
+        }
+    }
+    Err("ACCOUNT_CHANGED: Folder database does not belong to the active profile".into())
+}
+
+fn read_marker(dir: &Path) -> Result<Option<i64>, String> {
+    match std::fs::read_to_string(dir.join(OWNER_MARKER)) {
+        Ok(value) => value.trim().parse().map(Some).map_err(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(text(error)),
+    }
 }
 
 fn write_marker(root: &Path, owner: i64) -> Result<(), String> {
@@ -140,23 +160,25 @@ fn save_for(connection: &Connection, root: &Path, owner: i64) -> Result<(), Stri
 /// Call before reading or changing them for a signed-in account. It does
 /// nothing when that account's layout is already in place.
 pub fn activate(connection: &Connection, root: &Path, owner: i64) -> Result<(), String> {
-    match read_marker(root) {
+    crate::profiles::check_owner(root, owner)?;
+    let dir = layout_dir(connection, root)?;
+    match read_marker(&dir)? {
         Some(current) if current == owner => Ok(()),
         // First run with per-account layouts: the tables hold the single
         // layout earlier releases kept, and it belongs to whoever is signed in.
-        None => write_marker(root, owner),
+        None => write_marker(&dir, owner),
         Some(previous) => {
             if previous != NO_OWNER {
                 save_for(connection, root, previous)?;
             }
             // From here until the swap commits the tables belong to nobody,
             // so an interruption can never credit them to the wrong account.
-            write_marker(root, NO_OWNER)?;
+            write_marker(&dir, NO_OWNER)?;
             let layout = Store::open(root, owner)?
                 .record::<SavedLayout>(RECORD_KIND, RECORD_ID)?
                 .unwrap_or_default();
             write_tables(connection, &layout)?;
-            write_marker(root, owner)
+            write_marker(&dir, owner)
         }
     }
 }
@@ -172,26 +194,34 @@ pub fn deactivate(
     root: &Path,
     signing_out: Option<i64>,
 ) -> Result<(), String> {
-    let owner = match read_marker(root) {
+    let dir = layout_dir(connection, root)?;
+    let marker = read_marker(&dir)?;
+    let owner = match marker {
         Some(NO_OWNER) => None,
         Some(owner) => Some(owner),
         None => signing_out,
     };
     if let Some(owner) = owner {
         save_for(connection, root, owner)?;
-    } else if read_marker(root).is_none() {
+    } else if marker.is_none() {
         // Unscoped legacy data and nobody to credit it to: leave it alone.
         return Ok(());
     }
-    write_marker(root, NO_OWNER)?;
+    write_marker(&dir, NO_OWNER)?;
     write_tables(connection, &SavedLayout::default())
 }
 
 /// Whether the shared tables may be shown to the current session: either they
 /// hold `owner`'s layout, or per-account scoping has never been set up.
 pub fn readable_by(root: &Path, owner: Option<i64>) -> bool {
-    match (read_marker(root), owner) {
-        (None, _) => true,
+    let Ok(dir) = crate::profiles::active_data_dir(root) else {
+        return false;
+    };
+    let Ok(marker) = read_marker(&dir) else {
+        return false;
+    };
+    match (marker, owner) {
+        (None, _) => !root.join("profiles.json").exists(),
         (Some(current), Some(owner)) => current == owner,
         (Some(_), None) => false,
     }

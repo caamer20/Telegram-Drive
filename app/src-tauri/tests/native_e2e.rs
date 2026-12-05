@@ -20,6 +20,9 @@ mod integrations;
 mod offline_export;
 #[path = "native_e2e/organization.rs"]
 mod organization;
+#[cfg(unix)]
+#[path = "native_e2e/profiles.rs"]
+mod profiles;
 #[path = "native_e2e/upload_order.rs"]
 mod upload_order;
 

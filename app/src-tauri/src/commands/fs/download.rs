@@ -766,8 +766,10 @@ async fn cmd_download_encrypted_file(
                             header_bytes.clone(),
                             "probed_unverified",
                         )?;
+                        let account = transfer_account.clone();
                         let probed_record_for_db = probed_record.clone();
                         crate::db::with_connection(db_pool.inner().clone(), move |connection| {
+                            account.validate()?;
                             upsert_encrypted_file(connection, &probed_record_for_db).map_err(
                                 |error| format!("[ENCRYPTION_REGISTRY_UNAVAILABLE] {}", error),
                             )
@@ -798,9 +800,11 @@ async fn cmd_download_encrypted_file(
                         let mut authenticated_record = probed_record;
                         authenticated_record.reconciliation_state =
                             "header_authenticated".to_string();
+                        let account = transfer_account.clone();
                         let registry_update = crate::db::with_connection(
                             db_pool.inner().clone(),
                             move |connection| {
+                                account.validate()?;
                                 upsert_encrypted_file(connection, &authenticated_record)
                                     .map_err(|error| error.to_string())
                             },

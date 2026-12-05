@@ -763,14 +763,13 @@ impl<T: Clone> MediaResolutionCache<T> {
 
 /// Holds the per-session streaming token for Actix validation
 pub struct StreamTokenData {
-    pub token: String,
+    pub token: crate::commands::streaming::StreamToken,
     media_cache: MediaResolutionCache<grammers_client::types::Message>,
 }
 
 impl StreamTokenData {
     pub(crate) fn accepts(&self, candidate: &str) -> bool {
-        !self.token.is_empty()
-            && constant_time_eq::constant_time_eq(candidate.as_bytes(), self.token.as_bytes())
+        self.token.accepts(candidate)
     }
 }
 
@@ -1390,13 +1389,9 @@ async fn stream_media(
     account_root: web::Data<crate::share_routes::ShareAccountRoot>,
     crypto_state: web::Data<crate::crypto::state::CryptoState>,
 ) -> impl Responder {
-    if !query
-        .token
-        .as_deref()
-        .is_some_and(|candidate| token_data.accepts(candidate))
-    {
+    let Some(token) = query.token.as_deref().filter(|t| token_data.accepts(t)) else {
         return HttpResponse::Forbidden().body("Invalid or missing stream token");
-    }
+    };
     let (folder_id_str, message_id) = path.into_inner();
     let folder_id = match folder_id_str.as_str() {
         "me" | "home" | "null" => None,
@@ -1409,6 +1404,11 @@ async fn stream_media(
         Ok(account) => account,
         Err(_) => return HttpResponse::NotFound().body("The streaming account is unavailable"),
     };
+    // A switch between accepting the URL and opening the guard must not
+    // grant the outgoing token access to the newly selected account.
+    if !token_data.accepts(token) {
+        return HttpResponse::Forbidden().body("Account changed");
+    }
     let Some(client) = data.client.lock().await.clone() else {
         return HttpResponse::ServiceUnavailable().body("Telegram client not connected");
     };
@@ -1538,7 +1538,7 @@ fn mime_type_from_media(media: &Media) -> String {
 /// Handles captured together when starting the loopback media server.
 pub struct StreamContext {
     pub state: Arc<TelegramState>,
-    pub token: String,
+    pub token: crate::commands::streaming::StreamToken,
     pub db_pool: crate::db::DbConnection,
     pub transcode_manager: Arc<TranscodeManager>,
     pub crypto_state: crate::crypto::state::CryptoState,

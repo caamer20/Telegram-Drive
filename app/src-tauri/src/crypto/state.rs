@@ -256,11 +256,26 @@ impl CryptoState {
 
     /// Lock the vault and invalidate all handles.
     pub fn lock(&self) {
+        self.revoke(None);
+    }
+
+    /// Revoke every capability and retire in-flight preparations under the
+    /// same lock as the vault replacement. Clones share this state.
+    #[cfg(desktop)]
+    pub(crate) fn switch_vault(&self, vault: Box<dyn CryptoVault>) {
+        self.revoke(Some(vault));
+    }
+
+    fn revoke(&self, next: Option<Box<dyn CryptoVault>>) {
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         Self::lock_inner(&mut inner);
+        if let Some(mut vault) = next {
+            vault.lock();
+            inner.vault = vault;
+        }
         drop(inner);
         crate::local_search::invalidate();
         self.signal_auto_lock_change();

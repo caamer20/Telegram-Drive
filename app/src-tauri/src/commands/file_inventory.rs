@@ -21,6 +21,7 @@ where
         tokio::task::spawn_blocking(move || {
             publication.persist(|| {
                 let connection = database.lock().map_err(|_| "Database lock poisoned")?;
+                publication.account.validate()?;
                 operation(&connection)
             })
         })

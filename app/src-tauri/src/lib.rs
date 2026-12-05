@@ -111,6 +111,7 @@ pub mod jni_cache;
 mod local_cors;
 pub(crate) mod local_search;
 pub mod mp4_utils;
+pub mod profiles;
 pub(crate) mod scheduled_publication;
 pub mod server;
 mod server_lifecycle;
@@ -955,7 +956,7 @@ pub fn run() {
     }
     app_log::init();
 
-    let stream_token = generate_stream_token();
+    let stream_token = commands::streaming::StreamToken::from(generate_stream_token());
 
     // Shared handle for stopping the Actix streaming server during shutdown
     let server_handle: Arc<std::sync::Mutex<Option<actix_web::dev::ServerHandle>>> =
@@ -1139,6 +1140,7 @@ pub fn run() {
                 api_id: Arc::new(Mutex::new(None)),
                 auth_attempt_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 runner_shutdown: Arc::new(std::sync::Mutex::new(None)),
+                runner_done:Arc::new(tokio::sync::Mutex::new(None)),
                 runner_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                 #[cfg(desktop)]
                 scheduled_receipts: Default::default(),
@@ -1202,7 +1204,8 @@ pub fn run() {
                 log::error!("Failed to get app data dir for encryption vault: {}", e);
                 e
             })?;
-            let crypto_vault_path = crypto_data_dir.join("encryption").join("vault.v2");
+            profiles::startup(&crypto_data_dir)?;
+            let crypto_vault_path = profiles::active_vault_path(&crypto_data_dir)?;
             let crypto_vault = Box::new(crypto::vault::file::FileVault::new(crypto_vault_path));
             let crypto_state = crypto::state::CryptoState::new(crypto_vault);
             let crypto_state_for_auto_lock = crypto_state.clone();
@@ -1477,6 +1480,14 @@ pub fn run() {
             commands::cmd_set_preview_cache_limit,
             commands::cmd_set_preview_pinned,
             commands::cmd_logout,
+            #[cfg(desktop)]
+            commands::cmd_list_profiles,
+            #[cfg(desktop)]
+            commands::cmd_switch_profile,
+            #[cfg(desktop)]
+            commands::cmd_begin_add_profile,
+            #[cfg(desktop)]
+            commands::cmd_remove_profile,
             commands::cmd_scan_folders,
             commands::cmd_search_global,
             commands::search::cmd_search_local,

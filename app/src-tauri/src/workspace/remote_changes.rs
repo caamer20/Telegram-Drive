@@ -100,6 +100,13 @@ fn apply_current(account: &AccountGuard, changes: Vec<Change>) -> Result<(), Str
     })
 }
 
+/// Switching owners discards catalog and inventory generations and notifies
+/// WebDAV observers without treating a profile change as a remote mutation.
+#[cfg(desktop)]
+pub(crate) fn invalidate_owner(owner: i64) {
+    crate::api_catalog::invalidate(owner);
+}
+
 /// Directory discovery has a separate inventory scope from Saved Messages.
 pub(crate) fn folders_changed(account: &AccountGuard) -> Result<(), String> {
     crate::file_inventory::changed(account, Some(i64::MIN), &[])

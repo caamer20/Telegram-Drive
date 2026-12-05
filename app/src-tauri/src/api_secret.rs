@@ -152,17 +152,187 @@ fn validate_api_hash(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(desktop)]
+mod profile_credentials {
+    use super::*;
+    use crate::profiles::{self, ProfileStore};
+    use std::{
+        collections::HashMap,
+        path::{Path, PathBuf},
+        sync::{LazyLock, Mutex},
+    };
+    use zeroize::Zeroizing;
+
+    // A cancelled login has no persistent keyring entry.
+    static DRAFT_HASHES: LazyLock<Mutex<HashMap<PathBuf, Zeroizing<String>>>> =
+        LazyLock::new(Mutex::default);
+    #[cfg(feature = "native-e2e")]
+    static FIXTURE: std::sync::OnceLock<Mutex<HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    #[cfg(feature = "native-e2e")]
+    pub fn fixture_credentials() {
+        FIXTURE.get_or_init(|| {
+            Mutex::new(HashMap::from([(
+                API_HASH_ACCOUNT.into(),
+                "legacy-api-hash".into(),
+            )]))
+        });
+    }
+
+    pub(super) enum Action<'a> {
+        Load,
+        Store(&'a str),
+        Delete,
+    }
+    fn credential(owner: Option<i64>, action: Action<'_>) -> Result<Option<String>, String> {
+        let account = owner
+            .map(|id| format!("api-hash-v2-{id}"))
+            .unwrap_or_else(|| API_HASH_ACCOUNT.into());
+        #[cfg(feature = "native-e2e")]
+        if let Some(fixture) = FIXTURE.get() {
+            let mut map = fixture.lock().unwrap_or_else(|e| e.into_inner());
+            return match action {
+                Action::Load => Ok(map.get(&account).cloned()),
+                Action::Store(v) => {
+                    map.insert(account, v.into());
+                    Ok(None)
+                }
+                Action::Delete => {
+                    map.remove(&account);
+                    Ok(None)
+                }
+            };
+        }
+        if owner.is_none() {
+            return match action {
+                Action::Load => load_api_hash(),
+                Action::Store(v) => store_api_hash(v).map(|()| None),
+                Action::Delete => delete_api_hash().map(|()| None),
+            };
+        }
+        let entry = Entry::new(KEYRING_SERVICE, &account).map_err(|e| e.to_string())?;
+        let result = match action {
+            Action::Load => entry.get_password().map(|s| (!s.is_empty()).then_some(s)),
+            Action::Store(v) => {
+                return entry
+                    .set_password(v)
+                    .map(|()| None)
+                    .map_err(|e| e.to_string())
+            }
+            Action::Delete => entry.delete_credential().map(|()| None),
+        };
+        match result {
+            Ok(v) => Ok(v),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub(super) fn active(
+        app: &tauri::AppHandle,
+        action: Action<'_>,
+    ) -> Result<Option<String>, String> {
+        use tauri::Manager;
+        let _action = crate::commands::auth::try_profile_action()?;
+        let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        if let Action::Store(v) = action {
+            validate_api_hash(v)?;
+        }
+        if let Some(draft) = profiles::draft(&root) {
+            let mut map = DRAFT_HASHES.lock().unwrap_or_else(|e| e.into_inner());
+            match action {
+                Action::Load => Ok(map.get(&draft).map(|v| v.to_string())),
+                Action::Store(v) => {
+                    map.insert(draft, Zeroizing::new(v.into()));
+                    Ok(None)
+                }
+                Action::Delete => {
+                    map.remove(&draft);
+                    Ok(None)
+                }
+            }
+        } else {
+            let store = ProfileStore::load(&root)?;
+            let key = store
+                .active_owner
+                .filter(|id| Some(*id) != store.primary_owner);
+            if let Action::Store(value) = action {
+                if store.active_owner.is_some() {
+                    if let Some(saved) = credential(key, Action::Load)? {
+                        if saved != value {
+                            return Err("Sign out before replacing the saved API credential".into());
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+            credential(key, action)
+        }
+    }
+    pub(crate) fn delete_for_profile(root: &Path, owner: i64) -> Result<(), String> {
+        let store = ProfileStore::load(root)?;
+        store.get(owner)?;
+        credential(
+            (Some(owner) != store.primary_owner).then_some(owner),
+            Action::Delete,
+        )
+        .map(|_| ())
+    }
+    pub(crate) fn promote(draft: &Path, owner: Option<i64>) -> Result<(), String> {
+        let map = DRAFT_HASHES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hash) = map.get(draft) {
+            credential(owner, Action::Store(hash))?;
+        }
+        Ok(())
+    }
+    pub(crate) fn clear_draft(draft: &Path) {
+        DRAFT_HASHES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(draft);
+    }
+}
+#[cfg(all(desktop, feature = "native-e2e"))]
+pub use profile_credentials::fixture_credentials;
+#[cfg(desktop)]
+pub(crate) use profile_credentials::{clear_draft, delete_for_profile, promote};
+
 #[tauri::command]
-pub fn cmd_load_api_hash() -> Result<Option<String>, String> {
-    load_api_hash()
+pub fn cmd_load_api_hash(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    #[cfg(desktop)]
+    {
+        profile_credentials::active(&app, profile_credentials::Action::Load)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        load_api_hash()
+    }
 }
 
 #[tauri::command]
-pub fn cmd_store_api_hash(api_hash: String) -> Result<(), String> {
-    store_api_hash(api_hash.trim())
+pub fn cmd_store_api_hash(app: tauri::AppHandle, api_hash: String) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        profile_credentials::active(&app, profile_credentials::Action::Store(api_hash.trim()))
+            .map(|_| ())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        store_api_hash(api_hash.trim())
+    }
 }
 
 #[tauri::command]
-pub fn cmd_clear_api_hash() -> Result<(), String> {
-    delete_api_hash()
+pub fn cmd_clear_api_hash(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        profile_credentials::active(&app, profile_credentials::Action::Delete).map(|_| ())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        delete_api_hash()
+    }
 }

@@ -459,6 +459,37 @@ struct Fmp4Query {
     token: Option<String>,
 }
 
+/// Preserve NamedFile's range responses and stop serving an open file once
+/// the issuing profile is suspended or its loopback token is revoked.
+struct CachedVideoBody {
+    inner: actix_web::body::BoxBody,
+    account: AccountGuard,
+    token: crate::commands::streaming::StreamToken,
+    credential: String,
+}
+
+impl actix_web::body::MessageBody for CachedVideoBody {
+    type Error = Box<dyn std::error::Error>;
+
+    fn size(&self) -> actix_web::body::BodySize {
+        self.inner.size()
+    }
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<web::Bytes, Self::Error>>> {
+        let body = self.get_mut();
+        let next = std::pin::Pin::new(&mut body.inner).poll_next(cx);
+        if matches!(next, std::task::Poll::Ready(Some(Ok(_))))
+            && (!body.token.accepts(&body.credential) || body.account.validate().is_err())
+        {
+            return std::task::Poll::Ready(Some(Err("Streaming account changed".into())));
+        }
+        next
+    }
+}
+
 /// GET /fmp4/{file_key}/output.mp4
 ///
 /// Serves a pre-remuxed fragmented MP4 file. Token validation matches the
@@ -473,11 +504,9 @@ async fn serve_fmp4(
 ) -> impl Responder {
     let file_key = path.into_inner();
 
-    // Validate token
-    match &query.token {
-        Some(t) if token_data.accepts(t) => {}
-        _ => return HttpResponse::Forbidden().body("Invalid or missing stream token"),
-    }
+    let Some(token) = query.token.as_deref().filter(|t| token_data.accepts(t)) else {
+        return HttpResponse::Forbidden().body("Invalid or missing stream token");
+    };
 
     // Sanitize file_key to prevent path traversal
     if file_key
@@ -490,6 +519,9 @@ async fn serve_fmp4(
         Ok(account) => account,
         Err(_) => return HttpResponse::Forbidden().body("Account changed"),
     };
+    if !token_data.accepts(token) {
+        return HttpResponse::Forbidden().body("Account changed");
+    }
 
     // Build path and validate it stays within the cache root
     let fmp4_root = manager.cache_root.join(FMP4_DIR);
@@ -529,8 +561,21 @@ async fn serve_fmp4(
             if account.validate().is_err() {
                 return HttpResponse::Forbidden().body("Account changed");
             }
-            f.set_content_type("video/mp4".parse().unwrap())
-                .into_response(&_req)
+            let mut response = f
+                .set_content_type("video/mp4".parse().unwrap())
+                .into_response(&_req);
+            response.headers_mut().insert(
+                actix_web::http::header::CACHE_CONTROL,
+                actix_web::http::header::HeaderValue::from_static("private, no-store"),
+            );
+            response
+                .map_body(|_, inner| CachedVideoBody {
+                    inner,
+                    account,
+                    token: token_data.token.clone(),
+                    credential: token.to_owned(),
+                })
+                .map_into_boxed_body()
         }
         Err(e) => {
             log::error!("Failed to open fMP4 file {:?}: {}", safe_path, e);

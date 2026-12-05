@@ -355,13 +355,13 @@ pub async fn discover_folders(
     let guard = account.clone();
     let legacy = tokio::task::spawn_blocking(move || {
         guard.validate()?;
-        let marker = std::fs::read_to_string(guard.root.join("folder-layout.owner"))
+        let path = crate::profiles::shares_db_path_for_owner(&guard.root, guard.owner)?;
+        let marker = std::fs::read_to_string(path.with_file_name("folder-layout.owner"))
             .ok()
             .and_then(|value| value.trim().parse::<i64>().ok());
         if marker != Some(guard.owner) {
             return Ok::<_, String>(Vec::new());
         }
-        let path = guard.root.join("shares.db");
         if !path.is_file() {
             return Ok(Vec::new());
         }

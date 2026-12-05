@@ -882,7 +882,9 @@ async fn cmd_upload_file_encrypted(
                     };
                     let registry_result = match record {
                         Ok(record) => {
+                            let account = transfer_account.clone();
                             crate::db::with_connection(db_pool.inner().clone(), move |connection| {
+                                account.validate()?;
                                 upsert_encrypted_file(connection, &record)
                                     .map_err(|error| error.to_string())
                             })

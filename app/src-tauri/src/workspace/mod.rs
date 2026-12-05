@@ -21,10 +21,12 @@ pub(crate) mod remote_changes;
 pub mod storage;
 pub mod store;
 use crate::{commands::TelegramState, models::FileMetadata};
+#[cfg(desktop)]
+pub(crate) use account::read_session_identity;
 pub use account::{current_owner, resume, suspend, AccountGuard};
+pub(crate) use account::{database_epoch, operation_account, with_operation_account};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use account::{open_session, register_session, AuthenticationSession};
-pub(crate) use account::{operation_account, with_operation_account};
 use grammers_client::types::Peer;
 use serde::Deserialize;
 use store::{Collection, SavedSearch, Snapshot, Store};

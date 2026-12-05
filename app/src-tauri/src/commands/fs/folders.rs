@@ -335,12 +335,15 @@ pub(crate) async fn rename_folder(
 /// When making private, the username is removed.
 #[tauri::command]
 pub async fn cmd_toggle_folder_visibility(
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
     folder_id: i64,
     make_public: bool,
     desired_username: Option<String>,
     state: State<'_, TelegramState>,
     db_pool: State<'_, DbConnection>,
 ) -> Result<FolderMetadata, String> {
+    let account = file_mutation_account(&app, owner_id.as_deref())?;
     let client_opt = { state.client.lock().await.clone() };
 
     let mut folder = if client_opt.is_none() {
@@ -359,6 +362,7 @@ pub async fn cmd_toggle_folder_visibility(
     } else {
         let client = client_opt.ok_or_else(|| "Client not connected".to_string())?;
 
+        account.validate_client(&client).await?;
         let peer = resolve_peer(&client, Some(folder_id), &state.peer_cache).await?;
         let (channel_id, access_hash) = match &peer {
             Peer::Channel(c) => (
@@ -470,6 +474,7 @@ pub async fn cmd_toggle_folder_visibility(
             };
 
             log::info!("Setting channel {} username to '{}'", channel_id, username);
+            account.validate()?;
             client
                 .invoke(&tl::functions::channels::UpdateUsername {
                     channel: input_channel,
@@ -490,6 +495,7 @@ pub async fn cmd_toggle_folder_visibility(
         } else {
             // Make private: remove username
             log::info!("Removing username from channel {}", channel_id);
+            account.validate()?;
             client
                 .invoke(&tl::functions::channels::UpdateUsername {
                     channel: input_channel,
@@ -510,12 +516,14 @@ pub async fn cmd_toggle_folder_visibility(
         }
     };
 
+    crate::workspace::remote_changes::folders_changed(&account)?;
     // Update SQLite cache
     let folder_id_for_db = folder.id;
     let folder_username_for_db = folder.username.clone();
     let folder_is_public_for_db = folder.is_public;
     let (group_id, display_order) =
         crate::db::with_connection(db_pool.inner().clone(), move |conn| {
+            account.validate()?;
             let mut stmt = conn
                 .prepare(
                     "UPDATE folder_metadata SET username = ?, is_public = ? WHERE channel_id = ?",

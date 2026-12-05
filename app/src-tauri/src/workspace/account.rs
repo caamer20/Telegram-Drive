@@ -70,7 +70,10 @@ pub(crate) fn open_session(root: &Path) -> sqlite::Result<Arc<SqliteSession>> {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let generation = LIFECYCLE.generation.load(Ordering::SeqCst);
-    let path = root.join("telegram.session");
+    let path = crate::profiles::active_session_path(root).map_err(|message| sqlite::Error {
+        code: None,
+        message: Some(message),
+    })?;
     let before = session_file_identity(&path).ok();
     if let Some(session) = sessions.get(root).and_then(|registered| {
         (registered.generation == generation && registered.identity == before && before.is_some())
@@ -131,7 +134,7 @@ pub(crate) fn register_session(root: &Path, session: &Arc<SqliteSession>) -> Res
     let mut sessions = LIVE_SESSIONS
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let path = root.join("telegram.session");
+    let path = crate::profiles::active_session_path(root)?;
     let registered = sessions
         .get_mut(root)
         .ok_or("ACCOUNT_UNAVAILABLE: The saved account is temporarily unavailable")?;
@@ -206,7 +209,9 @@ impl AuthenticationSession {
                 && lifecycle.generation.load(Ordering::SeqCst) == self.generation
                 && Weak::ptr_eq(&registered.session, &Arc::downgrade(&self.session))
                 && registered.identity.is_some()
-                && session_file_identity(&self.root.join("telegram.session")).ok()
+                && crate::profiles::active_session_path(&self.root)
+                    .ok()
+                    .and_then(|path| session_file_identity(&path).ok())
                     == registered.identity
         });
         if valid {
@@ -230,13 +235,21 @@ impl AuthenticationSession {
         }
         // The peer comes from a verified authorization/get_me response, not a
         // browser-supplied owner ID. Persist it before making workspace reads available.
+        let draft = crate::profiles::draft(&self.root).is_some();
+        if !draft {
+            if let PeerInfo::User { id, .. } = peer {
+                crate::profiles::check_owner(&self.root, *id)?;
+            }
+        }
         self.session.cache_peer(peer);
         if let Some(updates) = updates {
             self.session
                 .set_update_state(grammers_session::types::UpdateState::All(updates));
         }
         self.validate_in(sessions, lifecycle)?;
-        lifecycle.signing_out.store(false, Ordering::SeqCst);
+        if !draft {
+            lifecycle.signing_out.store(false, Ordering::SeqCst);
+        }
         Ok(())
     }
 
@@ -315,6 +328,10 @@ pub(crate) fn test_suspend_during_commit(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn database_epoch() -> u64 {
+    LIFECYCLE.generation.load(Ordering::SeqCst)
+}
+
 pub fn suspend() {
     let _commit = COMMIT_FENCE
         .lock()
@@ -346,7 +363,7 @@ pub fn current_owner(root: &Path) -> Result<i64, String> {
     if LIFECYCLE.signing_out.load(Ordering::SeqCst) {
         return Err("ACCOUNT_CHANGED: Sign in again to open this workspace".into());
     }
-    let path = root.join("telegram.session");
+    let path = crate::profiles::active_session_path(root)?;
     if !path.is_file() {
         return Err("ACCOUNT_REQUIRED: Sign in to open your workspace".into());
     }
@@ -399,7 +416,9 @@ pub fn current_owner(root: &Path) -> Result<i64, String> {
         {
             return Err("ACCOUNT_CHANGED: Sign in again to open your workspace".into());
         }
-        owner.ok_or_else(|| "ACCOUNT_REQUIRED: Sign in to open your workspace".into())
+        let owner = owner.ok_or("ACCOUNT_REQUIRED: Sign in to open your workspace")?;
+        crate::profiles::check_owner(root, owner)?;
+        Ok(owner)
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -429,7 +448,7 @@ pub(crate) fn test_account_validation_counts() -> (u64, u64) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn read_session_identity(path: &Path) -> Result<Option<i64>, String> {
+pub(crate) fn read_session_identity(path: &Path) -> Result<Option<i64>, String> {
     #[cfg(feature = "native-e2e")]
     FALLBACK_READS.fetch_add(1, Ordering::SeqCst);
     const UNAVAILABLE: &str = "ACCOUNT_UNAVAILABLE: The saved account is temporarily unavailable";

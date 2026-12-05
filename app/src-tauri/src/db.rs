@@ -1,9 +1,46 @@
 use crate::db_migrations;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
 pub type DbConnection = Arc<Mutex<sqlite::Connection>>;
+
+// Suspension invalidates operations already in flight. Also count swaps so
+// work queued while suspended cannot straddle a switch or its rollback.
+static SWAPS: AtomicU64 = AtomicU64::new(0);
+
+fn epoch() -> (u64, u64) {
+    (
+        crate::workspace::database_epoch(),
+        SWAPS.load(Ordering::Acquire),
+    )
+}
+
+fn check_epoch(expected: (u64, u64)) -> Result<(), String> {
+    if epoch() != expected {
+        return Err("ACCOUNT_CHANGED: Database profile changed".into());
+    }
+    Ok(())
+}
+
+/// The candidate has already opened and migrated successfully. Keep the
+/// original handle alive in the candidate for rollback without reopening it.
+pub(crate) fn switch_database(
+    current: &DbConnection,
+    candidate: &DbConnection,
+) -> Result<(), String> {
+    if Arc::ptr_eq(current, candidate) {
+        return Err("Cannot switch to the active database".into());
+    }
+    let mut live = current.lock().map_err(|_| "Database lock poisoned")?;
+    let mut staged = candidate
+        .lock()
+        .map_err(|_| "Candidate database lock poisoned")?;
+    std::mem::swap(&mut *live, &mut *staged);
+    SWAPS.fetch_add(1, Ordering::Release);
+    Ok(())
+}
 
 /// Run one complete SQLite operation on Tauri's blocking pool.
 ///
@@ -16,14 +53,18 @@ where
     T: Send + 'static,
     F: FnOnce(&sqlite::Connection) -> Result<T, String> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(move || {
+    let expected = epoch();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let connection = db
             .lock()
             .map_err(|_| "Database lock poisoned".to_string())?;
+        check_epoch(expected)?;
         operation(&connection)
     })
     .await
-    .map_err(|error| format!("Database task failed: {error}"))?
+    .map_err(|error| format!("Database task failed: {error}"))?;
+    check_epoch(expected)?;
+    result
 }
 
 /// Maximum number of retry attempts for database initialization
@@ -73,7 +114,7 @@ fn recovery_note(backup_path: Option<&std::path::Path>) -> String {
 
 pub fn init_db(app: &AppHandle) -> Result<DbConnection, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    init_db_at(&dir)
+    init_db_at(&crate::profiles::active_data_dir(&dir)?)
 }
 
 /// Initialize the same on-disk database for the desktop app and isolated native E2E driver.

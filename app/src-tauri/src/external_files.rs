@@ -99,7 +99,8 @@ fn context(account: &AccountGuard, store: &Store) -> Result<Option<ReuseContext>
     let Some(epoch) = store.record::<String>(EPOCH_KIND, "identity")? else {
         return Ok(None);
     };
-    let session = File::open(account.root.join("telegram.session")).map_err(|e| e.to_string())?;
+    let session = File::open(crate::profiles::active_session_path(&account.root)?)
+        .map_err(|e| e.to_string())?;
     Ok(file_identity(&session)?
         .stable
         .filter(StableId::usable)

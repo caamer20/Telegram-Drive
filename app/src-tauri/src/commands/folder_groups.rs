@@ -21,6 +21,7 @@ pub(crate) fn prepare_layout(
         return Ok(true);
     };
     if let Some(owner) = owner {
+        crate::workspace::AccountGuard::open(root, Some(&owner.to_string()))?;
         crate::folder_layout::activate(conn, root, *owner)?;
     }
     Ok(crate::folder_layout::readable_by(root, *owner))
@@ -91,14 +92,39 @@ pub(crate) fn enriched_folders(conn: &sqlite::Connection) -> Result<Vec<FolderMe
     }
 }
 
+async fn edit_layout<T, F>(
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
+    database: DbConnection,
+    edit: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&sqlite::Connection) -> Result<T, String> + Send + 'static,
+{
+    let root = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    let account = crate::workspace::AccountGuard::open(&root, owner_id.as_deref())?;
+    crate::db::with_connection(database, move |connection| {
+        account.validate()?;
+        crate::folder_layout::activate(connection, &root, account.owner)?;
+        edit(connection)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn cmd_update_folder_order(
     channel_id: i64,
     new_order: i32,
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
     db_pool: State<'_, DbConnection>,
 ) -> Result<(), String> {
     let database = db_pool.inner().clone();
-    crate::db::with_connection(database, move |conn| {
+    edit_layout(app, owner_id, database, move |conn| {
         let mut stmt = conn
             .prepare("UPDATE folder_metadata SET display_order = ? WHERE channel_id = ?")
             .map_err(|e| e.to_string())?;
@@ -115,10 +141,15 @@ pub async fn cmd_update_folder_order(
 pub async fn cmd_create_group(
     name: String,
     color_hex: String,
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
     db_pool: State<'_, DbConnection>,
 ) -> Result<i32, String> {
     let database = db_pool.inner().clone();
-    crate::db::with_connection(database, move |conn| create_group(conn, &name, &color_hex)).await
+    edit_layout(app, owner_id, database, move |conn| {
+        create_group(conn, &name, &color_hex)
+    })
+    .await
 }
 
 pub(crate) fn create_group(
@@ -167,10 +198,12 @@ pub async fn cmd_update_group(
     group_id: i32,
     name: String,
     color_hex: String,
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
     db_pool: State<'_, DbConnection>,
 ) -> Result<(), String> {
     let database = db_pool.inner().clone();
-    crate::db::with_connection(database, move |conn| {
+    edit_layout(app, owner_id, database, move |conn| {
         let mut stmt = conn
             .prepare("UPDATE groups SET name = ?, color_hex = ? WHERE id = ?")
             .map_err(|e| e.to_string())?;
@@ -187,10 +220,12 @@ pub async fn cmd_update_group(
 #[tauri::command]
 pub async fn cmd_delete_group(
     group_id: i32,
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
     db_pool: State<'_, DbConnection>,
 ) -> Result<(), String> {
     let database = db_pool.inner().clone();
-    crate::db::with_connection(database, move |conn| {
+    edit_layout(app, owner_id, database, move |conn| {
         // Delete group
         let mut stmt = conn
             .prepare("DELETE FROM groups WHERE id = ?")
@@ -217,10 +252,12 @@ pub async fn cmd_delete_group(
 pub async fn cmd_assign_folder_to_group(
     channel_id: i64,
     group_id: Option<i32>,
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
     db_pool: State<'_, DbConnection>,
 ) -> Result<(), String> {
     let database = db_pool.inner().clone();
-    crate::db::with_connection(database, move |conn| {
+    edit_layout(app, owner_id, database, move |conn| {
         assign_folder_to_group(conn, channel_id, group_id)
     })
     .await
@@ -251,10 +288,12 @@ pub(crate) fn assign_folder_to_group(
 pub async fn cmd_update_group_order(
     group_id: i32,
     new_order: i32,
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
     db_pool: State<'_, DbConnection>,
 ) -> Result<(), String> {
     let database = db_pool.inner().clone();
-    crate::db::with_connection(database, move |conn| {
+    edit_layout(app, owner_id, database, move |conn| {
         let mut stmt = conn
             .prepare("UPDATE groups SET display_order = ? WHERE id = ?")
             .map_err(|e| e.to_string())?;

@@ -1,8 +1,44 @@
+use std::sync::{Arc, RwLock};
 use tauri::State;
+
+/// Every listener and IPC reply uses the same revocable credential. A request
+/// must never substitute the credential of a newer session into its response.
+#[derive(Clone)]
+pub struct StreamToken(Arc<RwLock<String>>);
+
+impl From<String> for StreamToken {
+    fn from(token: String) -> Self {
+        Self(Arc::new(RwLock::new(token)))
+    }
+}
+
+impl StreamToken {
+    #[cfg(desktop)]
+    pub(crate) fn rotate(&self) {
+        if let Ok(mut token) = self.0.write() {
+            *token = crate::generate_stream_token();
+        }
+    }
+
+    pub(crate) fn accepts(&self, candidate: &str) -> bool {
+        self.0.read().is_ok_and(|token| {
+            !token.is_empty()
+                && constant_time_eq::constant_time_eq(candidate.as_bytes(), token.as_bytes())
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.read().map_or(true, |token| token.is_empty())
+    }
+
+    fn current(&self) -> String {
+        self.0.read().map(|token| token.clone()).unwrap_or_default()
+    }
+}
 
 /// Holds the per-session streaming config (token + port)
 pub struct StreamConfig {
-    pub token: String,
+    pub token: StreamToken,
     pub port: u16,
 }
 
@@ -33,6 +69,7 @@ pub fn cmd_get_stream_info(
     // The server binds exclusively to 127.0.0.1, so name resolution
     // differences between platforms are not a concern.
     let host = "localhost";
+    let token = config.token.current();
     let operation_token = crypto_state
         .current_session()
         .and_then(|session| {
@@ -43,8 +80,8 @@ pub fn cmd_get_stream_info(
         .map(|handle| handle.to_string());
 
     StreamInfo {
-        token: config.token.clone(),
+        operation_token: operation_token.filter(|_| config.token.accepts(&token)),
+        token,
         base_url: format!("http://{}:{}", host, config.port),
-        operation_token,
     }
 }

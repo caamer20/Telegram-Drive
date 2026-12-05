@@ -144,7 +144,7 @@ async fn with_sync_paused<T>(
         let _lock = engine.operation_lock.lock().await;
         operation.await
     };
-    let restart = engine.start().await;
+    let restart = engine.start_locked().await;
     match result {
         Ok(value) => {
             restart?;

@@ -4,6 +4,7 @@
 //! It does not simulate a Tauri window or claim authenticated Telegram coverage.
 mod offline_resume;
 mod organization;
+mod profiles;
 pub(crate) mod upload_dedup;
 mod upload_order;
 
@@ -161,6 +162,7 @@ async fn fixture_qr_sign_in(
     };
     let mut step = async |starting| {
         crate::commands::auth::handle_qr_login_token(
+            None,
             &state,
             attempt,
             starting,
@@ -340,6 +342,7 @@ fn disconnected() -> Arc<TelegramState> {
         auth_attempt_counter: Arc::new(AtomicU64::new(0)),
         sync_readiness: Default::default(),
         runner_shutdown: Arc::new(std::sync::Mutex::new(None)),
+        runner_done: Arc::new(tokio::sync::Mutex::new(None)),
         runner_count: Arc::new(AtomicU32::new(0)),
         #[cfg(desktop)]
         scheduled_receipts: Default::default(),
@@ -1395,7 +1398,11 @@ impl Driver {
                 .plugin(tauri_plugin_store::Builder::default().build())
                 .build(context)
                 .map_err(error)?;
-            let db = crate::db::init_db_at(&self.root)?;
+            let db = if self.root.join(".profiles-fixture").is_file() {
+                profiles::boot(self, &app)?
+            } else {
+                crate::db::init_db_at(&self.root)?
+            };
             app.manage(disconnected().as_ref().clone());
             app.manage(db.clone());
             app.manage(self.crypto.clone());
@@ -1666,6 +1673,7 @@ impl Driver {
             | "notification_transition"
             | "notification_replay"
             | "notification_deliveries" => self.dispatch_notifications(request).await,
+            "profile_fixture" => Box::pin(self.profile_fixture(request)).await,
             "workspace_suspend"
             | "workspace_resume"
             | "workspace_seed_files"
@@ -2127,6 +2135,7 @@ impl Driver {
                 let app = self.sync_app()?;
                 let state = app.state::<TelegramState>();
                 let result = crate::commands::auth::submit_two_step_password(
+                    None,
                     &state,
                     async |_, token| {
                         if outcome == "accept_renewed" && token.hint() == Some("renewed") {
@@ -4491,7 +4500,7 @@ impl Driver {
                 let server = crate::server::start_server_with_listener(
                     crate::server::StreamContext {
                         state: disconnected(),
-                        token: "synthetic-e2e-stream-token".into(),
+                        token: "synthetic-e2e-stream-token".to_string().into(),
                         db_pool: crate::db::init_db_at(&self.root)?,
                         transcode_manager: Arc::new(crate::transcode::TranscodeManager::new(
                             self.root.join("transcode"),
@@ -4564,7 +4573,8 @@ impl Driver {
             }
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             "supporter_local_receipt" => {
-                crate::commands::supporter::fixture_local_receipt(&self.root, &request).await
+                let root = self.profile_root(&request)?;
+                crate::commands::supporter::fixture_local_receipt(&root, &request).await
             }
             "supporter_verify" => crate::commands::supporter::verify_issued_token(
                 text(&request, "token")?,
@@ -4873,7 +4883,7 @@ impl Driver {
                 let server = crate::server::start_server_with_listener(
                     crate::server::StreamContext {
                         state: disconnected(),
-                        token: "synthetic-e2e-stream-token".into(),
+                        token: "synthetic-e2e-stream-token".to_string().into(),
                         db_pool: crate::db::init_db_at(&self.root)?,
                         transcode_manager: Arc::new(crate::transcode::TranscodeManager::new(
                             self.root.join("transcode"),

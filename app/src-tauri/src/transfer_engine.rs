@@ -3,6 +3,9 @@
 //! Transfer metadata is stored in a dedicated SQLite database. Credential
 //! handles are intentionally memory-only and are never serialized or emitted.
 
+mod profile;
+pub(crate) use profile::PreparedStore;
+
 use crate::bandwidth::BandwidthManager;
 use crate::commands::download_destination::{
     destination_key, reserve_destination, DownloadCollisionPolicy, DownloadOutcome,
@@ -774,13 +777,22 @@ pub struct TransferEngine {
     changes: Notify,
     limits: RwLock<TransferLimits>,
     shutting_down: AtomicBool,
+    profile_paused: AtomicBool,
 }
 
 pub(crate) fn reconcile_startup_upload_receipts<'a>(
     quota: &crate::bandwidth::BandwidthManager,
     jobs: impl Iterator<Item = &'a TransferJob>,
 ) {
+    // Accounting is device-wide. Opening one profile must not erase
+    // replay receipts for durable transfers in an unopened profile.
+    let mut owners = std::collections::HashSet::new();
     let replayable: std::collections::HashSet<_> = jobs
+        .inspect(|job| {
+            if let Some(owner) = job.owner_id.as_deref() {
+                owners.insert(owner);
+            }
+        })
         .filter(|job| {
             job.status != TransferStatus::Completed
                 && !job
@@ -795,7 +807,12 @@ pub(crate) fn reconcile_startup_upload_receipts<'a>(
             ))
         })
         .collect();
-    quota.retain_upload_receipts(|publication| replayable.contains(publication));
+    quota.retain_upload_receipts(|publication| {
+        publication
+            .split_once(':')
+            .is_some_and(|(owner, _)| !owners.contains(owner))
+            || replayable.contains(publication)
+    });
 }
 
 impl TransferEngine {
@@ -805,12 +822,19 @@ impl TransferEngine {
             .app_data_dir()
             .map_err(|error| error.to_string())?;
         let limits = TransferLimits::load(&root);
-        let database_path = root.join("transfers.db");
+        let database_path = crate::profiles::active_data_dir(&root)?.join("transfers.db");
         let (store, loaded_jobs) = TransferStore::open(&database_path)?;
-        reconcile_startup_upload_receipts(
-            &app.state::<Arc<crate::bandwidth::BandwidthManager>>(),
-            loaded_jobs.iter(),
-        );
+        // A legacy queue may also contain jobs from prior logins. Only
+        // the verified account's mounted queue can retire its receipts.
+        if let Ok(account) = AccountGuard::open(&root, None) {
+            let owner = account.owner.to_string();
+            reconcile_startup_upload_receipts(
+                &app.state::<Arc<crate::bandwidth::BandwidthManager>>(),
+                loaded_jobs
+                    .iter()
+                    .filter(|job| job.owner_id.as_deref() == Some(owner.as_str())),
+            );
+        }
         let startup_jobs = loaded_jobs.clone();
         let mut jobs = HashMap::new();
         for job in loaded_jobs {
@@ -832,6 +856,7 @@ impl TransferEngine {
             changes: Notify::new(),
             limits: RwLock::new(limits),
             shutting_down: AtomicBool::new(false),
+            profile_paused: AtomicBool::new(false),
         }))
     }
 
@@ -869,10 +894,11 @@ impl TransferEngine {
         self.app.listen("upload-progress", move |event| {
             if let Ok(payload) = serde_json::from_str::<ProgressPayload>(event.payload()) {
                 let engine = engine.clone();
+                let epoch = crate::workspace::database_epoch();
                 tauri::async_runtime::spawn(async move {
                     engine
                         .record_progress(
-                            payload.id,
+                            (epoch, payload.id),
                             Some(TransferStatus::Uploading),
                             payload.percent,
                             payload.uploaded_bytes,
@@ -888,10 +914,11 @@ impl TransferEngine {
         self.app.listen("download-progress", move |event| {
             if let Ok(payload) = serde_json::from_str::<ProgressPayload>(event.payload()) {
                 let engine = engine.clone();
+                let epoch = crate::workspace::database_epoch();
                 tauri::async_runtime::spawn(async move {
                     engine
                         .record_progress(
-                            payload.id,
+                            (epoch, payload.id),
                             Some(TransferStatus::Downloading),
                             payload.percent,
                             payload.uploaded_bytes,
@@ -907,10 +934,11 @@ impl TransferEngine {
         self.app.listen("remote-upload-progress", move |event| {
             if let Ok(payload) = serde_json::from_str::<RemoteProgressPayload>(event.payload()) {
                 let engine = engine.clone();
+                let epoch = crate::workspace::database_epoch();
                 tauri::async_runtime::spawn(async move {
                     engine
                         .record_progress(
-                            payload.id,
+                            (epoch, payload.id),
                             Some(payload.phase),
                             payload.percent,
                             payload.uploaded_bytes,
@@ -925,7 +953,7 @@ impl TransferEngine {
 
     async fn record_progress(
         &self,
-        id: String,
+        (epoch, id): (u64, String),
         phase: Option<TransferStatus>,
         progress: u8,
         transferred_bytes: u64,
@@ -933,7 +961,9 @@ impl TransferEngine {
         speed_bytes_per_sec: u64,
     ) {
         let _mutation = self.mutation_lock.lock().await;
-        if !self.active.lock().await.contains_key(&id) {
+        if epoch != crate::workspace::database_epoch()
+            || !self.active.lock().await.contains_key(&id)
+        {
             return;
         }
         let updated = {
@@ -976,6 +1006,9 @@ impl TransferEngine {
     }
 
     fn account(&self, expected: Option<&str>) -> Result<AccountGuard, String> {
+        if self.profile_paused.load(Ordering::Acquire) {
+            return Err("ACCOUNT_CHANGED: Transfer queue suspended".into());
+        }
         AccountGuard::open(
             &self.app.path().app_data_dir().map_err(|e| e.to_string())?,
             expected,
@@ -1014,13 +1047,15 @@ impl TransferEngine {
             engine: Arc<TransferEngine>,
             id: String,
             armed: bool,
+            epoch: u64,
         }
         impl Drop for Withdraw {
             fn drop(&mut self) {
                 if self.armed {
                     let engine = self.engine.clone();
                     let id = std::mem::take(&mut self.id);
-                    tauri::async_runtime::spawn(async move { engine.withdraw(&id).await });
+                    let epoch = self.epoch;
+                    tauri::async_runtime::spawn(async move { engine.withdraw(&id, epoch).await });
                 }
             }
         }
@@ -1031,11 +1066,12 @@ impl TransferEngine {
             engine: self.clone(),
             id: request.id.clone(),
             armed: true,
+            epoch: crate::workspace::database_epoch(),
         };
         self.enqueue_many(vec![request]).await?;
         let outcome = self.wait_settled(&guard.id, &mut stop).await;
         guard.armed = false;
-        self.withdraw(&guard.id).await;
+        self.withdraw(&guard.id, guard.epoch).await;
         outcome
     }
 
@@ -1092,9 +1128,12 @@ impl TransferEngine {
 
     /// Stop and forget a supervised transfer. Returns once the operation that
     /// was running has stopped, or after a bounded wait.
-    async fn withdraw(&self, id: &str) {
+    async fn withdraw(&self, id: &str, epoch: u64) {
         let was_active = {
             let _mutation = self.mutation_lock.lock().await;
+            if epoch != crate::workspace::database_epoch() {
+                return;
+            }
             let was_active = self.active.lock().await.contains_key(id);
             let mut jobs = self.jobs.write().await;
             if jobs.remove(id).is_some() {
@@ -1123,6 +1162,10 @@ impl TransferEngine {
             {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
+            let _mutation = self.mutation_lock.lock().await;
+            if epoch != crate::workspace::database_epoch() {
+                return;
+            }
             // The cancellation request is single-use; do not leave it behind.
             self.app
                 .state::<TelegramState>()
@@ -1138,6 +1181,9 @@ impl TransferEngine {
             return;
         }
         let _mutation = self.mutation_lock.lock().await;
+        if self.profile_paused.load(Ordering::Acquire) {
+            return;
+        }
         // Failed final checkpoints retry metadata only, never the external operation.
         let retries: Vec<_> = self
             .pending_commits
