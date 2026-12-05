@@ -533,6 +533,10 @@ impl AccountGuard {
     /// Verify the actual connected client once at the start of a remote read.
     pub async fn validate_client(&self, client: &grammers_client::Client) -> Result<(), String> {
         self.validate()?;
+        #[cfg(feature = "native-e2e")]
+        if let Some(user) = crate::native_e2e::upload_dedup::me() {
+            return self.validate_client_owner(user.bare_id());
+        }
         let user = client.get_me().await.map_err(|e| e.to_string())?;
         self.validate_client_owner(user.bare_id())
     }

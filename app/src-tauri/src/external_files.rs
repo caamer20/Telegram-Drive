@@ -20,7 +20,7 @@ impl StableId {
     }
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-struct Identity {
+pub(crate) struct Identity {
     length: u64,
     modified_nanos: u128,
     #[cfg(unix)]
@@ -33,7 +33,7 @@ struct Identity {
     stable: Option<StableId>,
 }
 impl Identity {
-    fn usable(&self) -> bool {
+    pub(crate) fn usable(&self) -> bool {
         self.length != 0
             && self.modified_nanos != 0
             && self.changed_nanos.is_some_and(|value| value != 0)
@@ -214,7 +214,7 @@ pub(crate) fn opened_directory_id(directory: &File) -> Result<StableId, String> 
         .ok_or_else(|| "STORAGE_UNAVAILABLE: stable directory identity required".into())
 }
 
-fn file_identity(file: &File) -> Result<Identity, String> {
+pub(crate) fn file_identity(file: &File) -> Result<Identity, String> {
     let metadata = file.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() {
         return Err("FILE_OPEN_REFUSED: Opened file is not regular".into());

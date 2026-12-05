@@ -42,6 +42,8 @@ pub struct ApiFile {
     /// The uploaded document's own name, which a rename does not change.
     #[serde(skip)]
     pub document_name: String,
+    #[serde(skip)]
+    pub(crate) document_id: Option<i64>,
     /// A document or photo, as opposed to another kind of message media.
     #[serde(skip)]
     pub is_document: bool,
@@ -107,6 +109,7 @@ pub fn file_from_message(message: &Message, folder_id: Option<i64>) -> Option<Ap
         created_at: rfc3339(message.date().timestamp()),
         timestamp: message.date().timestamp(),
         document_name,
+        document_id: crate::workspace::content_hash::plaintext_document_id(&media, caption),
         is_document,
     })
 }

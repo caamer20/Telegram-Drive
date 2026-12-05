@@ -1,6 +1,8 @@
 //! Validated remote downloads and publication to Telegram.
 
 use crate::bandwidth::{BandwidthManager, BandwidthReservation};
+#[cfg(desktop)]
+use crate::commands::content_upload::{Decision, Dedup, Source};
 use crate::commands::utils::{map_error, resolve_peer};
 use crate::db::DbConnection;
 use crate::vpn_optimizer::{backoff_ms, NetworkConfig};
@@ -203,6 +205,7 @@ pub async fn cmd_upload_from_url(
     crypto_state: State<'_, crate::crypto::state::CryptoState>,
     db_pool: State<'_, DbConnection>,
     owner_id: Option<String>,
+    dedup_mode: Option<String>,
 ) -> Result<String, String> {
     crate::temp_artifacts::validate_transfer_id(&transfer_id)?;
     let account = capture_transfer_account(&app_handle, &transfer_id, owner_id.as_deref()).await?;
@@ -213,6 +216,7 @@ pub async fn cmd_upload_from_url(
                 url,
                 transfer_id,
                 options: UploadOptions {
+                    dedup_mode,
                     folder_id,
                     protection_mode,
                     prompt_token,
@@ -262,7 +266,6 @@ async fn cmd_upload_from_url_owned(
         reqwest::Url::parse(&url).map_err(|error| format!("Invalid upload URL: {error}"))?;
     validate_remote_url_syntax(&initial_url)?;
     let (final_url, res) = validated_remote_get(initial_url, None, net_config).await?;
-    let url = final_url.to_string();
     let headers = res.headers();
 
     // Reject HTML pages — they're download gateways, not actual files
@@ -340,8 +343,34 @@ async fn cmd_upload_from_url_owned(
 
     let mut download_reservation =
         BandwidthReservation::download(bw_state.inner().clone(), known_size.unwrap_or(0))?;
-    let mut upload_reservation =
-        BandwidthReservation::upload(bw_state.inner().clone(), known_size.unwrap_or(0))?;
+    let parsed_protection = UploadProtectionMode::parse(options.protection_mode.as_deref())?;
+    let parsed_video_upload = VideoUploadMode::parse(options.video_upload_mode.as_deref())?;
+    let file_name = server_filename.unwrap_or_else(|| {
+        final_url
+            .path_segments()
+            .and_then(|mut p| p.next_back())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("remote_file")
+            .to_owned()
+    });
+    #[cfg(desktop)]
+    let mode = if parsed_protection == UploadProtectionMode::Standard {
+        Dedup::parse(options.dedup_mode.as_deref(), &file_name)?
+    } else {
+        Dedup::Off
+    };
+    #[cfg(desktop)]
+    let defer_upload = mode != Dedup::Off;
+    #[cfg(not(desktop))]
+    let defer_upload = false;
+    let mut upload_reservation = BandwidthReservation::upload(
+        bw_state.inner().clone(),
+        if defer_upload {
+            0
+        } else {
+            known_size.unwrap_or(0)
+        },
+    )?;
 
     let display_total = known_size.unwrap_or(0); // 0 = unknown size to frontend
     let _ = app_handle.emit(
@@ -401,48 +430,21 @@ async fn cmd_upload_from_url_owned(
         res
     };
 
-    let mut file = if downloaded > 0 && need_download {
-        let status = stream_res.status();
-        if status == reqwest::StatusCode::PARTIAL_CONTENT {
-            match tokio::fs::OpenOptions::new()
-                .write(true)
-                .append(true)
-                .open(&temp_file_path)
-                .await
-            {
-                Ok(f) => f,
-                Err(e) => {
-                    return Err(e.to_string());
-                }
-            }
-        } else {
-            downloaded = 0;
-            match tokio::fs::File::create(&temp_file_path).await {
-                Ok(f) => f,
-                Err(e) => {
-                    return Err(e.to_string());
-                }
-            }
-        }
-    } else if !need_download {
-        match tokio::fs::OpenOptions::new()
-            .read(true)
+    let mut file = if downloaded > 0
+        && need_download
+        && stream_res.status() == reqwest::StatusCode::PARTIAL_CONTENT
+    {
+        tokio::fs::OpenOptions::new()
+            .append(true)
             .open(&temp_file_path)
             .await
-        {
-            Ok(f) => f,
-            Err(e) => {
-                return Err(e.to_string());
-            }
-        }
+    } else if !need_download {
+        tokio::fs::File::open(&temp_file_path).await
     } else {
-        match tokio::fs::File::create(&temp_file_path).await {
-            Ok(f) => f,
-            Err(e) => {
-                return Err(e.to_string());
-            }
-        }
-    };
+        downloaded = 0;
+        tokio::fs::File::create(&temp_file_path).await
+    }
+    .map_err(|error| error.to_string())?;
 
     #[cfg(unix)]
     {
@@ -505,7 +507,9 @@ async fn cmd_upload_from_url_owned(
             }
             if known_size.is_none() {
                 download_reservation.resize(next_size)?;
-                upload_reservation.resize(next_size)?;
+                if !defer_upload {
+                    upload_reservation.resize(next_size)?;
+                }
             }
             if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await {
                 return Err(e.to_string());
@@ -585,39 +589,15 @@ async fn cmd_upload_from_url_owned(
         return Err("Downloaded file did not match its declared size".into());
     }
     download_reservation.resize(actual_size)?;
-    upload_reservation.resize(actual_size)?;
+    if !defer_upload {
+        upload_reservation.resize(actual_size)?;
+    }
 
     // Remote uploads must preserve the same protection intent as every other
     // upload origin. Stage the downloaded file under its logical server name so
     // protected metadata never records the randomized temporary filename.
-    let parsed_protection = match UploadProtectionMode::parse(options.protection_mode.as_deref()) {
-        Ok(mode) => mode,
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&temp_file_path).await;
-            return Err(error);
-        }
-    };
-    let parsed_video_upload = match VideoUploadMode::parse(options.video_upload_mode.as_deref()) {
-        Ok(mode) => mode,
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&temp_file_path).await;
-            return Err(error);
-        }
-    };
     if parsed_protection != UploadProtectionMode::Standard {
-        let logical_name = server_filename.clone().unwrap_or_else(|| {
-            reqwest::Url::parse(&url)
-                .ok()
-                .and_then(|parsed| {
-                    parsed
-                        .path_segments()
-                        .and_then(|mut segments| segments.next_back())
-                        .filter(|segment| !segment.is_empty())
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| "remote_file".to_string())
-        });
-        let safe_name = std::path::Path::new(&logical_name)
+        let safe_name = std::path::Path::new(&file_name)
             .file_name()
             .and_then(|name| name.to_str())
             .filter(|name| !name.is_empty())
@@ -666,17 +646,6 @@ async fn cmd_upload_from_url_owned(
     }
 
     let folder_id = options.folder_id;
-    let file_name = server_filename.unwrap_or_else(|| {
-        reqwest::Url::parse(&url)
-            .ok()
-            .and_then(|u| {
-                u.path_segments()
-                    .and_then(|mut segs| segs.next_back())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string())
-            })
-            .unwrap_or_else(|| "remote_file".to_string())
-    });
     #[cfg(desktop)]
     let (_cancellation, mut cancel_rx) = UploadCancellation::register(&transfer_id);
     #[cfg(desktop)]
@@ -704,23 +673,46 @@ async fn cmd_upload_from_url_owned(
     #[cfg(not(desktop))]
     let preparation =
         prepare_video_upload_metadata(&temp_file_str, &file_name, parsed_video_upload).await;
-    let video_metadata = match preparation {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&temp_file_path).await;
-            return Err(error);
-        }
-    };
-
-    let client_opt = { state.client.lock().await.clone() };
-    let client = match client_opt {
-        Some(c) => c,
-        None => {
-            let _ = tokio::fs::remove_file(&temp_file_path).await;
-            return Err("Client not connected".to_string());
-        }
-    };
+    let video_metadata = preparation?;
+    let client = state
+        .client
+        .lock()
+        .await
+        .clone()
+        .ok_or("Client not connected")?;
     transfer_account.validate_client(&client).await?;
+    #[cfg(desktop)]
+    let source = Source {
+        account: &transfer_account,
+        client: &client,
+        folder: folder_id,
+        name: &file_name,
+        size: actual_size,
+    };
+    #[cfg(desktop)]
+    let captured = match Box::pin(source.check(
+        if video_metadata.is_some() {
+            Dedup::Off
+        } else {
+            mode
+        },
+        state,
+        &temp_file_path,
+        &mut cancel_rx,
+    ))
+    .await?
+    {
+        Decision::Finished(receipt) => {
+            download_reservation.commit();
+            return Ok(receipt);
+        }
+        Decision::Upload(bytes) => bytes,
+    };
+    #[cfg(not(desktop))]
+    let captured = None;
+    if defer_upload {
+        upload_reservation.resize(actual_size)?;
+    }
 
     let _ = app_handle.emit(
         "remote-upload-progress",
@@ -734,13 +726,13 @@ async fn cmd_upload_from_url_owned(
         },
     );
 
-    let (reader, file_size, bytes_counter) = match ProgressReader::new(&temp_file_str).await {
-        Ok(res) => res,
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&temp_file_path).await;
-            return Err(e);
-        }
-    };
+    let bytes_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (reader, file_size) =
+        ProgressReader::from_source(&temp_file_str, bytes_counter.clone(), actual_size, captured)
+            .await?;
+    if file_size != actual_size {
+        return Err("The staged remote file changed size".into());
+    }
 
     let cancelled = state.cancelled_transfers.clone();
     let progress_tid = transfer_id.clone();
@@ -810,7 +802,7 @@ async fn cmd_upload_from_url_owned(
         .insert(transfer_id.clone(), cancel_tx);
 
     let client_clone = client.clone();
-    let mut reader = crate::traffic::Reader::new(
+    let reader = crate::traffic::Reader::new(
         reader,
         crate::traffic::Traffic {
             network: net_config.inner().clone(),
@@ -818,13 +810,17 @@ async fn cmd_upload_from_url_owned(
             direction: crate::traffic::Direction::Upload,
         },
     );
+    let upload_name = file_name.clone();
     let mut upload_task = tokio::spawn(async move {
+        let mut reader =
+            crate::workspace::content_hash::DigestReader::new(reader).exclude_name(&upload_name);
         client_clone
-            .upload_stream(&mut reader, file_size as usize, file_name)
+            .upload_stream(&mut reader, file_size as usize, upload_name)
             .await
+            .map(|file| (file, reader.finish(file_size)))
     });
 
-    let uploaded_file = {
+    let (uploaded_file, digest) = {
         tokio::select! {
             res = &mut upload_task => {
                 #[cfg(not(desktop))]
@@ -864,14 +860,7 @@ async fn cmd_upload_from_url_owned(
     #[cfg(not(desktop))]
     let message = prepare_file_message(video_metadata, video_caption, uploaded_file);
 
-    let peer = match resolve_peer(&client, folder_id, &state.peer_cache).await {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&temp_file_path).await;
-            return Err(e);
-        }
-    };
-
+    let peer = resolve_peer(&client, folder_id, &state.peer_cache).await?;
     let max_retries = net_config.retry_attempts();
     let base_ms = net_config.retry_base_backoff_ms();
     let max_ms = net_config.retry_max_backoff_ms();
@@ -910,8 +899,22 @@ async fn cmd_upload_from_url_owned(
             .map_err(map_error);
         match publication {
             Ok(sent) => {
+                let posted_id = sent.id();
                 crate::file_inventory::changed(&transfer_account, folder_id, &[])?;
-                sent_id = Some(sent.id());
+                #[cfg(desktop)]
+                if video_metadata.is_none() {
+                    Box::pin(source.index(&peer, posted_id, digest)).await;
+                }
+                #[cfg(not(desktop))]
+                crate::workspace::content_hash::index_publication(
+                    &transfer_account,
+                    folder_id,
+                    &sent,
+                    digest,
+                    actual_size,
+                )
+                .await;
+                sent_id = Some(posted_id);
                 break;
             }
             Err(err) => {

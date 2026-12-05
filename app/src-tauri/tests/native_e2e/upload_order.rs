@@ -588,3 +588,112 @@ fn failed_receipt_cleanup_recovers_after_restart_without_a_second_charge() {
     let persisted: Value = serde_json::from_slice(&fixture.read("bandwidth.json")).unwrap();
     assert!(persisted.get("publication_charges").is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn queued_content_copy_finishes_with_a_receipt_and_zero_transferred_bytes() {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    fixture.write("original.bin", b"queued copy test");
+    fixture.write("renamed.bin", b"queued copy test");
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"integration_prepare"}));
+    let first=app.ok(json!({"command":"integration_content_upload","action":"upload","owner":"101","name":"original.bin","mode":"off"}));
+    let copy=app.ok(json!({"command":"integration_content_upload","action":"upload","owner":"101","name":"renamed.bin","mode":"instant_copy","queue":true}));
+    assert_eq!(copy["sent"], 0, "{copy}");
+    assert_eq!(copy["copies"], 1);
+    assert_ne!(copy["id"], first["id"]);
+    assert_eq!(copy["job"]["status"], "completed");
+    assert_eq!(copy["job"]["transferredBytes"], 0);
+    assert_eq!(copy["job"]["totalBytes"], 16);
+    assert!(copy["job"]["copyIntent"].is_null());
+    app.stop();
+}
+
+#[cfg(unix)]
+fn restart_copy(interrupt: &str, delete_source: bool) {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    fixture.write(".fixture-profile-id", uuid::Uuid::new_v4().to_string());
+    for name in ["first.bin", "second.bin", "renamed.bin"] {
+        fixture.write(name, b"recover this copy");
+    }
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"integration_prepare"}));
+    let upload = |name: &str| json!({"command":"integration_content_upload","action":"upload","owner":"101","name":name,"mode":"off"});
+    assert_eq!(app.ok(upload("first.bin"))["id"], "1");
+    assert_eq!(app.ok(upload("second.bin"))["id"], "2");
+    let mut copy = upload("renamed.bin");
+    copy["queue"] = json!(true);
+    copy["mode"] = json!("instant_copy");
+    copy["interrupt"] = json!(interrupt);
+    let interrupted = app.ok(copy.clone());
+    assert_ne!(interrupted["job"]["status"], "completed");
+    assert_eq!(interrupted["sent"], 0);
+    assert_eq!(interrupted["copies"], 1);
+    assert_eq!(interrupted["job"]["copyIntent"]["message"], 1);
+    let posted = interrupt == "caption";
+    assert_eq!(
+        interrupted["job"]["copyIntent"]["posted"],
+        if posted { json!(3) } else { Value::Null }
+    );
+    let publication = &interrupted["job"]["publicationRandomId"];
+    assert!(publication.as_i64().is_some());
+    app.stop();
+
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"integration_prepare"}));
+    if delete_source {
+        // A second identical document would now be the first discovery hit.
+        app.ok(json!({"command":"integration_content_upload","action":"replace","owner":"101","id":1,"deleted":true}));
+    }
+    if posted || !delete_source {
+        std::fs::remove_file(fixture.path("renamed.bin")).unwrap();
+    }
+    copy["interrupt"] = Value::Null;
+    copy["retry"] = json!(true);
+    let retry = app.ok(copy);
+    assert_eq!(&retry["job"]["publicationRandomId"], publication);
+    assert_eq!(retry["copies"], 0);
+    assert_eq!(retry["sent"], 0);
+    if !posted && delete_source {
+        // Without a posted ID or the live source, the receipt cannot safely
+        // be recovered. Keep the intent and never use the second document.
+        assert_ne!(retry["job"]["status"], "completed");
+        assert_eq!(retry["job"]["copyIntent"], interrupted["job"]["copyIntent"]);
+        assert_eq!(retry["forwards"], json!([]));
+    } else {
+        assert_eq!(retry["job"]["status"], "completed", "{retry}");
+        assert_eq!(retry["id"], "3");
+        assert_eq!(retry["job"]["transferredBytes"], 0);
+        assert!(retry["job"]["copyIntent"].is_null());
+        assert_eq!(
+            retry["forwards"],
+            if posted { json!([]) } else { json!([1]) }
+        );
+        let rows: Value = serde_json::from_slice(&fixture.read("fixture-remote-101.json")).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[2]["caption"], "renamed.bin");
+    }
+    app.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_content_copy_recovers_posted_receipt_after_source_disappears() {
+    restart_copy("caption", true);
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_content_copy_replays_lost_reply_under_original_identity() {
+    restart_copy("lost_reply", false);
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_content_copy_refuses_ambiguous_replacement() {
+    restart_copy("lost_reply", true);
+}

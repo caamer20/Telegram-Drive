@@ -37,6 +37,10 @@ pub async fn resolve_peer(
         })
         .await
     } else {
+        #[cfg(feature = "native-e2e")]
+        if let Some(user) = crate::native_e2e::upload_dedup::me() {
+            return Ok(Peer::User(user));
+        }
         client
             .get_me()
             .await

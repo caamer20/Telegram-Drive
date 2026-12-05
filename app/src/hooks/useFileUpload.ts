@@ -369,7 +369,10 @@ export function useFileUpload(
             setUploadQueue(previous => isCurrent() ? [...previous, ...items] : previous);
             return;
         }
-        const jobs = await enqueueDesktopTransfers(items.map(uploadItemToTransferRequest));
+        // Capture the policy for new uploads only. Queue migration and retries
+        // must preserve the original intent, even if settings have since changed.
+        const requests = items.map(item => uploadItemToTransferRequest({ ...item, dedupMode: settings.dedupMode }));
+        const jobs = await enqueueDesktopTransfers(requests);
         setUploadQueue(previous => {
             if (!isCurrent() || ownerRef.current !== ownerId) return previous;
             const currentJobs = jobs.filter(job => {

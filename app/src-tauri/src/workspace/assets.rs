@@ -1246,6 +1246,7 @@ async fn resolve_unindexed(
         tags: Vec::new(),
         collection_ids: Vec::new(),
         file: crate::models::FileMetadata {
+            document_id: None,
             id: i64::from(message.id()),
             folder_id: folder,
             name,
@@ -1372,6 +1373,7 @@ pub(crate) async fn remote_thumbnail_at(
             tags: Vec::new(),
             collection_ids: Vec::new(),
             file: crate::models::FileMetadata {
+                document_id: None,
                 id: i64::from(message.id()),
                 folder_id: folder,
                 name,

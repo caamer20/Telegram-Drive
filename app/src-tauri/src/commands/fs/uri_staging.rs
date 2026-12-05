@@ -347,29 +347,30 @@ pub(super) async fn wait_for_telegram_cooldown(
 /// Async reader wrapper that tracks bytes read for progress reporting.
 /// Wraps a tokio File and counts how many bytes have been consumed.
 pub(super) struct ProgressReader {
-    inner: tokio::io::BufReader<tokio::fs::File>,
+    inner: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
     bytes_read: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ProgressReader {
-    pub(super) async fn new(
+    pub(super) async fn from_source(
         path: &str,
-    ) -> Result<(Self, u64, std::sync::Arc<std::sync::atomic::AtomicU64>), String> {
-        let file = tokio::fs::File::open(path)
-            .await
-            .map_err(|e| e.to_string())?;
-        let metadata = file.metadata().await.map_err(|e| e.to_string())?;
-        let size = metadata.len();
-        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let reader = Self {
-            inner: tokio::io::BufReader::new(file),
-            bytes_read: counter.clone(),
-        };
-        Ok((reader, size, counter))
+        counter: Arc<std::sync::atomic::AtomicU64>,
+        size: u64,
+        captured: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>,
+    ) -> Result<(Self, u64), String> {
+        if let Some(inner) = captured {
+            Ok((
+                Self {
+                    inner,
+                    bytes_read: counter,
+                },
+                size,
+            ))
+        } else {
+            Self::with_counter(path, counter).await
+        }
     }
-}
 
-impl ProgressReader {
     /// Open `path` counting into `counter`, which survives a restart of the
     /// same upload so progress is reported continuously.
     pub(super) async fn with_counter(
@@ -382,7 +383,7 @@ impl ProgressReader {
         let size = file.metadata().await.map_err(|e| e.to_string())?.len();
         Ok((
             Self {
-                inner: tokio::io::BufReader::new(file),
+                inner: Box::new(tokio::io::BufReader::new(file)),
                 bytes_read: counter,
             },
             size,
@@ -575,6 +576,19 @@ pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
             }
             None => {
                 let mut reader = crate::traffic::Reader::new(reader, traffic.clone());
+                #[cfg(feature = "native-e2e")]
+                if crate::native_e2e::upload_dedup::me().is_some() {
+                    let file = crate::native_e2e::upload_dedup::transmit(
+                        &mut reader,
+                        total_bytes,
+                        remote_name,
+                    )
+                    .await?;
+                    return Ok(SentParts::Done {
+                        file,
+                        resumed: false,
+                    });
+                }
                 client
                     .upload_stream(&mut reader, total_bytes as usize, remote_name)
                     .await

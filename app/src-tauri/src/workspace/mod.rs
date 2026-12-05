@@ -9,6 +9,7 @@ pub(crate) use account::{test_account_validation_counts, test_suspend_during_com
 pub mod assets;
 pub(crate) mod cache_core;
 pub mod cleanup;
+pub(crate) mod content_hash;
 pub mod device_cache;
 pub mod envelope_cache;
 pub(crate) mod pack_resume;

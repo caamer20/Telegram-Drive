@@ -35,7 +35,11 @@ fn apply_current(account: &AccountGuard, changes: Vec<Change>) -> Result<(), Str
                     message,
                     name,
                 } => {
-                    if let Some(mut file) = store.file(&file_key(folder, i64::from(message)))? {
+                    let key = file_key(folder, i64::from(message));
+                    if name == "TDENC1" || super::envelope_cache::suspected_envelope(&name, &name) {
+                        store.remove_content_hash(&key)?;
+                    }
+                    if let Some(mut file) = store.file(&key)? {
                         file.file.name = name;
                         store.remember_local_file(&file.file)?;
                     }
@@ -47,6 +51,7 @@ fn apply_current(account: &AccountGuard, changes: Vec<Change>) -> Result<(), Str
                         &[key.clone().into()],
                     )?;
                     store.remove_record("envelope-v1", &key)?;
+                    store.remove_content_hash(&key)?;
                 }
                 Change::Move {
                     source,
@@ -74,6 +79,18 @@ fn apply_current(account: &AccountGuard, changes: Vec<Change>) -> Result<(), Str
                             }
                         }
                     }
+                    // An upload can have a receipt before it has an inventory row.
+                    if let Some(record) = store.content_hash(&old_key)? {
+                        store.put_content_hash(
+                            &new_key,
+                            &record.sha256,
+                            record.size,
+                            record.document_id,
+                        )?;
+                    } else {
+                        store.remove_content_hash(&new_key)?;
+                    }
+                    store.remove_content_hash(&old_key)?;
                     store.execute("DELETE FROM workspace_files WHERE key=?", &[old_key.into()])?;
                     store.remove_record("envelope-v1", &file_key(source, i64::from(message)))?;
                 }

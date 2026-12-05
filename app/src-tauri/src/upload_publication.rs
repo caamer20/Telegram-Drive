@@ -18,6 +18,25 @@ impl MessageId {
     }
 }
 
+#[cfg(desktop)]
+mod forwarding;
+#[cfg(desktop)]
+pub(crate) use forwarding::{
+    allow_data_upload, allow_dedup, copy_intent, dedup_result, forward, track_copy, CopyIntent,
+};
+
+/// Receipt recovery must not depend on a still-readable local source.
+pub(crate) async fn source_size(path: &str) -> Result<u64, String> {
+    #[cfg(desktop)]
+    if let Some(intent) = copy_intent() {
+        return Ok(intent.size);
+    }
+    tokio::fs::metadata(path)
+        .await
+        .map(|entry| entry.len())
+        .map_err(|error| error.to_string())
+}
+
 struct Attempt {
     owner: i64,
     id: NonZeroI64,
@@ -122,6 +141,10 @@ pub(crate) async fn send(
     media: tl::types::InputMediaUploadedDocument,
     caption: String,
 ) -> Result<i32, String> {
+    #[cfg(feature = "native-e2e")]
+    if let Some(result) = crate::native_e2e::upload_dedup::publish(&media, &caption) {
+        return result;
+    }
     let Ok(id) = ATTEMPT.try_with(|attempt| attempt.id.get()) else {
         return client
             .send_message(peer, InputMessage::new().text(caption).media(media))
@@ -218,19 +241,7 @@ where
         tl::enums::Updates::UpdateShort(reply) => vec![reply.update],
         _ => Vec::new(),
     };
-    let mut receipt = None;
-    for update in &updates {
-        if let tl::enums::Update::MessageId(mapping) = update {
-            if mapping.random_id == random_id {
-                if mapping.id <= 0 || receipt.is_some_and(|previous| previous != mapping.id) {
-                    return Err("Telegram returned an inconsistent upload receipt. Retry the same transfer.".into());
-                }
-                receipt = Some(mapping.id);
-            }
-        }
-    }
-    let id = receipt
-        .ok_or("Telegram did not confirm this upload's message ID. Retry the same transfer.")?;
+    let id = receipt_id(&updates, random_id)?;
     let scheduled = updates.iter().any(|u| match u {
         tl::enums::Update::NewScheduledMessage(update) => match &update.message {
             tl::enums::Message::Message(message) => {
@@ -280,4 +291,21 @@ where
         return Err("Telegram has not confirmed the final channel post for this video. Retry the same transfer.".into());
     }
     Ok(id)
+}
+
+fn receipt_id(updates: &[tl::enums::Update], random_id: i64) -> Result<i32, String> {
+    let mut receipt = None;
+    for update in updates {
+        if let tl::enums::Update::MessageId(mapping) = update {
+            if mapping.random_id == random_id {
+                if mapping.id <= 0 || receipt.is_some_and(|previous| previous != mapping.id) {
+                    return Err("Telegram returned an inconsistent upload receipt. Retry the same transfer.".into());
+                }
+                receipt = Some(mapping.id);
+            }
+        }
+    }
+    receipt.ok_or_else(|| {
+        "Telegram did not confirm this upload's message ID. Retry the same transfer.".into()
+    })
 }

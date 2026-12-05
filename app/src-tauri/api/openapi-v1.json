@@ -1691,7 +1691,7 @@
     "/api/v1/storage/duplicates": {
       "get": {
         "operationId": "duplicateFiles",
-        "summary": "Files with the same uploaded name and size",
+        "summary": "Verified content matches and possible duplicates with the same uploaded name and size",
         "parameters": [
           {
             "name": "refresh",
@@ -2223,6 +2223,15 @@
           "size": {
             "type": "integer",
             "format": "int64"
+          },
+          "match_kind": {
+            "type": "string",
+            "enum": ["exact_hash", "name_and_size"]
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Only returned for exact content matches between verified plaintext documents."
           },
           "files": {
             "type": "array",

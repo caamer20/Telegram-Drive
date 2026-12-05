@@ -57,6 +57,8 @@ pub struct TelegramState {
 pub mod api_settings;
 pub mod archive;
 pub mod auth;
+#[cfg(desktop)]
+pub(crate) mod content_upload;
 pub mod crash_reporting;
 pub mod download_destination;
 pub mod file_activity;

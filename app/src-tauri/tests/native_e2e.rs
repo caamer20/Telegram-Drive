@@ -13275,3 +13275,133 @@ fn archive_bounds_encrypted_listing_never_downloads_ciphertext() {
     }
     app.stop();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plaintext_uploads_deduplicate_only_verified_live_documents_of_the_active_account() {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    fixture.write("a.bin", b"abc");
+    fixture.write("b.bin", b"abc");
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"integration_prepare"}));
+    let action = |action: &str| json!({"command":"integration_content_upload","owner":"101","action":action});
+    let upload = |name: &str, mode: &str| json!({"command":"integration_content_upload","owner":"101","action":"upload","name":name,"mode":mode});
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let first = app.ok(upload("a.bin", "off"));
+    assert_eq!(first["sent"], 3);
+    assert_eq!(app.ok(action("records"))["saved:1"]["sha256"], hash);
+    let before = app.ok(json!({"command":"bandwidth_read"}))["up_bytes"].clone();
+    assert_eq!(before, 3);
+    let skipped = app.ok(upload("b.bin", "skip"));
+    assert_eq!(skipped["id"], first["id"]);
+    assert_eq!(skipped["sent"], 0);
+    assert_eq!(skipped["copies"], 0);
+    assert!(skipped["lookups"].as_u64().unwrap() > 0);
+    let copy = app.ok(upload("b.bin", "instant_copy"));
+    assert_eq!(copy["sent"], 0);
+    assert_eq!(copy["copies"], 1);
+    assert_eq!(copy["id"], "2");
+    assert_eq!(
+        app.ok(json!({"command":"bandwidth_read"}))["up_bytes"],
+        before
+    );
+    let summary = app.ok(action("inspect"));
+    assert_eq!(summary["duplicate_groups"], 1);
+    let matches = summary["files"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    assert_eq!(matches[0]["name"], "a.bin");
+    assert_eq!(matches[1]["name"], "b.bin");
+    for file in matches {
+        assert_eq!(file["match_kind"], "exact_hash");
+    }
+
+    let key = "fixture-dedup";
+    let api = app.ok(json!({"command":"start_api","integrationProfile":true,"key":key}));
+    let url = format!("{}/api/v1/storage/duplicates", api["url"].as_str().unwrap());
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let response = client
+        .get(url)
+        .header("X-API-Key", key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let groups = response.json::<Value>().await.unwrap();
+    assert_eq!(groups[0]["match_kind"], "exact_hash");
+    assert_eq!(groups[0]["content_sha256"], hash);
+    assert_eq!(groups[0]["files"].as_array().unwrap().len(), 2);
+    let mut delete = action("delete");
+    delete["id"] = json!(1);
+    app.ok(delete);
+    let hashes = app.ok(action("records"));
+    assert!(hashes["saved:1"].is_null());
+    assert_eq!(hashes["saved:2"]["sha256"], hash);
+    // Same message ID and size, but Telegram replaced its media. Never reuse it.
+    let mut replace = action("replace");
+    replace["id"] = json!(2);
+    app.ok(replace.clone());
+    let fresh = app.ok(upload("a.bin", "skip"));
+    assert_eq!(fresh["sent"], 3);
+    assert_eq!(fresh["copies"], 0);
+    assert!(app.ok(action("records"))["saved:2"].is_null());
+    // A vanished message is also a miss, not a successful skip.
+    replace["id"] = json!(3);
+    replace["deleted"] = json!(true);
+    app.ok(replace);
+    assert_eq!(app.ok(upload("a.bin", "skip"))["sent"], 3);
+    assert!(app.ok(action("records"))["saved:3"].is_null());
+
+    let mut protected = upload("b.bin", "instant_copy");
+    protected["protected"] = json!(true);
+    let encrypted = app.ok(protected);
+    assert!(encrypted["sent"].as_u64().unwrap() > 3);
+    assert_eq!(encrypted["copies"], 0);
+    assert!(app.ok(action("records"))["saved:5"].is_null());
+    // The same bytes under another session must cross the transport again.
+    app.ok(json!({"command":"seed_account","owner":202,"integrationProfile":true}));
+    let mut other = upload("a.bin", "instant_copy");
+    other["owner"] = json!("202");
+    let new_account = app.ok(other);
+    assert_eq!(new_account["sent"], 3);
+    assert_eq!(new_account["copies"], 0);
+    assert_eq!(new_account["id"], "1");
+    assert!(app.failure(action("records")).contains("ACCOUNT_CHANGED"));
+    app.ok(json!({"command":"seed_account","owner":101,"integrationProfile":true}));
+    let hashes = app.ok(action("records"));
+    assert!(hashes["saved:1"].is_null());
+    assert_eq!(hashes["saved:4"]["sha256"], hash);
+    app.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn plaintext_uploads_never_skip_a_file_scheduled_for_removal() {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    fixture.write("keep.bin", b"keep");
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"integration_prepare"}));
+    let action = |action: &str| {
+        json!({
+            "command":"integration_content_upload","owner":"101","action":action,
+            "name":"keep.bin","mode":"skip","key":"saved:1"
+        })
+    };
+    assert_eq!(app.ok(action("upload"))["id"], "1");
+    app.ok(action("inspect"));
+    let scheduled = app.ok(action("schedule"));
+    assert_eq!(scheduled[0]["scheduled"], true, "{scheduled}");
+    let upload = app.ok(action("upload"));
+    assert_eq!(upload["sent"], 4, "{upload}");
+    assert_eq!(upload["id"], "2");
+    assert_eq!(app.ok(action("restore"))["status"], "restored");
+    assert_eq!(app.ok(action("inspect"))["duplicate_groups"], 1);
+    app.stop();
+}

@@ -1,6 +1,8 @@
 //! Local uploads, protection options, cancellation and dropped paths.
 
 use crate::bandwidth::{BandwidthManager, BandwidthReservation};
+#[cfg(desktop)]
+use crate::commands::content_upload::{Decision, Dedup, Source};
 #[cfg(not(desktop))]
 use crate::commands::utils::map_error;
 use crate::commands::utils::resolve_peer;
@@ -187,6 +189,7 @@ pub async fn cmd_upload_file(
     crypto_state: State<'_, crate::crypto::state::CryptoState>,
     db_pool: State<'_, DbConnection>,
     owner_id: Option<String>,
+    dedup_mode: Option<String>,
 ) -> Result<String, String> {
     upload_local_file(
         LocalUpload {
@@ -194,6 +197,7 @@ pub async fn cmd_upload_file(
             transfer_id,
             sync_path: None,
             options: UploadOptions {
+                dedup_mode,
                 folder_id,
                 protection_mode,
                 prompt_token,
@@ -216,6 +220,7 @@ pub async fn cmd_upload_file(
 }
 
 pub(crate) struct UploadOptions {
+    pub dedup_mode: Option<String>,
     pub folder_id: Option<i64>,
     pub protection_mode: Option<String>,
     pub prompt_token: Option<u64>,
@@ -248,6 +253,27 @@ pub(crate) async fn upload_local_file(
         .await
 }
 
+fn emit_upload_event(
+    app: &tauri::AppHandle,
+    tid: &str,
+    percent: u8,
+    uploaded_bytes: u64,
+    total_bytes: u64,
+) {
+    if !tid.is_empty() {
+        let _ = app.emit(
+            "upload-progress",
+            ProgressPayload {
+                id: tid.to_owned(),
+                percent,
+                uploaded_bytes,
+                total_bytes,
+                speed_bytes_per_sec: 0,
+            },
+        );
+    }
+}
+
 pub(super) async fn cmd_upload_file_inner(
     request: LocalUpload,
     context: TransferContext<'_>,
@@ -260,16 +286,15 @@ pub(super) async fn cmd_upload_file_inner(
     )
     .await?;
 
-    let plaintext_size = tokio::fs::metadata(&request.path)
-        .await
-        .map_err(|e| e.to_string())?
-        .len();
+    let plaintext_size = upload_publication::source_size(&request.path).await?;
     let protection_mode = UploadProtectionMode::parse(request.options.protection_mode.as_deref())?;
     let video_upload_mode = VideoUploadMode::parse(request.options.video_upload_mode.as_deref())?;
     let is_encrypted = protection_mode != UploadProtectionMode::Standard;
 
     // --- Encrypted upload path ---
     if is_encrypted {
+        #[cfg(desktop)]
+        upload_publication::allow_data_upload(&transfer_account)?;
         if !context.crypto_state.get_features().upload_enabled {
             return Err(
                 "[ENCRYPTION_BLOCKED] Encrypted uploads are temporarily disabled while the corrected envelope and persistent vault are being completed. The file was not uploaded."
@@ -287,6 +312,8 @@ pub(super) async fn cmd_upload_file_inner(
         .await;
     }
 
+    #[cfg(desktop)]
+    let sync_upload = request.sync_path.is_some();
     let TransferContext {
         app_handle,
         state,
@@ -318,28 +345,24 @@ pub(super) async fn cmd_upload_file_inner(
         return Err("Transfer cancelled".into());
     }
     #[cfg(desktop)]
-    let video_metadata = prepare_video_upload_metadata(
-        &path,
-        &file_name,
-        video_upload_mode,
-        &transfer_account,
-        &mut cancel_rx,
-        app_handle.path().resource_dir().ok(),
-        bw_state.inner().clone(),
-    )
-    .await?;
+    let video_metadata = if upload_publication::copy_intent().is_some() {
+        None
+    } else {
+        prepare_video_upload_metadata(
+            &path,
+            &file_name,
+            video_upload_mode,
+            &transfer_account,
+            &mut cancel_rx,
+            app_handle.path().resource_dir().ok(),
+            bw_state.inner().clone(),
+        )
+        .await?
+    };
     #[cfg(not(desktop))]
     let video_metadata =
         prepare_video_upload_metadata(&path, &file_name, video_upload_mode).await?;
     let video_caption = video_filename_caption_text(&file_name, video_filename_caption);
-    let mut upload_reservation = match admitted_upload {
-        Some(mut hold) => {
-            hold.resize(size)?;
-            hold
-        }
-        None => BandwidthReservation::upload(bw_state.inner().clone(), size)?,
-    };
-
     let client_opt = { state.client.lock().await.clone() };
     #[cfg(debug_assertions)]
     if client_opt.is_none() && !upload_publication::queued() {
@@ -349,22 +372,46 @@ pub(super) async fn cmd_upload_file_inner(
     let client = client_opt.ok_or_else(|| "Client not connected".to_string())?;
     transfer_account.validate_client(&client).await?;
 
+    let source_path = std::path::Path::new(&path);
+    #[cfg(desktop)]
+    let source = Source {
+        account: &transfer_account,
+        client: &client,
+        folder: folder_id,
+        name: &file_name,
+        size,
+    };
+    #[cfg(desktop)]
+    let mut captured = {
+        // Sync may roll back its own post. Never hand it a pre-existing
+        // message. Playable video also has separate publication semantics.
+        let mode = if sync_upload || video_metadata.is_some() {
+            Dedup::Off
+        } else {
+            Dedup::parse(options.dedup_mode.as_deref(), &file_name)?
+        };
+        match Box::pin(source.check(mode, &state, source_path, &mut cancel_rx)).await? {
+            Decision::Finished(receipt) => {
+                emit_upload_event(&app_handle, &tid, 100, 0, size);
+                return Ok(receipt);
+            }
+            Decision::Upload(bytes) => bytes,
+        }
+    };
+    #[cfg(not(desktop))]
+    let mut captured = None;
+    let mut upload_reservation = match admitted_upload {
+        Some(mut hold) => {
+            hold.resize(size)?;
+            hold
+        }
+        None => BandwidthReservation::upload(bw_state.inner().clone(), size)?,
+    };
+
     // Emit start progress
-    if !tid.is_empty() {
-        let _ = app_handle.emit(
-            "upload-progress",
-            ProgressPayload {
-                id: tid.clone(),
-                percent: 0,
-                uploaded_bytes: 0,
-                total_bytes: size,
-                speed_bytes_per_sec: 0,
-            },
-        );
-    }
+    emit_upload_event(&app_handle, &tid, 0, 0, size);
 
     // A large upload continues an earlier attempt for the same unchanged file.
-    let source_path = std::path::Path::new(&path);
     let resumable = if size > RESUMABLE_FROM_BYTES {
         Some(ResumableUpload::new(
             &transfer_account,
@@ -402,8 +449,11 @@ pub(super) async fn cmd_upload_file_inner(
 
     loop {
         bytes_counter.store(0, std::sync::atomic::Ordering::Relaxed);
-        let (mut reader, file_size) =
-            ProgressReader::with_counter(&path, bytes_counter.clone()).await?;
+        let (reader, file_size) =
+            ProgressReader::from_source(&path, bytes_counter.clone(), size, captured.take())
+                .await?;
+        let mut reader =
+            crate::workspace::content_hash::DigestReader::new(reader).exclude_name(&file_name);
         if file_size != size {
             return Err("Source file size changed before the upload started".to_string());
         }
@@ -440,6 +490,7 @@ pub(super) async fn cmd_upload_file_inner(
             }
         };
 
+        let digest = reader.finish(size);
         #[cfg(desktop)]
         let (media, caption) = (
             upload_publication::document(uploaded_file.clone(), None),
@@ -479,6 +530,7 @@ pub(super) async fn cmd_upload_file_inner(
                 .map_err(map_error);
             match publication {
                 Ok(sent) => {
+                    let posted_id = sent.id();
                     crate::file_inventory::changed(&transfer_account, folder_id, &[])?;
                     upload_reservation.commit();
                     if let Some(resumable) = &resumable {
@@ -487,19 +539,21 @@ pub(super) async fn cmd_upload_file_inner(
                             log::warn!("Could not clear finished upload progress: {error}");
                         }
                     }
-                    if !tid.is_empty() {
-                        let _ = app_handle.emit(
-                            "upload-progress",
-                            ProgressPayload {
-                                id: tid.clone(),
-                                percent: 100,
-                                uploaded_bytes: size,
-                                total_bytes: size,
-                                speed_bytes_per_sec: 0,
-                            },
-                        );
+                    emit_upload_event(&app_handle, &tid, 100, size, size);
+                    #[cfg(desktop)]
+                    if !restarted && video_metadata.is_none() {
+                        Box::pin(source.index(&peer, posted_id, digest)).await;
                     }
-                    return Ok(sent.id().to_string());
+                    #[cfg(not(desktop))]
+                    crate::workspace::content_hash::index_publication(
+                        &transfer_account,
+                        folder_id,
+                        &sent,
+                        digest,
+                        size,
+                    )
+                    .await;
+                    return Ok(posted_id.to_string());
                 }
                 Err(err) => {
                     #[cfg(desktop)]
@@ -651,18 +705,7 @@ async fn cmd_upload_file_encrypted(
     transfer_account.validate_client(&client).await?;
 
     // Emit start progress (based on plaintext size for user familiarity)
-    if !tid.is_empty() {
-        let _ = app_handle.emit(
-            "upload-progress",
-            ProgressPayload {
-                id: tid.clone(),
-                percent: 0,
-                uploaded_bytes: 0,
-                total_bytes: plaintext_size,
-                speed_bytes_per_sec: 0,
-            },
-        );
-    }
+    emit_upload_event(&app_handle, &tid, 0, 0, plaintext_size);
 
     let bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let _progress = spawn_upload_progress(
@@ -800,18 +843,7 @@ async fn cmd_upload_file_encrypted(
                             log::warn!("Could not clear finished upload progress: {error}");
                         }
                     }
-                    if !tid.is_empty() {
-                        let _ = app_handle.emit(
-                            "upload-progress",
-                            ProgressPayload {
-                                id: tid.clone(),
-                                percent: 100,
-                                uploaded_bytes: plaintext_size,
-                                total_bytes: plaintext_size,
-                                speed_bytes_per_sec: 0,
-                            },
-                        );
-                    }
+                    emit_upload_event(&app_handle, &tid, 100, plaintext_size, plaintext_size);
                     let record = if upload_publication::replaying()
                         || (restarted && upload_publication::queued())
                     {
@@ -934,6 +966,7 @@ pub async fn initiate_upload(
     crypto_state: State<'_, crate::crypto::state::CryptoState>,
     db_pool: State<'_, DbConnection>,
     owner_id: Option<String>,
+    dedup_mode: Option<String>,
 ) -> Result<String, String> {
     crate::upload_service::start_foreground_service();
     cmd_upload_file(
@@ -952,6 +985,7 @@ pub async fn initiate_upload(
         crypto_state,
         db_pool,
         owner_id,
+        dedup_mode,
     )
     .await
 }

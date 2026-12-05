@@ -359,6 +359,8 @@ async fn cmd_download_file_owned(
         .await;
     }
     let declared_size = media_size(&media);
+    let mut digest = crate::workspace::content_hash::plaintext_document_id(&media, msg.text())
+        .map(|_| crate::workspace::content_hash::PlaintextDigest::default());
     let expected_file_size = (declared_size > 0).then_some(declared_size);
     let total_size = declared_size;
 
@@ -441,6 +443,9 @@ async fn cmd_download_file_owned(
         tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
             .await
             .map_err(|error| format!("Failed to write download staging file: {error}"))?;
+        if let Some(hash) = &mut digest {
+            hash.update(&bytes);
+        }
         downloaded += bytes.len() as u64;
 
         // Time-based progress emission (every 250ms)
@@ -533,7 +538,22 @@ async fn cmd_download_file_owned(
     .await?;
 
     bandwidth_reservation.commit();
-
+    if publication.outcome == DownloadOutcome::Saved {
+        if let Some(sha256) = digest.and_then(|hash| hash.finish(declared_size)) {
+            if let Err(error) = crate::workspace::content_hash::record_document(
+                &transfer_account,
+                folder_id,
+                &msg,
+                sha256,
+                declared_size,
+            )
+            .await
+            {
+                // Index maintenance cannot turn a published file into a failed transfer.
+                log::warn!("Could not index downloaded document: {error}");
+            }
+        }
+    }
     publication.response()
 }
 

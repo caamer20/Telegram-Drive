@@ -169,6 +169,8 @@ pub struct TransferJob {
     strict_publication: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scheduled_post: Option<crate::scheduled_publication::PendingPost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) copy_intent: Option<crate::upload_publication::CopyIntent>,
     pub filename: String,
     pub save_path: Option<String>,
     #[serde(default)]
@@ -178,6 +180,8 @@ pub struct TransferJob {
     pub video_upload_mode: Option<String>,
     #[serde(default)]
     pub video_filename_caption: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedup_mode: Option<String>,
     pub temp_zip_path: Option<String>,
     pub progress: u8,
     pub transferred_bytes: u64,
@@ -261,6 +265,8 @@ pub struct TransferEnqueueRequest {
     pub video_upload_mode: Option<String>,
     #[serde(default)]
     pub video_filename_caption: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedup_mode: Option<String>,
     pub temp_zip_path: Option<String>,
     pub total_bytes: Option<u64>,
     pub initial_status: Option<TransferStatus>,
@@ -274,6 +280,12 @@ pub struct TransferEnqueueRequest {
 impl TransferEnqueueRequest {
     fn validate(&self) -> Result<(), String> {
         crate::temp_artifacts::validate_transfer_id(&self.id)?;
+        if !matches!(
+            self.dedup_mode.as_deref(),
+            None | Some("off" | "skip" | "instant_copy")
+        ) {
+            return Err("[POLICY_REJECTED] Unknown duplicate upload mode".into());
+        }
         if self.filename.trim().is_empty() {
             return Err("Transfer filename is required".to_string());
         }
@@ -1233,6 +1245,77 @@ impl TransferEngine {
         Ok(client)
     }
 
+    // Retain the driver's task-local Telegram transport while exercising the
+    // same queue, durable claim, publication ID and completion as a worker.
+    #[cfg(feature = "native-e2e")]
+    pub(crate) async fn execute_dedup_fixture(
+        self: &Arc<Self>,
+        request: Option<TransferEnqueueRequest>,
+        account: &AccountGuard,
+    ) -> Result<TransferJob, String> {
+        let id = if let Some(request) = request {
+            let id = request.id.clone();
+            self.enqueue_many(vec![request]).await?;
+            id
+        } else {
+            let id = "fixture-copy".to_string();
+            self.transition(&id, TransferAction::Retry, Some(&account.owner.to_string()))
+                .await?;
+            id
+        };
+        let job = {
+            let mut active = self.active.lock().await;
+            let mut jobs = self.jobs.write().await;
+            let limits = *self.limits.read().await;
+            claim_ready_jobs(&self.store, &mut jobs, &mut active, account, limits, true)
+                .await
+                .into_iter()
+                .find(|job| job.id == id)
+                .ok_or("Fixture did not claim upload")?
+        };
+        let publication = job
+            .publication_random_id
+            .ok_or("Missing fixture publication")?;
+        crate::upload_publication::with_upload_id(
+            account.owner,
+            publication,
+            job.publication_replay,
+            Box::pin(self.clone().execute(job)),
+        )
+        .await;
+        self.jobs
+            .read()
+            .await
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| "Missing fixture result".into())
+    }
+
+    pub(crate) async fn save_copy_intent(
+        &self,
+        account: &AccountGuard,
+        id: &str,
+        publication_id: NonZeroI64,
+        intent: crate::upload_publication::CopyIntent,
+    ) -> Result<(), String> {
+        let _mutation = self.mutation_lock.lock().await;
+        account.validate()?;
+        let mut jobs = self.jobs.write().await;
+        let mut job = jobs
+            .get(id)
+            .filter(|job| {
+                job.owner_id.as_deref() == Some(account.owner.to_string().as_str())
+                    && job.publication_random_id == Some(publication_id)
+                    && job.scheduled_post.is_none()
+                    && job.dedup_mode.as_deref() == Some("instant_copy")
+            })
+            .cloned()
+            .ok_or("The queued copy is unavailable for this account.")?;
+        job.copy_intent = Some(intent);
+        job.revision = job.revision.saturating_add(1);
+        commit_jobs(&self.store, &mut jobs, &[job]).await
+    }
+
     pub(crate) async fn save_scheduled_post(
         &self,
         account: &AccountGuard,
@@ -1328,6 +1411,7 @@ impl TransferEngine {
                                     protect_metadata: job.protect_metadata,
                                     video_upload_mode: job.video_upload_mode.clone(),
                                     video_filename_caption: job.video_filename_caption,
+                                    dedup_mode: job.dedup_mode.clone(),
                                 },
                             },
                             commands::fs::TransferContext::from_app(&self.app),
@@ -1352,6 +1436,7 @@ impl TransferEngine {
                             self.app.state::<CryptoState>(),
                             self.app.state::<DbConnection>(),
                             job.owner_id.clone(),
+                            job.dedup_mode.clone(),
                         )
                         .await
                     }
@@ -1379,7 +1464,12 @@ impl TransferEngine {
             }
         };
         tokio::pin!(leaf);
-        let result = crate::scheduled_publication::checkpoint::settle(leaf).await;
+        let (result, shortcut) = crate::upload_publication::track_copy(
+            self.clone(),
+            &job,
+            crate::scheduled_publication::checkpoint::settle(leaf),
+        )
+        .await;
 
         let _mutation = self.mutation_lock.lock().await;
         self.active.lock().await.remove(&job.id);
@@ -1395,6 +1485,15 @@ impl TransferEngine {
                 Ok(response) => {
                     // Successful publication wins over a late pause/cancel race.
                     current.apply_success(&response);
+                    if current.status == TransferStatus::Completed {
+                        if let Some(done) = shortcut {
+                            current.transferred_bytes = 0;
+                            if done.skipped {
+                                current.folder_id = done.folder;
+                            }
+                        }
+                        current.copy_intent = None;
+                    }
                 }
                 Err(_error)
                     if matches!(
@@ -1518,6 +1617,8 @@ impl TransferEngine {
                 protect_metadata: request.protect_metadata,
                 video_upload_mode: request.video_upload_mode,
                 video_filename_caption: request.video_filename_caption,
+                dedup_mode: request.dedup_mode,
+                copy_intent: None,
                 temp_zip_path: request.temp_zip_path,
                 progress: 0,
                 transferred_bytes: 0,

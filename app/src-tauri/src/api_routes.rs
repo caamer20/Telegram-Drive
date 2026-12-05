@@ -1792,7 +1792,7 @@ async fn api_upload_file(
         let _ = tokio::fs::remove_file(&temp_path).await;
         return error;
     }
-    let mut open_file = crate::traffic::Reader::new(
+    let open_file = crate::traffic::Reader::new(
         open_file,
         crate::traffic::Traffic {
             network: net_config.get_ref().clone(),
@@ -1800,9 +1800,12 @@ async fn api_upload_file(
             direction: crate::traffic::Direction::Upload,
         },
     );
+    let mut open_file =
+        crate::workspace::content_hash::DigestReader::new(open_file).exclude_name(&filename);
     let upload_res = client
         .upload_stream(&mut open_file, file_size as usize, filename.clone())
         .await;
+    let digest = open_file.finish(file_size);
     let uploaded_file = match upload_res {
         Ok(uf) => uf,
         Err(e) => {
@@ -1875,6 +1878,7 @@ async fn api_upload_file(
         id: i64::from(msg.id()),
         folder_id,
         document_name: filename.clone(),
+        document_id: None,
         name: filename,
         size: file_size,
         mime_type: field_mime,
@@ -1885,7 +1889,9 @@ async fn api_upload_file(
     };
     reservation.commit();
 
-    HttpResponse::Ok().json(response_file)
+    crate::workspace::content_hash::index_publication(&account, folder_id, &msg, digest, file_size)
+        .await;
+    account_response(&account, HttpResponse::Ok().json(response_file))
 }
 
 #[get("/api/v1/folders")]
@@ -2137,6 +2143,9 @@ async fn api_storage_stats(
 
 #[derive(Serialize)]
 struct DuplicateGroup {
+    match_kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_sha256: Option<String>,
     name: String,
     size: u64,
     files: Vec<ApiFile>,
@@ -2159,26 +2168,59 @@ async fn api_storage_duplicates(
             Err(error) => return error,
         };
 
-    // Same uploaded name and same size. A rename does not hide a duplicate.
     let complete = listings.iter().all(|(_, listing)| listing.complete);
-    let mut file_groups: HashMap<(String, u64), Vec<ApiFile>> = HashMap::new();
-    for (_, listing) in &listings {
-        for file in listing.files.iter().filter(|file| file.is_document) {
-            file_groups
-                .entry((file.document_name.clone(), file.size))
-                .or_default()
-                .push(file.clone());
-        }
+    let owner = account.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<Vec<DuplicateGroup>, String> {
+        use crate::workspace::content_hash::{classify, Candidate};
+        owner.validate()?;
+        let store = crate::workspace::store::Store::open(&owner.root, owner.owner)?;
+        let files = listings
+            .iter()
+            .flat_map(|(_, listing)| listing.files.iter())
+            .filter(|f| f.is_document)
+            .collect::<Vec<_>>();
+        let candidates = files
+            .iter()
+            .map(|file| Candidate {
+                key: crate::workspace::store::file_key(file.folder_id, file.id),
+                // Preserve REST's case-sensitive uploaded-name comparison on a rename.
+                name: file.document_name.clone(),
+                size: file.size,
+                document_id: file.document_id.filter(|_| !file.encrypted),
+            })
+            .collect::<Vec<_>>();
+        let mut duplicates = classify(&store, &candidates)?
+            .into_iter()
+            .map(|group| {
+                let first = files[group.entries[0]];
+                DuplicateGroup {
+                    name: first.document_name.clone(),
+                    size: first.size,
+                    match_kind: group.kind(),
+                    content_sha256: group.sha256,
+                    files: group
+                        .entries
+                        .into_iter()
+                        .map(|i| files[i].clone())
+                        .collect(),
+                }
+            })
+            .collect::<Vec<_>>();
+        duplicates.sort_by(|a, b| (&a.name, a.size).cmp(&(&b.name, b.size)));
+        Ok(duplicates)
+    })
+    .await;
+    match result {
+        Ok(Ok(duplicates)) => inventory_array(&account, complete, duplicates),
+        _ => account_response(
+            &account,
+            json_error(
+                "STORAGE_UNAVAILABLE",
+                "Could not read the account inventory",
+                500,
+            ),
+        ),
     }
-
-    let mut duplicates: Vec<DuplicateGroup> = file_groups
-        .into_iter()
-        .filter(|(_, files)| files.len() > 1)
-        .map(|((name, size), files)| DuplicateGroup { name, size, files })
-        .collect();
-    duplicates.sort_by(|a, b| (&a.name, a.size).cmp(&(&b.name, b.size)));
-
-    inventory_array(&account, complete, duplicates)
 }
 
 #[get("/api/v1/folders/empty")]

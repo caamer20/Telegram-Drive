@@ -4,6 +4,7 @@
 //! It does not simulate a Tauri window or claim authenticated Telegram coverage.
 mod offline_resume;
 mod organization;
+pub(crate) mod upload_dedup;
 mod upload_order;
 
 use crate::commands::{download_destination, TelegramState};
@@ -933,6 +934,7 @@ fn fixture_asset(
         tags: Vec::new(),
         collection_ids: Vec::new(),
         file: crate::models::FileMetadata {
+            document_id: None,
             id,
             folder_id: folder,
             name: request["filename"]
@@ -1083,6 +1085,7 @@ impl crate::local_search::Source for InventorySearchSource {
                         tags: overlay.tags.clone(),
                         collection_ids: overlay.collections.clone(),
                         file: crate::models::FileMetadata {
+                            document_id: None,
                             id: i64::from(remote.id),
                             folder_id: Some(*id),
                             name: remote.name.clone(),
@@ -1358,12 +1361,32 @@ struct Driver {
 }
 
 impl Driver {
+    fn profile_root(&mut self, request: &Value) -> Result<PathBuf, String> {
+        if request["integrationProfile"] != true {
+            return Ok(self.root.clone());
+        }
+        if !self.root.join(".integration-home").is_file() {
+            return Err("Expected an integration profile".into());
+        }
+        let data = self.sync_app()?.path().app_data_dir().map_err(error)?;
+        if !data.starts_with(&self.root) {
+            return Err("Profile must resolve inside fixture".into());
+        }
+        Ok(data)
+    }
+
     fn sync_app(&mut self) -> Result<&tauri::App, String> {
         if self.sync_app.is_none() {
             let mut context = crate::application_context();
             if self.root.join(".integration-home").is_file() {
-                context.config_mut().identifier =
-                    format!("org.telegramdrive.fixture.{}", uuid::Uuid::new_v4());
+                // Recovery journeys opt in to the same isolated profile after
+                // restarting the child. Other fixtures keep unique identities.
+                let id = match std::fs::read_to_string(self.root.join(".fixture-profile-id")) {
+                    Ok(id) => uuid::Uuid::parse_str(&id).map_err(error)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => uuid::Uuid::new_v4(),
+                    Err(e) => return Err(error(e)),
+                };
+                context.config_mut().identifier = format!("org.telegramdrive.fixture.{id}");
             }
             context.config_mut().app.windows.clear();
             context.config_mut().app.tray_icon = None;
@@ -1788,6 +1811,7 @@ impl Driver {
             | "integration_persist_settings"
             | "integration_archive_list"
             | "integration_video_metadata"
+            | "integration_content_upload"
             | "integration_remote_url"
             | "integration_enqueue_url"
             | "integration_rotate"
@@ -2128,7 +2152,7 @@ impl Driver {
                     .as_i64()
                     .filter(|value| *value > 0)
                     .ok_or("Invalid fixture owner")?;
-                let root=if let Some(root)=request["root"].as_str() {child(&self.root,root)?} else {self.root.clone()};
+                let root=if let Some(root)=request["root"].as_str() {child(&self.root,root)?} else {self.profile_root(&request)?};
                 if let Ok(previous) = crate::workspace::current_owner(&root) {
                     if previous != owner { crate::external_files::invalidate_account(&root, previous)?; }
                 }
@@ -3609,6 +3633,7 @@ impl Driver {
                     tags: Vec::new(),
                     collection_ids: Vec::new(),
                     file: crate::models::FileMetadata {
+                        document_id: None,
                         id,
                         folder_id: None,
                         name: request["filename"].as_str().unwrap_or("fixture.png").into(),
@@ -4512,6 +4537,7 @@ impl Driver {
                         Ok(crate::api_catalog::ApiFile {
                             id: file["id"].as_i64().ok_or("Missing id")?,
                             folder_id: file["folder"].as_i64(),
+                            document_id: file["documentId"].as_i64(),
                             document_name: file["uploadedAs"].as_str().unwrap_or(&name).to_string(),
                             name,
                             size: file["size"].as_u64().ok_or("Missing size")?,
@@ -4550,6 +4576,7 @@ impl Driver {
             | "integration_persist_settings"
             | "integration_archive_list"
             | "integration_video_metadata"
+            | "integration_content_upload"
             | "integration_remote_url"
             | "integration_enqueue_url"
             | "integration_rotate"
@@ -4587,6 +4614,9 @@ impl Driver {
                     #[cfg(desktop)]
                     "integration_persist_settings" => {
                         persist_settings_concurrently(app, root, data, request).await
+                    }
+                    "integration_content_upload" => {
+                        Box::pin(upload_dedup::run(app, &root, &data, &request)).await
                     }
                     "integration_archive_list" | "integration_video_metadata" => {
                         use grammers_client::types::{Message, PeerMap};
@@ -4663,6 +4693,7 @@ impl Driver {
                             app.state(),
                             app.state(),
                             Some("101".into()),
+                            None,
                         )
                         .await?;
                         Ok(json!(result))
@@ -4823,7 +4854,7 @@ impl Driver {
                             .as_str()
                             .map(crate::commands::api_settings::hash_key),
                         cache_dirs: crate::api_routes::CacheDirs {
-                            account_root: self.root.clone(),
+                            account_root: self.profile_root(&request)?,
                             thumbnail_dir: self.root.join("thumbnails"),
                             preview_dir: self.root.join("previews"),
                         },

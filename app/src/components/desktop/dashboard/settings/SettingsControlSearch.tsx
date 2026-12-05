@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { SettingsTab } from '../SettingsModal';
 
 const sections: Partial<Record<SettingsTab, string[]>> = {
-    general: ['settings.app_language', 'settings.performance_mode', 'settings.strict_upload_order', 'settings.concurrent_uploads', 'settings.concurrent_downloads', 'settings.zip_before_upload', 'settings.video_upload_default', 'settings.videoFilenameCaption', 'common.hide_groups', 'settings.show_existing_folder_tip', 'settings.enable_api_server', 'settings.transcode_cache_limit'],
+    general: ['settings.app_language', 'settings.performance_mode', 'settings.strict_upload_order', 'settings.concurrent_uploads', 'settings.concurrent_downloads', 'settings.zip_before_upload', 'settings.dedup_mode', 'settings.video_upload_default', 'settings.videoFilenameCaption', 'common.hide_groups', 'settings.show_existing_folder_tip', 'settings.enable_api_server', 'settings.transcode_cache_limit'],
     proxy: ['common.enable_proxy'],
     vpn: ['settings.vpn_mode'],
     webdav: ['settings.enable_webdav'],

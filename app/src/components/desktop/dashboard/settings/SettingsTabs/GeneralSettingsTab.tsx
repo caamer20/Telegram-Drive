@@ -10,6 +10,7 @@ import { DesktopBehaviorSettings } from '../DesktopBehaviorSettings';
 import { useUpdates } from '../../../../../context/UpdateContext';
 import { useMotionPolicy } from '../../../../../context/MotionContext';
 import { LazyFeatureBoundary } from '../../../../shared/LazyFeatureBoundary';
+import type { UploadDedupMode } from '../../../../../types/settings';
 import CacheSettingsSection from './CacheSettingsSection';
 
 const ApiSettingsTab = lazy(() => import('./ApiSettingsTab'));
@@ -96,6 +97,23 @@ export default function GeneralSettingsTab({ showGeneralAdvanced, openAdvanced, 
                     title={t('settings.concurrent_downloads')}
                     description={t('settings.max_downloads_desc')}
                     control={<SettingsStepper value={settings.maxConcurrentDownloads} minimum={1} maximum={10} label={t('settings.concurrent_downloads')} onChange={value => updateSetting('maxConcurrentDownloads', value)} />}
+                />
+
+                <SettingsRow
+                    title={t('settings.dedup_mode')}
+                    description={t('settings.dedup_help')}
+                    control={(
+                        <select
+                            value={settings.dedupMode}
+                            aria-label={t('settings.dedup_mode')}
+                            onChange={event => updateSetting('dedupMode', event.target.value as UploadDedupMode)}
+                            className="settings-select"
+                        >
+                            <option value="off">{t('settings.off')}</option>
+                            <option value="skip">{t('downloadCollision.skip')}</option>
+                            <option value="instant_copy">{t('settings.dedup_copy')}</option>
+                        </select>
+                    )}
                 />
 
                 <SettingsRow icon={<FolderArchive className="h-4 w-4 text-telegram-subtext" />} title={t('settings.zip_before_upload')} description={t('settings.zip_folders_desc')} control={<SettingsToggle checked={settings.zipFolders} label={t('settings.zip_before_upload')} onChange={() => updateSetting('zipFolders', !settings.zipFolders)} />} />

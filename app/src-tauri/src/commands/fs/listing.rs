@@ -502,6 +502,10 @@ impl<'a> InventoryMetadataReader<'a> {
             }
             Ok(Some(FileMetadata {
                 id: file_id_i64,
+                document_id: crate::workspace::content_hash::plaintext_document_id(
+                    &doc,
+                    msg.text(),
+                ),
                 folder_id,
                 name,
                 size,

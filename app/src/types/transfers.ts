@@ -1,5 +1,5 @@
 import type { UploadProtectionIntent } from './encryption';
-import type { VideoUploadMode } from './settings';
+import type { UploadDedupMode, VideoUploadMode } from './settings';
 
 export type DownloadCollisionPolicy = 'keep_both' | 'skip' | 'replace';
 export type DownloadOutcome = 'saved' | 'skipped';
@@ -27,6 +27,7 @@ export interface QueueItem {
   /** Android-private staged copy that survives activity/process recreation. */
   androidStaged?: boolean;
   protection?: UploadProtectionIntent;
+  dedupMode?: UploadDedupMode;
   /** Snapshot of the video preference used when this upload was queued. */
   videoUploadMode?: VideoUploadMode;
   /** Snapshot of whether plaintext video media should use a literal filename caption. */

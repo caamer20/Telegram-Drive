@@ -61,6 +61,9 @@ pub struct AuthCodeRequestResult {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FileMetadata {
+    /// Set by Telegram inventory and trusted workspace rows, never by IPC.
+    #[serde(skip)]
+    pub(crate) document_id: Option<i64>,
     pub id: i64,
     pub folder_id: Option<i64>,
     pub name: String,

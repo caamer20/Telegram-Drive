@@ -189,6 +189,7 @@ impl<'a, R: tauri::Runtime> tauri::ipc::CommandArg<'a, R> for ActivityFile {
         use tauri::ipc::{CommandArg, CommandItem};
         let field = |key| CommandItem { key, ..command };
         Ok(Self(FileMetadata {
+            document_id: None,
             folder_id: CommandArg::from_command(field("folderId"))?,
             id: CommandArg::from_command(field("messageId"))?,
             name: CommandArg::from_command(field("fileName"))?,

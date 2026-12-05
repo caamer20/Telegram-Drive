@@ -1,18 +1,20 @@
-use std::collections::HashMap;
-
 use serde::Serialize;
 use tauri::{Manager, State};
 
 use crate::commands::TelegramState;
 use crate::models::FileMetadata;
-use crate::workspace::AccountGuard;
+use crate::workspace::{
+    content_hash::{classify, Candidate},
+    store::Store,
+    AccountGuard,
+};
 
 const DEFAULT_LARGE_FILE_BYTES: u64 = 100 * 1024 * 1024;
 const DEFAULT_OLD_FILE_DAYS: i64 = 365;
 
 #[derive(Debug, Serialize)]
 pub struct StorageInsightResult {
-    files: Vec<FileMetadata>,
+    files: Vec<InsightFile>,
     scanned_count: usize,
     duplicate_groups: usize,
     complete: bool,
@@ -24,8 +26,14 @@ struct IndexedFile {
     created_at_unix: i64,
 }
 
-fn duplicate_key(file: &FileMetadata) -> (String, u64) {
-    (file.name.trim().to_lowercase(), file.size)
+#[derive(Debug, Serialize)]
+struct InsightFile {
+    #[serde(flatten)]
+    file: FileMetadata,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_sha256: Option<String>,
 }
 
 pub(crate) async fn from_source(
@@ -36,23 +44,57 @@ pub(crate) async fn from_source(
     large_threshold_bytes: Option<u64>,
     old_file_days: Option<i64>,
 ) -> Result<StorageInsightResult, String> {
-    crate::local_search::inventory_summary(account, crypto, source, move |rows, complete| {
-        let indexed = rows
-            .iter()
-            .map(|row| IndexedFile {
-                metadata: row.file.clone(),
-                created_at_unix: crate::app_time::parse_rfc3339_seconds(&row.file.created_at)
-                    .unwrap_or(i64::MAX),
-            })
-            .collect::<Vec<_>>();
-        summarize(
-            indexed,
-            complete,
-            &view,
-            large_threshold_bytes,
-            old_file_days,
-        )
-    })
+    crate::local_search::inventory_summary(
+        account.clone(),
+        crypto,
+        source,
+        move |rows, complete| {
+            if view == "duplicates" {
+                let store = Store::open(&account.root, account.owner)?;
+                let candidates = rows
+                    .iter()
+                    .map(|row| Candidate::from(&row.file))
+                    .collect::<Vec<_>>();
+                let groups = classify(&store, &candidates)?;
+                let mut files = Vec::new();
+                for group in &groups {
+                    let mut entries = group.entries.clone();
+                    entries.sort_by_key(|i| (rows[*i].file.folder_id, rows[*i].file.id));
+                    files.extend(entries.into_iter().take(1000 - files.len()).map(|i| {
+                        InsightFile {
+                            file: rows[i].file.clone(),
+                            match_kind: Some(group.kind()),
+                            content_sha256: group.sha256.clone(),
+                        }
+                    }));
+                    if files.len() == 1000 {
+                        break;
+                    }
+                }
+                return Ok(StorageInsightResult {
+                    files,
+                    scanned_count: rows.len(),
+                    duplicate_groups: groups.len(),
+                    complete,
+                });
+            }
+            let indexed = rows
+                .iter()
+                .map(|row| IndexedFile {
+                    metadata: row.file.clone(),
+                    created_at_unix: crate::app_time::parse_rfc3339_seconds(&row.file.created_at)
+                        .unwrap_or(i64::MAX),
+                })
+                .collect::<Vec<_>>();
+            summarize(
+                indexed,
+                complete,
+                &view,
+                large_threshold_bytes,
+                old_file_days,
+            )
+        },
+    )
     .await
 }
 
@@ -64,7 +106,6 @@ fn summarize(
     old_file_days: Option<i64>,
 ) -> Result<StorageInsightResult, String> {
     let scanned_count = indexed.len();
-    let mut duplicate_groups = 0;
 
     let mut files = match view {
         "large" => {
@@ -91,31 +132,21 @@ fn summarize(
             matches.sort_by_key(|file| file.created_at_unix);
             matches.into_iter().map(|file| file.metadata).collect()
         }
-        "duplicates" => {
-            let mut groups: HashMap<(String, u64), Vec<FileMetadata>> = HashMap::new();
-            for file in indexed {
-                groups
-                    .entry(duplicate_key(&file.metadata))
-                    .or_default()
-                    .push(file.metadata);
-            }
-            let mut matches = Vec::new();
-            for mut group in groups.into_values().filter(|group| group.len() > 1) {
-                duplicate_groups += 1;
-                group.sort_by_key(|file| (file.folder_id, file.id));
-                matches.extend(group);
-            }
-            matches.sort_by_cached_key(|file| file.name.to_lowercase());
-            matches
-        }
         _ => return Err("Unknown storage insight".to_string()),
     };
 
     files.truncate(1_000);
     Ok(StorageInsightResult {
-        files,
+        files: files
+            .into_iter()
+            .map(|file| InsightFile {
+                file,
+                match_kind: None,
+                content_sha256: None,
+            })
+            .collect(),
         scanned_count,
-        duplicate_groups,
+        duplicate_groups: 0,
         complete,
     })
 }

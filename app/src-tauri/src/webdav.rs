@@ -801,12 +801,13 @@ impl TelegramDavFs {
         let peer = resolve_peer(&client, folder_id, &self.state.peer_cache)
             .await
             .map_err(inventory_error)?;
-        let uploaded = retry_upload(
+        let account = self.account()?;
+        let (uploaded, digest) = retry_upload(
             self.network.retry_attempts(),
             || async {
                 self.account()?;
                 let file = tokio::fs::File::open(temp_path).await.map_err(io_error)?;
-                let mut file = crate::traffic::Reader::new(
+                let file = crate::traffic::Reader::new(
                     file,
                     crate::traffic::Traffic {
                         network: self.network.clone(),
@@ -814,9 +815,12 @@ impl TelegramDavFs {
                         direction: crate::traffic::Direction::Upload,
                     },
                 );
+                let mut file =
+                    crate::workspace::content_hash::DigestReader::new(file).exclude_name(&filename);
                 client
                     .upload_stream(&mut file, size as usize, filename.clone())
                     .await
+                    .map(|uploaded| (uploaded, file.finish(size)))
                     .map_err(|error| match io_error(error) {
                         FsError::GeneralFailure => FsError::IsRemote,
                         error => error,
@@ -845,6 +849,8 @@ impl TelegramDavFs {
         crate::file_inventory::changed(&self.account()?, folder_id, &[])
             .map_err(inventory_error)?;
         reservation.commit();
+        crate::workspace::content_hash::index_publication(&account, folder_id, &sent, digest, size)
+            .await;
 
         if let Some(DavNode::File {
             folder_id: old_folder,

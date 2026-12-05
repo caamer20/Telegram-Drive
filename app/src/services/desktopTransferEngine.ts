@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { DownloadItem, QueueItem } from '../types';
 import type { DownloadCollisionPolicy, DownloadOutcome } from '../types/transfers';
-import type { VideoUploadMode } from '../types/settings';
+import type { UploadDedupMode, VideoUploadMode } from '../types/settings';
 
 export type TransferDirection = 'upload' | 'download';
 export type TransferKind = 'local_upload' | 'url_upload' | 'download';
@@ -37,6 +37,7 @@ export interface DesktopTransferJob {
     downloadOutcome?: DownloadOutcome;
     protectionMode?: string;
     protectMetadata?: boolean;
+    dedupMode?: UploadDedupMode;
     videoUploadMode?: VideoUploadMode;
     videoFilenameCaption?: boolean;
     tempZipPath?: string;
@@ -70,6 +71,7 @@ interface DesktopTransferRequest {
     protectionMode?: string;
     promptToken?: number;
     protectMetadata?: boolean;
+    dedupMode?: UploadDedupMode;
     videoUploadMode?: VideoUploadMode;
     videoFilenameCaption?: boolean;
     tempZipPath?: string;
@@ -114,6 +116,7 @@ export const transferJobToUploadItem = (job: DesktopTransferJob): QueueItem => (
         mode: job.protectionMode as NonNullable<QueueItem['protection']>['mode'],
         protectMetadata: job.protectMetadata,
     } : undefined,
+    dedupMode: job.dedupMode,
     videoUploadMode: job.videoUploadMode,
     videoFilenameCaption: job.videoFilenameCaption,
 });
@@ -151,6 +154,7 @@ export const uploadItemToTransferRequest = (item: QueueItem): DesktopTransferReq
     protectionMode: item.protection?.mode,
     promptToken: item.protection?.promptToken,
     protectMetadata: item.protection?.protectMetadata,
+    dedupMode: item.protection?.mode === 'standard' ? item.dedupMode ?? 'off' : 'off',
     videoUploadMode: item.videoUploadMode,
     videoFilenameCaption: item.videoFilenameCaption,
     tempZipPath: item.tempZipPath,

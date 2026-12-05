@@ -3,7 +3,47 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sqlite::{Connection, State, Value};
 use std::path::{Path, PathBuf};
 
+pub(super) const VISIBLE: &str = "NOT EXISTS (SELECT 1 FROM workspace_records hidden WHERE hidden.kind='removal' AND hidden.id=f.key AND json_extract(hidden.value,'$.status') IN ('pending','deleting','deleted'))";
+
 pub type Result<T> = std::result::Result<T, String>;
+
+pub(crate) fn parse_file_key(key: &str) -> Option<(Option<i64>, i32)> {
+    let (folder, message) = key.split_once(':')?;
+    let folder = if folder == "saved" {
+        None
+    } else {
+        Some(folder.parse::<i64>().ok().filter(|id| *id > 0)?)
+    };
+    let message = message.parse::<i32>().ok().filter(|id| *id > 0)?;
+    (file_key(folder, message.into()) == key).then_some((folder, message))
+}
+
+// Only this private workspace encoding persists the remote document identity.
+// Pre-existing records have no identity and remain eligible for name matches.
+#[derive(Serialize, Deserialize)]
+struct StoredFile<T> {
+    #[serde(flatten)]
+    file: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_id: Option<i64>,
+}
+fn encode_file(file: &FileMetadata) -> Result<String> {
+    serde_json::to_string(&StoredFile {
+        file,
+        document_id: file
+            .document_id
+            .filter(|_| file.encryption_state == "plain"),
+    })
+    .map_err(|e| e.to_string())
+}
+pub(super) fn decode_file(value: &str) -> Result<FileMetadata> {
+    let StoredFile {
+        mut file,
+        document_id,
+    }: StoredFile<FileMetadata> = serde_json::from_str(value).map_err(|e| e.to_string())?;
+    file.document_id = document_id.filter(|_| file.encryption_state == "plain");
+    Ok(file)
+}
 
 pub fn file_key(folder: Option<i64>, message: i64) -> String {
     format!(
@@ -359,13 +399,14 @@ impl Store {
                 // A metadata-protected filename must not become a persistent
                 // plaintext tag/gallery index after the vault is locked.
                 if file.encryption_state != "plain" {
+                    self.remove_content_hash(&file_key(file.folder_id, file.id))?;
                     file.name = "Protected file".into();
                     file.mime_type = Some("application/octet-stream".into());
                     file.file_ext = None;
                     file.encryption_state = "encrypted_locked".into();
                 }
                 self.execute("INSERT INTO workspace_files VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET metadata=excluded.metadata,folder_name=excluded.folder_name,scan=excluded.scan",
-                    &[file_key(file.folder_id, file.id).into(), file.folder_id.map(|id| id.to_string()).unwrap_or_else(|| "saved".into()).into(), serde_json::to_string(&file).map_err(|e| e.to_string())?.into(), folder_name.into(), scan.into()])?;
+                    &[file_key(file.folder_id, file.id).into(), file.folder_id.map(|id| id.to_string()).unwrap_or_else(|| "saved".into()).into(), encode_file(&file)?.into(), folder_name.into(), scan.into()])?;
             }
             Ok(())
         })
@@ -380,7 +421,8 @@ impl Store {
                     .into(),
                 scan.into(),
             ],
-        )
+        )?;
+        self.prune_content_hashes(folder)
     }
     /// A user action may refresh metadata without taking the file out of an
     /// in-progress inventory generation. Protected names remain transient.
@@ -391,6 +433,15 @@ impl Store {
         let key = file_key(original.folder_id, original.id);
         let mut file = original.clone();
         if let Some(previous) = self.file(&key)? {
+            // A local open or pin cannot supply an identity. Retain the
+            // last inventory identity only for unchanged plaintext metadata.
+            if file.document_id.is_none()
+                && file.encryption_state == "plain"
+                && file.name == previous.file.name
+                && file.size == previous.file.size
+            {
+                file.document_id = previous.file.document_id;
+            }
             file.is_favorite = previous.file.is_favorite;
             file.is_pinned = previous.file.is_pinned;
             if file.created_at.is_empty() {
@@ -398,6 +449,7 @@ impl Store {
             }
         }
         if file.encryption_state != "plain" {
+            self.remove_content_hash(&key)?;
             file.name = "Protected file".into();
             file.mime_type = Some("application/octet-stream".into());
             file.file_ext = None;
@@ -412,7 +464,7 @@ impl Store {
             .map(|id| id.to_string())
             .unwrap_or_else(|| "Saved Messages".into());
         self.execute("INSERT INTO workspace_files VALUES(?,?,?,?,'activity') ON CONFLICT(key) DO UPDATE SET metadata=excluded.metadata",
-            &[key.into(), folder.into(), serde_json::to_string(&file).map_err(|e| e.to_string())?.into(), folder_name.into()])
+            &[key.into(), folder.into(), encode_file(&file)?.into(), folder_name.into()])
     }
     fn strings(&self, sql: &str, key: &str) -> Result<Vec<String>> {
         let mut s = self.db.prepare(sql).map_err(|e| e.to_string())?;
@@ -444,9 +496,7 @@ impl Store {
         if statement.next().map_err(|e| e.to_string())? != State::Row {
             return Ok(None);
         }
-        let mut file: FileMetadata =
-            serde_json::from_str(&statement.read::<String, _>(0).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let mut file = decode_file(&statement.read::<String, _>(0).map_err(|e| e.to_string())?)?;
         file.is_favorite = self
             .record::<bool>("favorite", key)?
             .unwrap_or(file.is_favorite);
@@ -483,9 +533,8 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let mut files = Vec::new();
         while statement.next().map_err(|e| e.to_string())? == State::Row {
-            let mut file: FileMetadata =
-                serde_json::from_str(&statement.read::<String, _>(0).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
+            let mut file =
+                decode_file(&statement.read::<String, _>(0).map_err(|e| e.to_string())?)?;
             if let Some(value) = statement
                 .read::<Option<String>, _>(1)
                 .map_err(|e| e.to_string())?
@@ -513,9 +562,7 @@ impl Store {
         let mut result = Vec::new();
         while s.next().map_err(|e| e.to_string())? == State::Row {
             let key = s.read::<String, _>(0).map_err(|e| e.to_string())?;
-            let mut file: FileMetadata =
-                serde_json::from_str(&s.read::<String, _>(1).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
+            let mut file = decode_file(&s.read::<String, _>(1).map_err(|e| e.to_string())?)?;
             if let Some(value) = s.read::<Option<String>, _>(3).map_err(|e| e.to_string())? {
                 file.is_favorite = serde_json::from_str(&value).map_err(|e| e.to_string())?;
             }
@@ -640,8 +687,7 @@ impl Store {
                 hidden.insert(cells[0].clone());
                 continue;
             }
-            let mut file: FileMetadata =
-                serde_json::from_str(&cells[1]).map_err(|e| e.to_string())?;
+            let mut file = decode_file(&cells[1])?;
             if !cells[3].is_empty() {
                 file.is_favorite = serde_json::from_str(&cells[3]).map_err(|e| e.to_string())?;
             }
@@ -661,7 +707,6 @@ impl Store {
     /// A bounded page inside the caller's read transaction. Hidden removals are
     /// excluded before LIMIT; tag and membership reads cover only this page.
     pub fn snapshot_page(&self, offset: usize, limit: usize) -> Result<(Snapshot, usize)> {
-        const VISIBLE: &str = "NOT EXISTS (SELECT 1 FROM workspace_records hidden WHERE hidden.kind='removal' AND hidden.id=f.key AND json_extract(hidden.value,'$.status') IN ('pending','deleting','deleted'))";
         let total = {
             let mut statement = self
                 .db
@@ -683,12 +728,11 @@ impl Store {
             .map_err(|error| error.to_string())?;
         let mut files = Vec::new();
         while statement.next().map_err(|error| error.to_string())? == State::Row {
-            let mut file: FileMetadata = serde_json::from_str(
+            let mut file = decode_file(
                 &statement
                     .read::<String, _>(1)
                     .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
             if let Some(value) = statement
                 .read::<Option<String>, _>(3)
                 .map_err(|error| error.to_string())?

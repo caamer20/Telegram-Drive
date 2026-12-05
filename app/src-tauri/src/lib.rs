@@ -1423,6 +1423,7 @@ pub fn run() {
             workspace::assets::cmd_workspace_asset,
             workspace::assets::cmd_workspace_cancel_asset,
             workspace::cleanup::cmd_cleanup_list,
+            workspace::cleanup::cmd_cleanup_duplicates,
             workspace::cleanup::cmd_cleanup_schedule,
             workspace::cleanup::cmd_cleanup_restore,
             workspace::cleanup::cmd_cleanup_process,

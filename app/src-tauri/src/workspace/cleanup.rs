@@ -82,6 +82,11 @@ async fn message(
         .await
         .map_err(|_| "NETWORK_UNAVAILABLE")?;
     let id = i32::try_from(file.file.id).map_err(|_| "INVALID_FILE")?;
+    #[cfg(feature = "native-e2e")]
+    if let Some(row) = crate::native_e2e::upload_dedup::lookup(&client, id) {
+        account.validate()?;
+        return Ok((client, peer, row));
+    }
     let value = client
         .get_messages_by_id(&peer, &[id])
         .await
@@ -268,6 +273,7 @@ where
     let store = Store::open(root, owner)?;
     store.transaction(|| {
         store.put_record("removal", &removal.key, &removal)?;
+        store.remove_content_hash(&removal.key)?;
         store.execute(
             "DELETE FROM workspace_files WHERE key=?",
             &[removal.key.clone().into()],
@@ -316,4 +322,53 @@ pub async fn cmd_cleanup_process(
         let _ = app.emit("workspace-changed", &owner_id);
     }
     cmd_cleanup_list(app, owner_id).await
+}
+
+/// Cleanup only needs identities and labels. Keep digests out of removal
+/// receipts and offline workspace snapshots.
+#[derive(serde::Serialize)]
+pub struct CleanupDuplicates {
+    match_kind: &'static str,
+    keys: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn cmd_cleanup_duplicates(
+    app: tauri::AppHandle,
+    owner_id: String,
+) -> Result<Vec<CleanupDuplicates>, String> {
+    use super::content_hash::{classify, Candidate};
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let account = AccountGuard::open(&root, Some(&owner_id))?;
+    tokio::task::spawn_blocking(move || {
+        account.validate()?;
+        let store = Store::open(&account.root, account.owner)?;
+        let mut rows = store
+            .db
+            .prepare(format!(
+                "SELECT f.metadata FROM workspace_files f WHERE {} ORDER BY f.key",
+                super::store::VISIBLE
+            ))
+            .map_err(|e| e.to_string())?;
+        let mut candidates = Vec::new();
+        while rows.next().map_err(|e| e.to_string())? == sqlite::State::Row {
+            let value = rows.read::<String, _>(0).map_err(|e| e.to_string())?;
+            candidates.push(Candidate::from(&super::store::decode_file(&value)?));
+        }
+        let matches = classify(&store, &candidates)?
+            .into_iter()
+            .map(|group| CleanupDuplicates {
+                match_kind: group.kind(),
+                keys: group
+                    .entries
+                    .into_iter()
+                    .map(|i| candidates[i].key.clone())
+                    .collect(),
+            })
+            .collect();
+        account.validate()?;
+        Ok(matches)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

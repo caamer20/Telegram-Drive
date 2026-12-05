@@ -1,5 +1,6 @@
 import type { LanguagePreference } from '../i18n/languages';
 
+export type UploadDedupMode = 'off' | 'skip' | 'instant_copy';
 export type VideoUploadMode = 'file' | 'media';
 export type UploadProtectionPreference = 'ask' | 'standard' | 'encrypted';
 
@@ -36,6 +37,7 @@ export interface Settings {
   strictUploadOrder: boolean;
   maxConcurrentDownloads: number;
   zipFolders: boolean;
+  dedupMode: UploadDedupMode;
   videoUploadMode: VideoUploadMode;
   videoFilenameCaption: boolean;
   language: LanguagePreference;
