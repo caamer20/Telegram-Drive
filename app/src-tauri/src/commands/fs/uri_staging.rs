@@ -354,45 +354,7 @@ pub(super) fn video_filename_caption_text(filename: &str, enabled: Option<bool>)
 }
 
 // Progress, cancellation and resumable transfer streams.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TelegramCooldownPayload {
-    operation: &'static str,
-    retry_at: u64,
-    seconds: u64,
-    active: bool,
-}
-
-pub(super) async fn wait_for_telegram_cooldown(
-    app: &tauri::AppHandle,
-    operation: &'static str,
-    seconds: u64,
-) {
-    let retry_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-        + seconds.saturating_mul(1_000);
-    let _ = app.emit(
-        "telegram-cooldown",
-        TelegramCooldownPayload {
-            operation,
-            retry_at,
-            seconds,
-            active: true,
-        },
-    );
-    tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
-    let _ = app.emit(
-        "telegram-cooldown",
-        TelegramCooldownPayload {
-            operation,
-            retry_at,
-            seconds: 0,
-            active: false,
-        },
-    );
-}
+pub(super) use crate::commands::flood::wait_for_telegram_cooldown;
 
 /// Async reader wrapper that tracks bytes read for progress reporting.
 /// Wraps a tokio File and counts how many bytes have been consumed.
@@ -529,6 +491,27 @@ static UPLOAD_CANCELLATIONS: OnceLock<Mutex<HashMap<String, oneshot::Sender<()>>
 
 pub(super) fn get_upload_cancellations() -> &'static Mutex<HashMap<String, oneshot::Sender<()>>> {
     UPLOAD_CANCELLATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) async fn cancel_running_transfer(
+    transfer_id: String,
+    state: State<'_, TelegramState>,
+) -> Result<bool, String> {
+    log::info!("Cancelling transfer: {}", transfer_id);
+    state
+        .cancelled_transfers
+        .write()
+        .await
+        .insert(transfer_id.clone());
+    state.flood_notify.notify_waiters();
+    if let Some(tx) = get_upload_cancellations()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&transfer_id)
+    {
+        let _ = tx.send(());
+    }
+    Ok(true)
 }
 
 /// Lets `cmd_cancel_transfer` stop an upload for as long as it is running.

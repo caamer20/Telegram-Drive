@@ -26,6 +26,9 @@ pub struct PhoneLoginState {
 #[derive(Clone)]
 pub struct TelegramState {
     pub client: Arc<Mutex<Option<Client>>>,
+    pub flood_wait_until_ms: Arc<std::sync::atomic::AtomicI64>,
+    pub flood_notify: Arc<tokio::sync::Notify>,
+    pub(crate) flood_owners: Arc<flood::Owners>,
     /// Retained authenticated readiness for folder-sync startup and reconnects.
     pub sync_readiness: crate::sync_engine::readiness::SyncReadiness,
     pub session: Arc<Mutex<Option<Arc<SqliteSession>>>>,
@@ -65,6 +68,7 @@ pub mod crash_reporting;
 pub mod download_destination;
 pub mod file_activity;
 pub mod file_inventory;
+pub(crate) mod flood;
 pub mod folder_groups;
 pub mod fs;
 pub mod network;

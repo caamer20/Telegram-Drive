@@ -23,7 +23,7 @@ use tauri::{Manager, State};
 #[cfg(not(desktop))]
 use super::prepare_file_message;
 use super::{
-    capture_transfer_account, cmd_upload_file_owned, emit_upload_event, get_upload_cancellations,
+    cancel_running_transfer, capture_transfer_account, cmd_upload_file_owned, emit_upload_event,
     prepare_video_upload_metadata, protected_metadata_bytes, protected_upload_stream_off_worker,
     recovered_upload_envelope, send_upload_stream, spawn_upload_progress,
     video_filename_caption_text, wait_for_telegram_cooldown, ProgressReader, ProtectedUploadStream,
@@ -92,26 +92,6 @@ pub async fn cmd_cancel_transfer(
     cancel_running_transfer(transfer_id.clone(), state).await?;
     if let Ok(account) = capture_transfer_account(&app, &transfer_id, None).await {
         super::discard_interrupted_url(&transfer_id, &account)?;
-    }
-    Ok(true)
-}
-
-pub(crate) async fn cancel_running_transfer(
-    transfer_id: String,
-    state: State<'_, TelegramState>,
-) -> Result<bool, String> {
-    log::info!("Cancelling transfer: {}", transfer_id);
-    state
-        .cancelled_transfers
-        .write()
-        .await
-        .insert(transfer_id.clone());
-    if let Some(tx) = get_upload_cancellations()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&transfer_id)
-    {
-        let _ = tx.send(());
     }
     Ok(true)
 }
@@ -371,6 +351,11 @@ pub(super) async fn cmd_upload_file_inner(
     let video_metadata =
         prepare_video_upload_metadata(&path, &file_name, video_upload_mode).await?;
     let video_caption = video_filename_caption_text(&file_name, video_filename_caption);
+    #[cfg(feature = "native-e2e")]
+    if let Some(result) = crate::native_e2e::flood_wait::publish(&app_handle, &path, &tid) {
+        return result;
+    }
+
     let client_opt = { state.client.lock().await.clone() };
     #[cfg(debug_assertions)]
     if client_opt.is_none() && !upload_publication::queued() {
@@ -378,6 +363,9 @@ pub(super) async fn cmd_upload_file_inner(
         return Ok("Mock upload successful".to_string());
     }
     let client = client_opt.ok_or_else(|| "Client not connected".to_string())?;
+    let respect = net_config.should_respect_flood_wait();
+    let ready = || state.wait_for_flood_cooldown(&transfer_account, &tid, respect);
+    ready().await?;
     transfer_account.validate_client(&client).await?;
 
     let source_path = std::path::Path::new(&path);
@@ -416,7 +404,6 @@ pub(super) async fn cmd_upload_file_inner(
         None => BandwidthReservation::upload(bw_state.inner().clone(), size)?,
     };
 
-    // Emit start progress
     emit_upload_event(&app_handle, &tid, 0, 0, size);
 
     // A large upload continues an earlier attempt for the same unchanged file.
@@ -439,7 +426,6 @@ pub(super) async fn cmd_upload_file_inner(
         bytes_counter.clone(),
     );
 
-    // Check cancellation before starting
     if state.cancelled_transfers.read().await.contains(&tid) {
         state.cancelled_transfers.write().await.remove(&tid);
         return Err("Transfer cancelled".to_string());
@@ -452,7 +438,6 @@ pub(super) async fn cmd_upload_file_inner(
     let max_retries = net_config.retry_attempts();
     let base_ms = net_config.retry_base_backoff_ms();
     let max_ms = net_config.retry_max_backoff_ms();
-    let respect_flood = net_config.should_respect_flood_wait();
     let mut restarted = false;
 
     loop {
@@ -465,6 +450,7 @@ pub(super) async fn cmd_upload_file_inner(
         if file_size != size {
             return Err("Source file size changed before the upload started".to_string());
         }
+        ready().await?;
         let (uploaded_file, resumed) = match send_upload_stream(
             &client,
             resumable.as_ref(),
@@ -508,7 +494,7 @@ pub(super) async fn cmd_upload_file_inner(
         let message = prepare_file_message(video_metadata, video_caption.clone(), uploaded_file);
         let mut last_err = String::new();
         for attempt in 0..=max_retries {
-            transfer_account.validate()?;
+            ready().await?;
             #[cfg(desktop)]
             let publication = if let Some(video) = video_metadata.as_ref() {
                 crate::desktop_video_upload::publish(
@@ -582,14 +568,18 @@ pub(super) async fn cmd_upload_file_inner(
                         last_err = err;
                         break;
                     }
-                    if respect_flood && err.starts_with("FLOOD_WAIT_") {
-                        if let Ok(secs) = err.trim_start_matches("FLOOD_WAIT_").parse::<u64>() {
-                            let wait = secs.min(300);
-                            log::info!("Respecting FLOOD_WAIT: sleeping {}s", wait);
-                            wait_for_telegram_cooldown(&app_handle, "Upload", wait).await;
-                            last_err = err;
-                            continue;
-                        }
+                    if let Some(secs) = crate::commands::flood::seconds(&err) {
+                        wait_for_telegram_cooldown(
+                            &app_handle,
+                            "Upload",
+                            secs,
+                            &transfer_account,
+                            &tid,
+                            attempt < max_retries,
+                        )
+                        .await?;
+                        last_err = err;
+                        continue;
                     }
                     last_err = err;
                     if attempt < max_retries {
@@ -710,6 +700,9 @@ async fn cmd_upload_file_encrypted(
         return Ok("Mock encrypted upload successful".to_string());
     }
     let client = client_opt.ok_or_else(|| "Client not connected".to_string())?;
+    let respect = net_config.should_respect_flood_wait();
+    let ready = || state.wait_for_flood_cooldown(&transfer_account, &tid, respect);
+    ready().await?;
     transfer_account.validate_client(&client).await?;
 
     // Emit start progress (based on plaintext size for user familiarity)
@@ -724,7 +717,6 @@ async fn cmd_upload_file_encrypted(
         bytes_counter.clone(),
     );
 
-    // Check cancellation before starting
     if state.cancelled_transfers.read().await.contains(&tid) {
         state.cancelled_transfers.write().await.remove(&tid);
         return Err("Transfer cancelled".to_string());
@@ -736,7 +728,6 @@ async fn cmd_upload_file_encrypted(
     let max_retries = net_config.retry_attempts();
     let base_ms = net_config.retry_base_backoff_ms();
     let max_ms = net_config.retry_max_backoff_ms();
-    let respect_flood = net_config.should_respect_flood_wait();
     let mut restarted = false;
 
     loop {
@@ -797,6 +788,7 @@ async fn cmd_upload_file_encrypted(
             None => BandwidthReservation::upload(bw_state.inner().clone(), ciphertext_size)?,
         };
 
+        ready().await?;
         let (uploaded_file, resumed) = match send_upload_stream(
             &client,
             resumable.as_ref(),
@@ -834,7 +826,7 @@ async fn cmd_upload_file_encrypted(
 
         let mut last_err = String::new();
         for attempt in 0..=max_retries {
-            transfer_account.validate()?;
+            ready().await?;
             match upload_publication::send(&client, &peer, media.clone(), "TDENC2".to_owned()).await
             {
                 Ok(sent_id) => {
@@ -917,13 +909,18 @@ async fn cmd_upload_file_encrypted(
                         last_err = err;
                         break;
                     }
-                    if respect_flood && err.starts_with("FLOOD_WAIT_") {
-                        if let Ok(secs) = err.trim_start_matches("FLOOD_WAIT_").parse::<u64>() {
-                            let wait = secs.min(300);
-                            wait_for_telegram_cooldown(&app_handle, "Protected upload", wait).await;
-                            last_err = err;
-                            continue;
-                        }
+                    if let Some(secs) = crate::commands::flood::seconds(&err) {
+                        wait_for_telegram_cooldown(
+                            &app_handle,
+                            "Protected upload",
+                            secs,
+                            &transfer_account,
+                            &tid,
+                            attempt < max_retries,
+                        )
+                        .await?;
+                        last_err = err;
+                        continue;
                     }
                     last_err = err;
                     if attempt < max_retries {

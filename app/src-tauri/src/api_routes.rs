@@ -1668,9 +1668,21 @@ async fn api_upload_file(
         return *e;
     }
 
-    let (account, client) = match api_session(&cache_dirs.account_root, tg_state.get_ref()).await {
-        Ok(session) => session,
-        Err(error) => return error,
+    let account = match api_account(&cache_dirs.account_root) {
+        Ok(account) => account,
+        Err(error) => return *error,
+    };
+    let respect = net_config.should_respect_flood_wait();
+    let ready = || tg_state.wait_for_flood_cooldown(&account, "", respect);
+    let delayed = |reason: &str| {
+        api_scope_error(&account).unwrap_or_else(|| json_error("UPLOAD_FAILED", reason, 503))
+    };
+    if let Err(err) = ready().await {
+        return delayed(&err);
+    }
+    let client = match api_catalog::client(&account, tg_state.get_ref()).await {
+        Ok(client) => client,
+        Err(error) => return catalog_error(error),
     };
 
     let staging = match crate::temp_artifacts::staging_root() {
@@ -1810,6 +1822,9 @@ async fn api_upload_file(
             }
         };
 
+    if let Err(err) = ready().await {
+        return delayed(&err);
+    }
     let peer = match resolve_peer(&client, folder_id, &tg_state.peer_cache).await {
         Ok(p) => p,
         Err(e) => {
@@ -1838,6 +1853,9 @@ async fn api_upload_file(
     );
     let mut open_file =
         crate::workspace::content_hash::DigestReader::new(open_file).exclude_name(&filename);
+    if let Err(err) = ready().await {
+        return delayed(&err);
+    }
     let upload_res = client
         .upload_stream(&mut open_file, file_size as usize, filename.clone())
         .await;
@@ -1845,7 +1863,14 @@ async fn api_upload_file(
     let uploaded_file = match upload_res {
         Ok(uf) => uf,
         Err(e) => {
-            return json_error("UPLOAD_FAILED", &map_error(e), 500);
+            let message = map_error(e);
+            if let Some(seconds) = crate::commands::flood::seconds(&message) {
+                if let Err(err) = tg_state.record_flood_wait(&account, seconds) {
+                    return delayed(&err);
+                }
+                return delayed(&message);
+            }
+            return json_error("UPLOAD_FAILED", &message, 500);
         }
     };
 
@@ -1854,7 +1879,6 @@ async fn api_upload_file(
     let max_retries = net_config.retry_attempts();
     let base_ms = net_config.retry_base_backoff_ms();
     let max_ms = net_config.retry_max_backoff_ms();
-    let respect_flood = net_config.should_respect_flood_wait();
     let mut last_err = String::new();
     let mut sent_msg = None;
 
@@ -1862,6 +1886,9 @@ async fn api_upload_file(
         // Never publish into a folder after the account that asked is gone.
         if let Some(error) = api_scope_error(&account) {
             return error;
+        }
+        if let Err(err) = ready().await {
+            return delayed(&err);
         }
         match client.send_message(&peer, message.clone()).await {
             Ok(msg) => {
@@ -1880,14 +1907,14 @@ async fn api_upload_file(
                     err
                 );
 
-                if respect_flood && err.starts_with("FLOOD_WAIT_") {
-                    if let Ok(secs) = err.trim_start_matches("FLOOD_WAIT_").parse::<u64>() {
-                        let wait = secs.min(300);
-                        log::info!("Respecting FLOOD_WAIT: sleeping {}s", wait);
-                        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-                        last_err = err;
-                        continue;
+                if let Some(seconds) = crate::commands::flood::seconds(&err) {
+                    if let Err(reason) = tg_state.record_flood_wait(&account, seconds) {
+                        return delayed(&reason);
                     }
+                    if !respect || attempt == max_retries {
+                        return delayed(&err);
+                    }
+                    continue;
                 }
 
                 if attempt < max_retries {

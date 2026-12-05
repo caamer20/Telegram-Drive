@@ -1141,6 +1141,9 @@ pub fn run() {
 
             app.manage(TelegramState {
                 client: Arc::new(Mutex::new(None)),
+                flood_wait_until_ms: Default::default(),
+                flood_notify: Default::default(),
+                flood_owners: Default::default(),
                 sync_readiness: Default::default(),
                 session: Arc::new(Mutex::new(None)),
                 phone_login: Arc::new(Mutex::new(None)),

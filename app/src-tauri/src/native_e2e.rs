@@ -3,6 +3,7 @@
 //! The protocol drives production storage, crypto and loopback HTTP services.
 //! It does not simulate a Tauri window or claim authenticated Telegram coverage.
 pub(crate) mod encrypted_moves;
+pub(crate) mod flood_wait;
 pub(crate) mod multipart;
 mod multipart_surfaces;
 mod offline_resume;
@@ -344,6 +345,9 @@ fn disconnected() -> Arc<TelegramState> {
         password_token: Arc::new(Mutex::new(None)),
         api_id: Arc::new(Mutex::new(None)),
         auth_attempt_counter: Arc::new(AtomicU64::new(0)),
+        flood_wait_until_ms: Default::default(),
+        flood_notify: Default::default(),
+        flood_owners: Default::default(),
         sync_readiness: Default::default(),
         runner_shutdown: Arc::new(std::sync::Mutex::new(None)),
         runner_done: Arc::new(tokio::sync::Mutex::new(None)),
@@ -1687,6 +1691,7 @@ impl Driver {
             "multipart_fixture" => Box::pin(self.multipart_fixture(request)).await,
             "encrypted_move_fixture" => Box::pin(self.encrypted_move_fixture(request)).await,
             "remote_upload_fixture" => Box::pin(self.remote_upload_fixture(request)).await,
+            "flood_fixture" => Box::pin(self.flood_fixture(request)).await,
             "profile_fixture" => Box::pin(self.profile_fixture(request)).await,
             "workspace_suspend"
             | "workspace_resume"

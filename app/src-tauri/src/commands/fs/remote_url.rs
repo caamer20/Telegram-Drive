@@ -625,6 +625,14 @@ async fn cmd_upload_from_url_owned(
         .await
         .clone()
         .ok_or("Client not connected")?;
+    let ready = || {
+        state.wait_for_flood_cooldown(
+            &transfer_account,
+            &transfer_id,
+            net_config.should_respect_flood_wait(),
+        )
+    };
+    ready().await?;
     transfer_account.validate_client(&client).await?;
     #[cfg(desktop)]
     let source = Source {
@@ -679,6 +687,7 @@ async fn cmd_upload_from_url_owned(
         return Err("The staged remote file changed size".into());
     }
 
+    ready().await?;
     let cancelled = state.cancelled_transfers.clone();
     let progress_tid = transfer_id.clone();
     let progress_handle = app_handle.clone();
@@ -809,12 +818,11 @@ async fn cmd_upload_from_url_owned(
     let max_retries = net_config.retry_attempts();
     let base_ms = net_config.retry_base_backoff_ms();
     let max_ms = net_config.retry_max_backoff_ms();
-    let respect_flood = net_config.should_respect_flood_wait();
     let mut last_err = String::new();
     let mut sent_id = None;
 
     for attempt in 0..=max_retries {
-        transfer_account.validate()?;
+        ready().await?;
         #[cfg(desktop)]
         let publication = if let Some(video) = video_metadata.as_ref() {
             crate::desktop_video_upload::publish(
@@ -878,13 +886,18 @@ async fn cmd_upload_from_url_owned(
                     err
                 );
 
-                if respect_flood && err.starts_with("FLOOD_WAIT_") {
-                    if let Ok(secs) = err.trim_start_matches("FLOOD_WAIT_").parse::<u64>() {
-                        let wait = secs.min(300);
-                        wait_for_telegram_cooldown(app_handle, "Remote upload", wait).await;
-                        last_err = err;
-                        continue;
-                    }
+                if let Some(secs) = crate::commands::flood::seconds(&err) {
+                    wait_for_telegram_cooldown(
+                        app_handle,
+                        "Remote upload",
+                        secs,
+                        &transfer_account,
+                        &transfer_id,
+                        attempt < max_retries,
+                    )
+                    .await?;
+                    last_err = err;
+                    continue;
                 }
 
                 last_err = err;

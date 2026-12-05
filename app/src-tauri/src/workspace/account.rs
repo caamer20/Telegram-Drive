@@ -18,6 +18,7 @@ static COMMIT_FENCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[derive(Default)]
 struct WorkspaceLifecycle {
     signing_out: AtomicBool,
+    changed: tokio::sync::Notify,
     generation: AtomicU64,
 }
 
@@ -25,11 +26,13 @@ impl WorkspaceLifecycle {
     fn suspend(&self) {
         self.signing_out.store(true, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.changed.notify_waiters();
     }
 }
 
 static LIFECYCLE: WorkspaceLifecycle = WorkspaceLifecycle {
     signing_out: AtomicBool::new(false),
+    changed: tokio::sync::Notify::const_new(),
     generation: AtomicU64::new(0),
 };
 
@@ -534,6 +537,13 @@ impl AccountGuard {
             .unwrap_or_else(|error| error.into_inner());
         self.validate()?;
         action()
+    }
+
+    pub(crate) async fn replaced(&self) {
+        let changed = LIFECYCLE.changed.notified();
+        if self.generation == LIFECYCLE.generation.load(Ordering::SeqCst) {
+            changed.await;
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {

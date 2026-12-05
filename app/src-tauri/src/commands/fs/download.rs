@@ -300,6 +300,10 @@ async fn cmd_download_file_owned(
         return publication.response();
     }
     let client = client_opt.ok_or_else(|| "Client not connected".to_string())?;
+    let respect = net_config.should_respect_flood_wait();
+    state
+        .wait_for_flood_cooldown(&transfer_account, &tid, respect)
+        .await?;
     transfer_account.validate_client(&client).await?;
 
     envelope_account.validate()?;
@@ -617,6 +621,10 @@ async fn cmd_download_encrypted_file(
         db_pool,
     } = context;
     let transfer_account = capture_transfer_account(&app_handle, &tid, None).await?;
+    let respect = net_config.should_respect_flood_wait();
+    state
+        .wait_for_flood_cooldown(&transfer_account, &tid, respect)
+        .await?;
     transfer_account.validate_client(&client).await?;
     let publish_account = Some(transfer_account.clone());
 

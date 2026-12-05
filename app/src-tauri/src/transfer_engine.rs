@@ -863,15 +863,31 @@ impl TransferEngine {
     pub fn start(self: &Arc<Self>) {
         self.install_progress_listeners();
         let engine = self.clone();
+        self.app
+            .listen("vault-unlocked", move |_| engine.notify.notify_one());
+        let mut connection = self.app.state::<TelegramState>().sync_readiness.subscribe();
+        let engine = self.clone();
         tauri::async_runtime::spawn(async move {
             loop {
                 if engine.shutting_down.load(Ordering::Acquire) {
                     break;
                 }
-                engine.schedule_once().await;
+                #[cfg(feature = "native-e2e")]
+                crate::native_e2e::flood_wait::scheduling(&engine.app);
+                let next = engine.schedule_once().await;
+                // notify_one retains its permit even if the mutation took
+                // place while we were committing the current batch.
                 tokio::select! {
                     _ = engine.notify.notified() => {},
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
+                    _ = connection.changed() => {},
+                    _ = async {
+                        if let Some(at)=next {
+                            let delay=at.saturating_sub(now_millis()).max(0) as u64;
+                            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                        }else{
+                            std::future::pending::<()>().await;
+                        }
+                    } => {},
                 }
             }
         });
@@ -1176,13 +1192,13 @@ impl TransferEngine {
         }
     }
 
-    async fn schedule_once(self: &Arc<Self>) {
+    async fn schedule_once(self: &Arc<Self>) -> Option<i64> {
         if self.shutting_down.load(Ordering::Acquire) {
-            return;
+            return None;
         }
         let _mutation = self.mutation_lock.lock().await;
         if self.profile_paused.load(Ordering::Acquire) {
-            return;
+            return None;
         }
         // Failed final checkpoints retry metadata only, never the external operation.
         let retries: Vec<_> = self
@@ -1208,8 +1224,14 @@ impl TransferEngine {
                 }
             }
         }
+        // Retry failed metadata commits only while there is work to save.
+        let checkpoint = (!self.pending_commits.lock().await.is_empty())
+            .then(|| now_millis().saturating_add(5000));
+        if self.jobs.read().await.is_empty() {
+            return checkpoint;
+        }
         let Ok(account) = self.account(None) else {
-            return;
+            return checkpoint;
         };
         let connected = self
             .app
@@ -1218,9 +1240,58 @@ impl TransferEngine {
             .lock()
             .await
             .is_some();
+        #[cfg(feature = "native-e2e")]
+        let connected = connected
+            || self
+                .app
+                .try_state::<crate::native_e2e::flood_wait::Transport>()
+                .is_some();
+        if !connected {
+            return checkpoint;
+        }
         let limits = *self.limits.read().await;
         let mut active = self.active.lock().await;
         let mut jobs = self.jobs.write().await;
+        // This map is loaded from SQLite. Timers use committed records
+        // only, excluding paused, active and foreign jobs. A deadline that
+        // expires while claiming remains eligible for the next iteration.
+        let now = now_millis();
+        let owner = account.owner.to_string();
+        let state = self.app.state::<TelegramState>();
+        let mut shared = state.flood_deadline(&account).ok()?;
+        let mut delayed = None::<i64>;
+        let mut work = false;
+        for job in jobs
+            .values()
+            .filter(|j| j.owner_id.as_deref() == Some(owner.as_str()))
+        {
+            if job.error_category == Some(TransferErrorCategory::RateLimit) {
+                if let Some(at) = job.retry_at.filter(|at| *at > shared) {
+                    shared = state.extend_flood(&account, at).ok()?;
+                }
+            }
+            if job.persistence_pending || active.contains_key(&job.id) {
+                continue;
+            }
+            match job.status {
+                TransferStatus::Pending | TransferStatus::WaitingForNetwork => work = true,
+                TransferStatus::Cooldown => {
+                    if let Some(at) = job.retry_at {
+                        work = true;
+                        if at > now {
+                            delayed = Some(delayed.map_or(at, |first| first.min(at)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if shared > now {
+            return [checkpoint, work.then_some(shared)]
+                .into_iter()
+                .flatten()
+                .min();
+        }
         let updates = claim_ready_jobs(
             &self.store,
             &mut jobs,
@@ -1274,6 +1345,7 @@ impl TransferEngine {
                 }
             });
         }
+        [checkpoint, delayed].into_iter().flatten().min()
     }
 
     pub(crate) async fn scheduled_client(
@@ -1433,90 +1505,118 @@ impl TransferEngine {
         tokio::select! { result=work=>result, result=interrupted=>result }
     }
 
+    #[cfg(feature = "native-e2e")]
+    pub(crate) async fn fixture_active(&self, id: &str) -> bool {
+        self.active.lock().await.contains_key(id)
+    }
+
     async fn execute(self: Arc<Self>, job: TransferJob) {
-        let prompt_token = self.prompt_tokens.lock().await.remove(&job.id);
+        #[cfg(feature = "native-e2e")]
+        crate::native_e2e::flood_wait::claimed(&self.app, &job.id).await;
+
         let account = job
             .owner_id
             .as_deref()
             .ok_or_else(|| "ACCOUNT_REQUIRED: Review this legacy transfer first".to_string())
             .and_then(|owner| self.account(Some(owner)));
         let leaf = async {
-            match account {
-                Err(error) => Err(error),
-                Ok(_) => match job.kind {
-                    TransferKind::LocalUpload => {
-                        commands::fs::upload_local_file(
-                            commands::fs::LocalUpload {
-                                path: job.path.clone().unwrap_or_default(),
-                                transfer_id: Some(job.id.clone()),
-                                sync_path: job.sync_path.clone(),
-                                options: commands::fs::UploadOptions {
-                                    folder_id: job.folder_id,
-                                    protection_mode: job.protection_mode.clone(),
-                                    prompt_token,
-                                    protect_metadata: job.protect_metadata,
-                                    video_upload_mode: job.video_upload_mode.clone(),
-                                    video_filename_caption: job.video_filename_caption,
-                                    dedup_mode: job.dedup_mode.clone(),
-                                },
-                            },
-                            commands::fs::TransferContext::from_app(&self.app),
-                            job.owner_id.clone(),
-                        )
-                        .await
-                    }
-                    TransferKind::UrlUpload => {
-                        commands::cmd_upload_from_url(
-                            job.url.clone().unwrap_or_default(),
-                            job.folder_id,
-                            job.id.clone(),
-                            job.protection_mode.clone(),
-                            prompt_token,
-                            job.protect_metadata,
-                            job.video_upload_mode.clone(),
-                            job.video_filename_caption,
-                            self.app.clone(),
-                            self.app.state::<TelegramState>(),
-                            self.app.state::<Arc<BandwidthManager>>(),
-                            self.app.state::<Arc<NetworkConfig>>(),
-                            self.app.state::<CryptoState>(),
-                            self.app.state::<DbConnection>(),
-                            job.owner_id.clone(),
-                            job.dedup_mode.clone(),
-                        )
-                        .await
-                    }
-                    TransferKind::Download => {
-                        commands::cmd_download_file(
-                            DownloadFileRequest {
-                                owner_id: job.owner_id.clone(),
-                                message_id: job.message_id.unwrap_or_default(),
-                                save_path: job.save_path.clone().unwrap_or_default(),
+            let prompt_token = self.prompt_tokens.lock().await.remove(&job.id);
+            match job.kind {
+                TransferKind::LocalUpload => {
+                    commands::fs::upload_local_file(
+                        commands::fs::LocalUpload {
+                            path: job.path.clone().unwrap_or_default(),
+                            transfer_id: Some(job.id.clone()),
+                            sync_path: job.sync_path.clone(),
+                            options: commands::fs::UploadOptions {
                                 folder_id: job.folder_id,
-                                transfer_id: Some(job.id.clone()),
+                                protection_mode: job.protection_mode.clone(),
                                 prompt_token,
-                                collision_policy: job.collision_policy,
+                                protect_metadata: job.protect_metadata,
+                                video_upload_mode: job.video_upload_mode.clone(),
+                                video_filename_caption: job.video_filename_caption,
+                                dedup_mode: job.dedup_mode.clone(),
                             },
-                            self.app.clone(),
-                            self.app.state::<TelegramState>(),
-                            self.app.state::<Arc<BandwidthManager>>(),
-                            self.app.state::<Arc<NetworkConfig>>(),
-                            self.app.state::<CryptoState>(),
-                            self.app.state::<DbConnection>(),
-                        )
-                        .await
-                    }
-                },
+                        },
+                        commands::fs::TransferContext::from_app(&self.app),
+                        job.owner_id.clone(),
+                    )
+                    .await
+                }
+                TransferKind::UrlUpload => {
+                    commands::cmd_upload_from_url(
+                        job.url.clone().unwrap_or_default(),
+                        job.folder_id,
+                        job.id.clone(),
+                        job.protection_mode.clone(),
+                        prompt_token,
+                        job.protect_metadata,
+                        job.video_upload_mode.clone(),
+                        job.video_filename_caption,
+                        self.app.clone(),
+                        self.app.state::<TelegramState>(),
+                        self.app.state::<Arc<BandwidthManager>>(),
+                        self.app.state::<Arc<NetworkConfig>>(),
+                        self.app.state::<CryptoState>(),
+                        self.app.state::<DbConnection>(),
+                        job.owner_id.clone(),
+                        job.dedup_mode.clone(),
+                    )
+                    .await
+                }
+                TransferKind::Download => {
+                    commands::cmd_download_file(
+                        DownloadFileRequest {
+                            owner_id: job.owner_id.clone(),
+                            message_id: job.message_id.unwrap_or_default(),
+                            save_path: job.save_path.clone().unwrap_or_default(),
+                            folder_id: job.folder_id,
+                            transfer_id: Some(job.id.clone()),
+                            prompt_token,
+                            collision_policy: job.collision_policy,
+                        },
+                        self.app.clone(),
+                        self.app.state::<TelegramState>(),
+                        self.app.state::<Arc<BandwidthManager>>(),
+                        self.app.state::<Arc<NetworkConfig>>(),
+                        self.app.state::<CryptoState>(),
+                        self.app.state::<DbConnection>(),
+                    )
+                    .await
+                }
             }
         };
         tokio::pin!(leaf);
-        let (result, shortcut) = crate::upload_publication::track_copy(
-            self.clone(),
-            &job,
-            crate::scheduled_publication::checkpoint::settle(leaf),
-        )
-        .await;
+        // Check the deadline even if a durable receipt bypasses the leaf.
+        // Keep reconciliation and its original publication ID intact.
+        let reconcile = async {
+            let account = account.as_ref().map_err(Clone::clone)?;
+            let state = self.app.state::<TelegramState>();
+            let respect = self
+                .app
+                .state::<Arc<NetworkConfig>>()
+                .should_respect_flood_wait();
+            state
+                .wait_for_flood_cooldown(account, &job.id, respect)
+                .await?;
+            crate::scheduled_publication::checkpoint::settle(leaf).await
+        };
+        let (result, shortcut) =
+            crate::upload_publication::track_copy(self.clone(), &job, reconcile).await;
 
+        // Honor a server reply even when pause or cancellation wins the
+        // local checkpoint race. Never attribute a late reply to a new owner.
+        let deadline = match (&result, &account) {
+            (Err(error), Ok(owner)) => {
+                let state = self.app.state::<TelegramState>();
+                if error == commands::flood::DEFERRED {
+                    Some(state.flood_deadline(owner))
+                } else {
+                    flood_wait_seconds(error).map(|secs| state.record_flood_wait(owner, secs))
+                }
+            }
+            _ => None,
+        };
         let _mutation = self.mutation_lock.lock().await;
         self.active.lock().await.remove(&job.id);
         self.progress_checkpoints.lock().await.remove(&job.id);
@@ -1557,7 +1657,11 @@ impl TransferEngine {
                         current.error = None;
                     }
                 }
-                Err(error) => apply_failure(&mut current, error, now_millis()),
+                Err(error) => match deadline {
+                    Some(Ok(at)) => apply_rate_limit(&mut current, at),
+                    Some(Err(err)) => apply_failure(&mut current, err, now_millis()),
+                    None => apply_failure(&mut current, error, now_millis()),
+                },
             }
             current.revision = current.revision.saturating_add(1);
             current.updated_at = now_millis();
@@ -1767,6 +1871,7 @@ impl TransferEngine {
             commit_jobs(&self.store, &mut jobs, &[pending.clone()]).await?;
             self.pending_commits.lock().await.remove(id);
             self.emit_job(&pending);
+            self.notify.notify_one();
             return Ok(pending);
         }
         let should_cancel =
@@ -1891,6 +1996,7 @@ impl TransferEngine {
             self.prompt_tokens.lock().await.remove(id);
             let _ = self.app.emit("transfer-removed", id);
         }
+        self.notify.notify_one();
         Ok(ids)
     }
 
@@ -1972,7 +2078,7 @@ impl TransferEngine {
 
     pub fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
-        self.notify.notify_waiters();
+        self.notify.notify_one();
     }
 
     pub async fn snapshot(&self) -> Vec<TransferJob> {
@@ -2184,6 +2290,14 @@ enum TransferAction {
     Retry,
 }
 
+fn apply_rate_limit(job: &mut TransferJob, at: i64) {
+    job.speed_bytes_per_sec = 0;
+    job.status = TransferStatus::Cooldown;
+    job.retry_at = Some(at);
+    job.error_category = Some(TransferErrorCategory::RateLimit);
+    job.error = Some("Waiting for Telegram's shared rate limit".into());
+}
+
 pub(crate) fn apply_failure(job: &mut TransferJob, error: String, now: i64) {
     job.speed_bytes_per_sec = 0;
     job.retry_at = None;
@@ -2194,9 +2308,7 @@ pub(crate) fn apply_failure(job: &mut TransferJob, error: String, now: i64) {
         return;
     }
     if let Some(seconds) = flood_wait_seconds(&error) {
-        job.status = TransferStatus::Cooldown;
-        job.retry_at = Some(now.saturating_add(i64::from(seconds) * 1_000));
-        job.error = Some(format!("Telegram cooling down ({seconds}s)"));
+        apply_rate_limit(job, commands::flood::deadline(seconds, now));
         return;
     }
     if error.contains("ACCOUNT_") {
@@ -2496,6 +2608,7 @@ pub async fn cmd_transfer_adopt_legacy(
     for job in &updates {
         engine.emit_job(job);
     }
+    engine.notify.notify_one();
     Ok(())
 }
 
@@ -2520,18 +2633,12 @@ pub async fn cmd_transfer_discard_legacy(
         jobs.remove(&id);
         engine.prompt_tokens.lock().await.remove(&id);
     }
+    engine.notify.notify_one();
     // Source files and download destinations are never deleted by record removal.
     Ok(())
 }
 
-fn flood_wait_seconds(error: &str) -> Option<u32> {
-    // The durable transfer queue accepts case-insensitive errors and limits
-    // its cooldown window; folder sync keeps the full server-provided delay.
-    let seconds = crate::commands::utils::flood_wait_seconds(&error.to_ascii_uppercase())?;
-    u32::try_from(seconds)
-        .ok()
-        .map(|seconds| seconds.clamp(1, 300))
-}
+use commands::flood::seconds as flood_wait_seconds;
 
 fn now_millis() -> i64 {
     crate::app_time::unix_millis()
@@ -2617,6 +2724,7 @@ pub async fn cmd_transfer_supply_prompt_token(
     account.validate()?;
     drop(jobs);
     engine.prompt_tokens.lock().await.insert(id, prompt_token);
+    engine.notify.notify_one();
     Ok(())
 }
 

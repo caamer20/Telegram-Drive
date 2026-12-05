@@ -23,7 +23,7 @@ fn targeted(name: &str, owner: &str) -> Value {
     json!({"command":"profile_fixture","action":name,"owner":owner})
 }
 
-fn install_legacy() -> (Fixture, PathBuf) {
+pub(super) fn install_legacy() -> (Fixture, PathBuf) {
     let fixture = Fixture::new();
     fixture.write(".integration-home", b"");
     fixture.write(".fixture-profile-id", uuid::Uuid::new_v4().to_string());

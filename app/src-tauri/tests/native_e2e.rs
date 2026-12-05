@@ -20,6 +20,9 @@ mod encrypted_resume;
 #[path = "native_e2e/export_journal.rs"]
 mod export_journal;
 #[cfg(unix)]
+#[path = "native_e2e/flood_wait.rs"]
+mod flood_wait;
+#[cfg(unix)]
 #[path = "native_e2e/integrations.rs"]
 mod integrations;
 #[cfg(unix)]
@@ -2099,7 +2102,7 @@ fn connection_failures_retry_with_growing_waits_and_removed_transfers_expire() {
         .iter()
         .find(|job| job["id"] == "upload-3")
         .unwrap();
-    assert_eq!(flood["retryAt"], now + 42_000);
+    assert!((46_200..=50_400).contains(&(flood["retryAt"].as_i64().unwrap() - now)));
 
     // A removed job cannot be recreated by a late update, but its tombstone
     // does not live forever.
