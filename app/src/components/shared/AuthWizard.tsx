@@ -1,5 +1,8 @@
 import { signInErrorKey } from './auth/signInError';
-import { lazy, Suspense, useState, useEffect, useRef } from "react";
+import { AccountScope, usesLegacyStore } from '../../context/AccountScope';
+import { useConfirm } from '../../context/ConfirmContext';
+import { toast } from 'sonner';
+import { lazy, Suspense, useContext, useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "framer-motion";
 import { useMotionPolicy } from "../../context/MotionContext";
@@ -35,6 +38,7 @@ function qrResult(reply: QrReply): QrResult {
     return reply.success ? { status: 'authorized' } : { status: 'pending' };
 }
 
+const AccountTrigger = lazy(() => import('../desktop/dashboard/AccountTrigger').then(m => ({default: m.AccountTrigger})));
 const OfflineFileRecovery = lazy(() => import('./OfflineFileRecovery'));
 
 function AuthThemeToggle() {
@@ -58,6 +62,17 @@ function AuthThemeToggle() {
 export function AuthWizard({ onLogin }: { onLogin: () => void }) {
     const { t } = useTranslation();
     const { reducedMotion, transition } = useMotionPolicy();
+    const profiles = useContext(AccountScope);
+    const { confirm } = useConfirm();
+    const signOut = async () => {
+        if (!await confirm({ title: t('common.sign_out'), message: t('accounts.sign_out'), confirmText: t('common.sign_out'), variant: 'danger' })) return;
+        try {
+            const outcome = await invoke<{ remote_session_revoked: boolean }>('cmd_logout');
+            if (!outcome.remote_session_revoked) toast.warning(t('common.signout_remote_unconfirmed'));
+        } catch {
+            toast.error(t('common.operation_failed'));
+        }
+    };
     const isBrowser = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window);
 
     if (isBrowser) {
@@ -149,6 +164,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
     }, [resendWait]);
 
     useEffect(() => {
+        if (!usesLegacyStore(profiles)) return;
         const initStore = async () => {
             try {
                 const store = await load('config.json');
@@ -198,6 +214,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
 
     const saveCredentials = async () => {
         await invoke('cmd_store_api_hash', { apiHash });
+        if (!usesLegacyStore(profiles)) return;
         const store = await load('config.json');
         await store.set('api_id', apiId);
         await store.delete('api_hash');
@@ -459,6 +476,11 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
     return (
         <div className="auth-gradient relative flex h-full w-full items-center justify-center overflow-y-auto p-4 pt-[calc(1rem+env(safe-area-inset-top,24px))] text-app-text sm:p-6">
             <AuthThemeToggle />
+            {!!profiles?.profiles.length && (
+              <div className="absolute start-4 top-4 z-10 max-w-[65%]">
+                <Suspense fallback={null}><AccountTrigger onLogout={signOut} /></Suspense>
+              </div>
+            )}
 
             <motion.div
                 data-ui-motion

@@ -1699,5 +1699,15 @@
     "missing": "Missing",
     "unverified": "Could not verify",
     "skipped": "Skipped"
+  },
+  "accounts": {
+    "title": "Accounts",
+    "add": "Add account",
+    "switch": "Switch",
+    "remove": "Remove from device",
+    "pause": "Switching pauses current transfers and locks the vault.",
+    "remove_secondary": "Permanently remove this saved session, local databases and vault? Back up your recovery bundle first.",
+    "remove_primary": "Remove this saved session? Its databases and vault stay on this device.",
+    "sign_out": "Sign out of this account? Its databases and vault stay on this device."
   }
 }

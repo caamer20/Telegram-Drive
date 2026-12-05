@@ -10,6 +10,7 @@ export async function desktopFixture(page: Page, options: {
   syncPairs?: SyncPair[];
   syncStatus?: SyncStatus;
   accountFailures?: number;
+  multipleProfiles?: boolean;
   searchJourney?: boolean;
   holdFiles?: boolean;
   holdStartupHealth?: boolean;
@@ -105,6 +106,32 @@ export async function desktopFixture(page: Page, options: {
         for (const [id, listener] of listeners) if (listener.event === event) callbacks.get(listener.handler)?.({ id, event, payload });
       },
     };
+    const profiles = {
+      primary_owner: 101, active_owner: 101 as number | null,
+      profiles: [
+        { owner_id: 101, display_name: 'Alice', username: 'alice', api_id: 12345 },
+        { owner_id: 202, display_name: 'B\u202Eob', username: 'b\u2066ob', api_id: 54321 },
+      ],
+    };
+    let releaseSwitch: (() => void) | undefined;
+    let releaseFilesB: (() => void) | undefined;
+    const switchGate = new Promise<void>(resolve => { releaseSwitch = resolve; });
+    const filesGate = new Promise<void>(resolve => { releaseFilesB = resolve; });
+    const accountControl = {
+      holdSwitch: false, releaseSwitch, holdFilesB: false, releaseFilesB,
+      select: (id: number | null) => {
+        profiles.active_owner = id;
+        state.owner = id ? String(id) : '';
+        state.vaultLocked = true;
+        state.emit('vault-locked', 'account_switch');
+        state.emit('account-switched', structuredClone(profiles));
+        return structuredClone(profiles);
+      },
+    };
+    if (options.multipleProfiles) {
+      Object.assign(state, { accountControl });
+      stores['config.json'].folders = [{ id: 9, name: 'Private A folder' }];
+    }
     const file = (id: number, folder: number | null, owner = state.owner) => ({
       id, folder_id: folder, ownerId: owner, name: `${owner === '101' ? 'Holiday' : 'Work'} ${folder === null ? 'saved' : 'folder'} ${options.heicBase64 ? 'photo.HEIC' : options.video ? 'video.mp4' : 'photo.jpg'}`,
       size: 1024, mime_type: options.heicBase64 ? 'image/heic' : options.video ? 'video/mp4' : 'image/jpeg', file_ext: options.heicBase64 ? 'heic' : options.video ? 'mp4' : 'jpg', created_at: '2026-09-07T12:00:00Z', folderName: folder === null ? 'Saved Messages' : 'Photos',
@@ -203,6 +230,33 @@ export async function desktopFixture(page: Page, options: {
             if(state.searchHold)await searchGate;
             return {files:files.slice(offset,offset+limit),total:files.length,indexId:`search-${owner}`,nextOffset:offset+limit<files.length?offset+limit:null,indexed:true,complete:false,offline:true};
           }
+          if (options.multipleProfiles) {
+            if (command === 'cmd_get_enriched_folders' || command === 'cmd_scan_folders') {
+              return state.owner === '101' ? [{ id: 9, name: 'Private A folder' }] : [];
+            }
+            if (command === 'cmd_get_file_activity') {
+              const owner = state.owner;
+              if (accountControl.holdFilesB && owner === '202') await filesGate;
+              return [{ ...file(77, null, owner), name: owner === '101' ? 'secret-a.pdf' : 'work-b.pdf',
+                mime_type: 'application/pdf', file_ext: 'pdf', type: 'document' }];
+            }
+            if (command === 'cmd_list_profiles') return structuredClone(profiles);
+            if (command === 'cmd_switch_profile') {
+              if (accountControl.holdSwitch) await switchGate;
+              return accountControl.select(Number(args.ownerId));
+            }
+            if (command === 'cmd_begin_add_profile') return accountControl.select(null);
+            if (command === 'cmd_remove_profile') {
+              profiles.profiles = profiles.profiles.filter(profile => String(profile.owner_id) !== args.ownerId);
+              return structuredClone(profiles);
+            }
+            if (command === 'cmd_transfer_list') return state.jobs.filter(job => job.ownerId === state.owner);
+            if (['cmd_cleanup_list', 'cmd_cleanup_duplicates'].includes(command)) return [];
+            if (command === 'cmd_offline_packs_list') return {
+              ownerId: state.owner, packs: [], freeBytes: 8192, reserveBytes: 0,
+              network: { known: true, connected: true, wifi: true },
+            };
+          }
           if (command === 'cmd_workspace_account') {
             if (state.accountFailures-- > 0) throw new Error('ACCOUNT_UNAVAILABLE: Session temporarily busy');
             return state.owner;
@@ -259,10 +313,11 @@ export async function desktopFixture(page: Page, options: {
               throw new Error('VAULT_LOCKED: Publication revoked');
             }
             if (state.holdFiles && owner === '101') await fileGate;
+            if (accountControl.holdFilesB && owner === '202') await filesGate;
             const files = [{ ...file(42, args.folderId, owner), ...(state.inventoryName ? { name: state.inventoryName } : {}) }, ...state.extraFiles.filter((item: any) => item.ownerId === owner && item.folder_id === args.folderId)];
             if (options.extraPhoto) files.push({...file(43,args.folderId,owner),name:'Holiday second photo.jpg'});
             if (options.rejectPdfStream) files.push({ ...file(78, args.folderId, owner), name: 'Unavailable.pdf', file_ext: 'pdf', mime_type: 'application/pdf', size: 200 * 1024 * 1024, type: 'document' });
-            if (options.pdfBase64) files.push({ ...file(77, args.folderId, owner), name: 'Fixture report.pdf', mime_type: 'application/pdf', file_ext: 'pdf', type: 'document' });
+            if (options.pdfBase64) files.push({ ...file(77, args.folderId, owner), name: options.multipleProfiles ? (owner === '101' ? 'secret-a.pdf' : 'work-b.pdf') : 'Fixture report.pdf', mime_type: 'application/pdf', file_ext: 'pdf', type: 'document' });
             const result = { ownerId: owner, folderId: args.folderId, requestId: args.requestId, files };
             state.emit('folder-load-chunk', result);
             state.completedFileRequests.push({ ownerId: owner, requestId: args.requestId });

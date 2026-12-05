@@ -1,5 +1,5 @@
 import i18n from '../i18n';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useContext } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { Store } from '@tauri-apps/plugin-store';
 import { loadAppStore } from '../services/appStore';
@@ -11,10 +11,12 @@ import { clearImageMemoryCaches, setImageCacheAccount } from '../services/imageP
 import { userFacingError } from '../services/userFacingError';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
+import { AccountScope, usesLegacyStore } from '../context/AccountScope';
 import { getCurrentAccountId } from '../services/currentAccount';
 
 export function useTelegramConnection(onLogoutParent: () => void) {
     const queryClient = useQueryClient();
+    const profiles = useContext(AccountScope);
     const { confirm } = useConfirm();
     const { t } = useTranslation();
 
@@ -76,6 +78,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
         return () => {
             accountGeneration.current++;
             selectFolderOwner(null);
+            setImageCacheAccount(null);
             window.clearTimeout(accountRetryTimer.current);
             document.removeEventListener('visibilitychange', refresh);
         };
@@ -101,10 +104,15 @@ export function useTelegramConnection(onLogoutParent: () => void) {
     useEffect(() => {
         const initStore = async () => {
             try {
-                let _store = await loadAppStore('config.json');
+                const legacy = usesLegacyStore(profiles);
+                const owner = profiles?.active_owner;
+                if (!legacy && (!owner || !Number.isSafeInteger(owner) || owner <= 0)) return;
+                // Legacy queues, folder names and selection must never be
+                // imported into a secondary account, even on an empty scan.
+                let _store = await loadAppStore(legacy ? 'config.json' : `workspace/${owner}/ui.json`);
                 let restoredFolderInventory = false;
                 const checkId = await _store.get<string>('api_id');
-                if (!checkId) {
+                if (legacy && !checkId) {
                     _store = await loadAppStore('settings.json');
                 }
                 // Fetch local-first SQLite enriched folders
@@ -210,7 +218,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
         let progress: string | number | undefined;
         let signedOut = false;
         try {
-            if (!await confirm({ title: i18n.t('common.sign_out'), message: "Are you sure you want to sign out? This will disconnect your active session.", confirmText: i18n.t('common.sign_out'), variant: 'danger' })) return;
+            if (!await confirm({ title: i18n.t('common.sign_out'), message: t('accounts.sign_out'), confirmText: i18n.t('common.sign_out'), variant: 'danger' })) return;
             progress = toast.loading(t('common.logout'), { description: t('common.loading') });
             // Ignore an account lookup that was already running when sign-out
             // began, but retain the current identity unless native logout succeeds.
@@ -235,8 +243,9 @@ export function useTelegramConnection(onLogoutParent: () => void) {
             // sign-in fields, never unrelated settings or supporter credentials.
             const cleanup = await Promise.allSettled([
                 invoke('cmd_clean_cache'),
-                invoke('cmd_clear_api_hash'),
-                ...['config.json', 'settings.json'].map(async path => {
+                // Profile logout clears only the outgoing native credential.
+                ...(!profiles ? [invoke('cmd_clear_api_hash')] : []),
+                ...(usesLegacyStore(profiles) ? ['config.json', 'settings.json'] : []).map(async path => {
                     const target = await loadAppStore(path);
                     const removals = await Promise.allSettled(['api_id', 'api_hash', 'folders'].map(key => target.delete(key)));
                     await target.save();

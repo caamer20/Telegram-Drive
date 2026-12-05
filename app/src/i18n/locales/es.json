@@ -1706,5 +1706,15 @@
     "missing": "Falta",
     "unverified": "No se pudo verificar",
     "skipped": "Omitido"
+  },
+  "accounts": {
+    "title": "Cuentas",
+    "add": "Añadir cuenta",
+    "switch": "Cambiar",
+    "remove": "Quitar del dispositivo",
+    "pause": "Cambiar de cuenta pausa las transferencias en curso y bloquea la bóveda.",
+    "remove_secondary": "¿Eliminar definitivamente esta sesión guardada, las bases de datos locales y la bóveda? Haz primero una copia de seguridad del paquete de recuperación.",
+    "remove_primary": "¿Eliminar esta sesión guardada? Sus bases de datos y su bóveda seguirán en este dispositivo.",
+    "sign_out": "¿Cerrar la sesión de esta cuenta? Sus bases de datos y su bóveda seguirán en este dispositivo."
   }
 }

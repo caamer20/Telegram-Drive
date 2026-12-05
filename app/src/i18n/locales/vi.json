@@ -1699,5 +1699,15 @@
     "missing": "Thiếu",
     "unverified": "Không thể xác minh",
     "skipped": "Đã bỏ qua"
+  },
+  "accounts": {
+    "title": "Tài khoản",
+    "add": "Thêm tài khoản",
+    "switch": "Chuyển",
+    "remove": "Xóa khỏi thiết bị",
+    "pause": "Khi đổi tài khoản, việc truyền tệp đang diễn ra sẽ tạm dừng và kho khóa sẽ bị khóa.",
+    "remove_secondary": "Xóa vĩnh viễn phiên đã lưu này, các cơ sở dữ liệu cục bộ và kho khóa? Hãy sao lưu gói khôi phục trước.",
+    "remove_primary": "Xóa phiên đã lưu này? Các cơ sở dữ liệu và kho khóa vẫn còn trên thiết bị này.",
+    "sign_out": "Đăng xuất khỏi tài khoản này? Các cơ sở dữ liệu và kho khóa vẫn còn trên thiết bị này."
   }
 }

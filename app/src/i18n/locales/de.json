@@ -1699,5 +1699,15 @@
     "missing": "Fehlt",
     "unverified": "Prüfung fehlgeschlagen",
     "skipped": "Übersprungen"
+  },
+  "accounts": {
+    "title": "Konten",
+    "add": "Konto hinzufügen",
+    "switch": "Wechseln",
+    "remove": "Vom Gerät entfernen",
+    "pause": "Beim Kontowechsel werden laufende Übertragungen pausiert und der Tresor gesperrt.",
+    "remove_secondary": "Diese gespeicherte Sitzung, die lokalen Datenbanken und den Tresor endgültig löschen? Sichern Sie zuerst Ihr Wiederherstellungspaket.",
+    "remove_primary": "Diese gespeicherte Sitzung entfernen? Die Datenbanken und der Tresor bleiben auf diesem Gerät.",
+    "sign_out": "Von diesem Konto abmelden? Die Datenbanken und der Tresor bleiben auf diesem Gerät."
   }
 }

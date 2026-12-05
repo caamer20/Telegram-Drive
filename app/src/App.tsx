@@ -1,6 +1,8 @@
 import React, { useState, useEffect, Suspense } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { load } from "@tauri-apps/plugin-store";
+import { AccountScope, usesLegacyStore } from './context/AccountScope';
+import type { ProfileStore } from './services/accountProfiles';
 import { AppProviders } from "./components/shared/AppProviders";
 import { ErrorBoundary } from "./components/shared/ErrorBoundary";
 import { UpdateBanner } from "./components/shared/UpdateBanner";
@@ -54,7 +56,11 @@ interface StartupProgress {
 }
 
 function AppContent() {
-  const [authStatus, setAuthStatus] = useState<AuthStatus>("loading");
+  const transition = React.useContext(AccountScope);
+  const [profiles, setProfiles] = useState(transition);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>(
+    transition ? (transition.active_owner ? 'sponsor-check' : 'unauthenticated') : 'loading'
+  );
   const [startupProgress, setStartupProgress] = useState<StartupProgress>({
     stage: "initial",
     percent: 8,
@@ -104,14 +110,29 @@ function AppContent() {
   // This is the SINGLE source of truth for the initial connection.
   // useTelegramConnection (inside Dashboard) no longer calls cmd_connect on mount.
   useEffect(() => {
+    // A native switch already mounted and verified the target session.
+    if (transition) return;
+    let cancelled = false;
     const checkSession = async () => {
       try {
         setStartupProgress({ stage: "local", percent: 18 });
         await invoke("cmd_get_startup_health");
         setStartupProgress({ stage: "session", percent: 38 });
         const store = await load("config.json");
-        const savedId = await store.get<string>("api_id");
-        const legacyApiHash = await store.get<string>("api_hash");
+        const saved = await invoke<ProfileStore>("cmd_list_profiles").catch(error => {
+          // Older clients may have no profile commands. Never treat a corrupt
+          // or unavailable index as a legacy primary.
+          if (/not found|unknown command|not implemented/i.test(String(error))) return null;
+          throw error;
+        });
+        if (cancelled) return;
+        const selected = saved?.profiles?.length ? saved : null;
+        setProfiles(selected);
+        const active = selected?.profiles.find(row => row.owner_id === selected.active_owner);
+        const legacy = usesLegacyStore(selected);
+        const savedId = active?.api_id ? String(active.api_id) : legacy ? await store.get<string>("api_id") : null;
+        const legacyApiHash = legacy && await store.get<string>("api_hash");
+        if (cancelled) return;
         if (legacyApiHash) {
           try {
             await invoke('cmd_store_api_hash', { apiHash: legacyApiHash });
@@ -123,6 +144,7 @@ function AppContent() {
           }
         }
 
+        if (cancelled) return;
         if (!savedId) {
           setStartupProgress({ stage: "empty", percent: 100 });
           setAuthStatus("unauthenticated");
@@ -140,6 +162,7 @@ function AppContent() {
         setStartupProgress({ stage: "connect", percent: 58 });
         await invoke("cmd_connect", { apiId });
 
+        if (cancelled) return;
         // Verify the session is still valid with Telegram servers
         setStartupProgress({ stage: "account", percent: 82 });
         const ok = await invoke<boolean>("cmd_check_connection");
@@ -156,8 +179,9 @@ function AppContent() {
       }
     };
 
-    checkSession();
-  }, []);
+    void checkSession();
+    return () => { cancelled = true; };
+  }, [transition]);
 
   // Resolve supporter access before deciding whether the one-time sponsor
   // gateway is eligible. This prevents any sponsor surface from flashing
@@ -271,13 +295,17 @@ function AppContent() {
           </div>
         }>
           <ErrorBoundary>
-            <DesktopDashboard onLogout={() => setAuthStatus("unauthenticated")} />
+            <AccountScope.Provider value={profiles}>
+              <DesktopDashboard onLogout={() => setAuthStatus("unauthenticated")} />
+            </AccountScope.Provider>
           </ErrorBoundary>
         </Suspense>
       )}
       {authStatus === "unauthenticated" && (
         <Suspense fallback={<div className="h-screen bg-telegram-bg" />}>
-          <AuthWizard onLogin={() => setAuthStatus("sponsor-check")} />
+          <AccountScope.Provider value={profiles}>
+            <AuthWizard onLogin={() => setAuthStatus("sponsor-check")} />
+          </AccountScope.Provider>
         </Suspense>
       )}
     </main>

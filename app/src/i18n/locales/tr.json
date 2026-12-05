@@ -1699,5 +1699,15 @@
     "missing": "Eksik",
     "unverified": "Doğrulanamadı",
     "skipped": "Atlandı"
+  },
+  "accounts": {
+    "title": "Hesaplar",
+    "add": "Hesap ekle",
+    "switch": "Geçiş yap",
+    "remove": "Cihazdan kaldır",
+    "pause": "Hesap değiştirmek devam eden aktarımları duraklatır ve kasayı kilitler.",
+    "remove_secondary": "Bu kayıtlı oturum, yerel veritabanları ve kasa kalıcı olarak silinsin mi? Önce kurtarma paketinizi yedekleyin.",
+    "remove_primary": "Bu kayıtlı oturum kaldırılsın mı? Veritabanları ve kasa bu cihazda kalır.",
+    "sign_out": "Bu hesaptan çıkış yapılsın mı? Veritabanları ve kasa bu cihazda kalır."
   }
 }

@@ -1713,5 +1713,15 @@
     "missing": "Brak",
     "unverified": "Nie można zweryfikować",
     "skipped": "Pominięto"
+  },
+  "accounts": {
+    "title": "Konta",
+    "add": "Dodaj konto",
+    "switch": "Przełącz",
+    "remove": "Usuń z urządzenia",
+    "pause": "Zmiana konta wstrzyma bieżące transfery i zablokuje skarbiec.",
+    "remove_secondary": "Trwale usunąć tę zapisaną sesję, lokalne bazy danych i skarbiec? Najpierw zrób kopię zapasową pakietu odzyskiwania.",
+    "remove_primary": "Usunąć tę zapisaną sesję? Bazy danych i skarbiec pozostaną na tym urządzeniu.",
+    "sign_out": "Wylogować się z tego konta? Bazy danych i skarbiec pozostaną na tym urządzeniu."
   }
 }

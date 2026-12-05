@@ -1699,5 +1699,15 @@
     "missing": "Tiada",
     "unverified": "Tidak dapat disahkan",
     "skipped": "Dilangkau"
+  },
+  "accounts": {
+    "title": "Akaun",
+    "add": "Tambah akaun",
+    "switch": "Tukar",
+    "remove": "Alih keluar daripada peranti",
+    "pause": "Menukar akaun menjeda pemindahan yang sedang berjalan dan mengunci bilik kebal.",
+    "remove_secondary": "Padam sesi tersimpan ini, pangkalan data setempat dan bilik kebal secara kekal? Sandarkan berkas pemulihan dahulu.",
+    "remove_primary": "Alih keluar sesi tersimpan ini? Pangkalan data dan bilik kebal kekal pada peranti ini.",
+    "sign_out": "Log keluar daripada akaun ini? Pangkalan data dan bilik kebal kekal pada peranti ini."
   }
 }

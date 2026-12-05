@@ -1699,5 +1699,15 @@
     "missing": "Hilang",
     "unverified": "Gagal diverifikasi",
     "skipped": "Dilewati"
+  },
+  "accounts": {
+    "title": "Akun",
+    "add": "Tambah akun",
+    "switch": "Beralih",
+    "remove": "Hapus dari perangkat",
+    "pause": "Beralih akun menjeda transfer yang sedang berjalan dan mengunci brankas.",
+    "remove_secondary": "Hapus permanen sesi tersimpan ini, basis data lokal, dan brankas? Cadangkan paket pemulihan terlebih dahulu.",
+    "remove_primary": "Hapus sesi tersimpan ini? Basis data dan brankas tetap ada di perangkat ini.",
+    "sign_out": "Keluar dari akun ini? Basis data dan brankas tetap ada di perangkat ini."
   }
 }

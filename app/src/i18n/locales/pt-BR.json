@@ -1706,5 +1706,15 @@
     "missing": "Ausente",
     "unverified": "Falha na verificação",
     "skipped": "Ignorado"
+  },
+  "accounts": {
+    "title": "Contas",
+    "add": "Adicionar conta",
+    "switch": "Trocar",
+    "remove": "Remover do dispositivo",
+    "pause": "Trocar de conta pausa as transferências em andamento e bloqueia o cofre.",
+    "remove_secondary": "Excluir permanentemente esta sessão salva, os bancos de dados locais e o cofre? Primeiro faça uma cópia de segurança do pacote de recuperação.",
+    "remove_primary": "Remover esta sessão salva? Os bancos de dados e o cofre permanecem neste dispositivo.",
+    "sign_out": "Sair desta conta? Os bancos de dados e o cofre permanecem neste dispositivo."
   }
 }

@@ -1706,5 +1706,15 @@
     "missing": "Mancante",
     "unverified": "Verifica non riuscita",
     "skipped": "Saltato"
+  },
+  "accounts": {
+    "title": "Account",
+    "add": "Aggiungi account",
+    "switch": "Cambia",
+    "remove": "Rimuovi dal dispositivo",
+    "pause": "Il cambio di account sospende i trasferimenti in corso e blocca il vault.",
+    "remove_secondary": "Eliminare definitivamente questa sessione salvata, i database locali e il vault? Prima fai una copia di sicurezza del pacchetto di recupero.",
+    "remove_primary": "Rimuovere questa sessione salvata? I database e il vault restano su questo dispositivo.",
+    "sign_out": "Uscire da questo account? I database e il vault restano su questo dispositivo."
   }
 }

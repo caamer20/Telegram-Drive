@@ -1023,6 +1023,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             </>
 
             <Sidebar
+                ownerId={accountId}
                 folders={folders}
                 groups={groups}
                 activeFolderId={activeFolderId}

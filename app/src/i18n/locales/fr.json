@@ -1706,5 +1706,15 @@
     "missing": "Manquant",
     "unverified": "Vérification impossible",
     "skipped": "Ignoré"
+  },
+  "accounts": {
+    "title": "Comptes",
+    "add": "Ajouter un compte",
+    "switch": "Changer",
+    "remove": "Retirer de l’appareil",
+    "pause": "Changer de compte suspend les transferts en cours et verrouille le coffre.",
+    "remove_secondary": "Supprimer définitivement cette session enregistrée, les bases de données locales et le coffre ? Sauvegardez d’abord le paquet de récupération.",
+    "remove_primary": "Supprimer cette session enregistrée ? Les bases de données et le coffre restent sur cet appareil.",
+    "sign_out": "Se déconnecter de ce compte ? Les bases de données et le coffre restent sur cet appareil."
   }
 }

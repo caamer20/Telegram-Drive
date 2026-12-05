@@ -1699,5 +1699,15 @@
     "missing": "Nawawala",
     "unverified": "Hindi maberipika",
     "skipped": "Nilaktawan"
+  },
+  "accounts": {
+    "title": "Mga account",
+    "add": "Magdagdag ng account",
+    "switch": "Lumipat",
+    "remove": "Alisin sa device",
+    "pause": "Kapag lumipat ka ng account, pansamantalang hihinto ang mga paglilipat at mala-lock ang vault.",
+    "remove_secondary": "Permanenteng burahin ang naka-save na session na ito, ang mga lokal na database at ang vault? I-back up muna ang recovery bundle mo.",
+    "remove_primary": "Alisin ang naka-save na session na ito? Mananatili sa device na ito ang mga database at vault.",
+    "sign_out": "Mag-log out sa account na ito? Mananatili sa device na ito ang mga database at vault."
   }
 }
