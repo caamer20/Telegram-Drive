@@ -15,6 +15,8 @@ mod archive_bounds;
 mod encrypted_dav;
 #[path = "native_e2e/encrypted_moves.rs"]
 mod encrypted_moves;
+#[path = "native_e2e/encrypted_resume.rs"]
+mod encrypted_resume;
 #[path = "native_e2e/export_journal.rs"]
 mod export_journal;
 #[cfg(unix)]
@@ -3153,8 +3155,10 @@ fn a_protected_upload_continues_its_envelope_and_folder_sync_places_it_by_its_st
         .unwrap();
     fixture.write("report.bin", synthetic_bytes(LARGE_UPLOAD_BYTES, 22));
     set_modified(&fixture.path("report.bin"), modified);
-    assert!(app.ok(upload(None, false))["startsOver"].is_string());
+    // A full-source mismatch rotates before reading any ciphertext,
+    // without a second attempt to discover a changed confirmed prefix.
     let renewed = app.ok(upload(None, true));
+    assert_ne!(renewed["fileId"], previous["fileId"]);
     assert_eq!(renewed["continuedEnvelope"], false);
     assert_eq!(renewed["resumedParts"], 0);
     assert_ne!(renewed["remoteName"], previous["remoteName"]);
@@ -3470,6 +3474,78 @@ async fn media_http_ranges_filenames_failures_and_account_revocation() {
         .unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(response.bytes().await.unwrap().as_ref(), content.as_slice());
+    app.stop();
+}
+
+#[tokio::test]
+async fn tdenc2_hostile_lengths_and_extreme_http_ranges_fail_before_key_use() {
+    let fixture = Fixture::new();
+    let vectors = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-support/crypto-vectors");
+    let original = std::fs::read(vectors.join("v3.9.8-envelope.tdenc")).unwrap();
+    fixture.write("protected.bin", &original);
+    fixture.write(
+        "crypto.vault",
+        std::fs::read(vectors.join("v3.9.8-vault.bin")).unwrap(),
+    );
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account", "owner":101}));
+    app.ok(
+        json!({"command":"vault_unlock", "passphrase":"public v3.9.8 vault fixture passphrase"}),
+    );
+    let started = app.ok(json!({"command":"start_media_fixture", "source":"protected.bin", "filename":"private.bin"}));
+    let url = format!(
+        "{}&protected=true&credential={}",
+        started["url"].as_str().unwrap(),
+        started["credential"].as_str().unwrap()
+    );
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let chunk = u32::from_le_bytes(original[30..34].try_into().unwrap());
+    for (length, code) in [
+        (u64::MAX - 10, "SizeOverflow"),
+        ((1u64 << 32) * u64::from(chunk), "SizeOverflow"),
+        // The plaintext fits; the authenticated records exceed the stored-object limit.
+        (1_999_999_900, "TelegramLimit"),
+    ] {
+        let mut hostile = original.clone();
+        hostile[42..50].copy_from_slice(&length.to_le_bytes());
+        fixture.write("protected.bin", hostile);
+        let response = client
+            .get(&url)
+            .header("Range", format!("bytes={}-{}", length - 10, length - 1))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "claimed length {length}");
+        assert!(response.text().await.unwrap().contains(code));
+    }
+    fixture.write("protected.bin", original);
+    let response = client
+        .get(&url)
+        .header("Range", "bytes=18446744073709551615-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 416);
+    assert_eq!(response.headers()["content-range"], "bytes */1048593");
+    // The same listener and credential still serve authenticated historical records.
+    let response = client
+        .get(&url)
+        .header("Range", "bytes=1048574-1048577")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 206);
+    let expected = (1_048_574..=1_048_577)
+        .map(|i| (i % 251) as u8)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        response.bytes().await.unwrap().as_ref(),
+        expected.as_slice()
+    );
     app.stop();
 }
 

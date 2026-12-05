@@ -9,7 +9,9 @@ use crate::crypto::registry::EncryptedFileRecord;
 use crate::crypto::secret::{SecretBytes, SecretKey};
 use crate::crypto::{kdf, policy, random};
 use crate::db::DbConnection;
-use crate::resumable_upload::{ResumableUpload, TelegramSink, UploadError};
+use crate::resumable_upload::{
+    ProtectedCheckpoint, ResumableUpload, SourceProof, TelegramSink, UploadError,
+};
 use crate::vpn_optimizer::NetworkConfig;
 use crate::TelegramState;
 use base64::Engine;
@@ -524,7 +526,7 @@ impl Drop for UploadCancellation {
 pub(super) struct UploadStreamSpec<'a> {
     pub total_bytes: u64,
     pub remote_name: String,
-    pub envelope_header: Option<&'a [u8]>,
+    pub checkpoint: Option<&'a ProtectedCheckpoint>,
 }
 
 /// Send `reader`, positioned at the first byte, to Telegram. A resumable
@@ -540,7 +542,7 @@ pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
     let UploadStreamSpec {
         total_bytes,
         remote_name,
-        envelope_header,
+        checkpoint,
     } = spec;
     let upload = async {
         match resumable {
@@ -550,7 +552,7 @@ pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
                     traffic: traffic.clone(),
                 };
                 match resumable
-                    .upload(&sink, reader, total_bytes, &remote_name, envelope_header)
+                    .upload(&sink, reader, total_bytes, &remote_name, checkpoint)
                     .await
                 {
                     Ok(parts) => {
@@ -658,13 +660,14 @@ pub(crate) fn vault_encryption_slot(
 /// metadata, with every key slot opened by the credentials supplied now.
 /// Otherwise the upload gets a new envelope with new keys.
 fn resumed_envelope_session(
-    header_bytes: &[u8],
+    proof: &SourceProof,
     plaintext_size: u64,
     protection_mode: UploadProtectionMode,
     vault_key: Option<&SecretKey>,
     prompt_passphrase: Option<&SecretBytes>,
     metadata_plaintext: &[u8],
 ) -> Option<EncryptionSession> {
+    let header_bytes = &proof.recorded.as_ref()?.header;
     let header = EnvelopeHeader::parse(header_bytes).ok()?;
     if header.core.total_plaintext_length != plaintext_size
         || header.core.chunk_size != policy::DEFAULT_CHUNK_SIZE
@@ -684,7 +687,8 @@ fn resumed_envelope_session(
         dek = Some(unwrapped);
     }
     let dek = dek?;
-    if header.verify_and_decrypt_metadata(&dek).ok()? != metadata_plaintext {
+    if !proof.matches(&dek) || header.verify_and_decrypt_metadata(&dek).ok()? != metadata_plaintext
+    {
         return None;
     }
     EncryptionSession::from_header(header_bytes.to_vec(), dek).ok()
@@ -768,7 +772,8 @@ pub(crate) struct ProtectedUploadStream<R: tokio::io::AsyncRead + Unpin> {
     pub file_uuid: [u8; 16],
     pub remote_name: String,
     pub ciphertext_size: u64,
-    /// The envelope continues one that an interrupted upload began.
+    pub checkpoint: Option<ProtectedCheckpoint>,
+    #[cfg(feature = "native-e2e")]
     pub continued: bool,
 }
 
@@ -800,12 +805,12 @@ fn prepare_protected_envelope(
     vault_key: Option<&SecretKey>,
     prompt_passphrase: Option<&SecretBytes>,
     metadata_plaintext: Vec<u8>,
-    recorded_header: Option<&[u8]>,
+    proof: Option<&SourceProof>,
 ) -> Result<(EncryptionSession, bool), String> {
     let protection_mode = UploadProtectionMode::parse(Some(protection_mode_name))?;
-    let continued_session = recorded_header.and_then(|header| {
+    let continued_session = proof.and_then(|proof| {
         resumed_envelope_session(
-            header,
+            proof,
             plaintext_size,
             protection_mode,
             vault_key,
@@ -831,20 +836,37 @@ fn attach_protected_envelope<R: tokio::io::AsyncRead + Unpin>(
     plaintext: R,
     session: EncryptionSession,
     continued: bool,
-) -> ProtectedUploadStream<R> {
+    proof: Option<SourceProof>,
+) -> Result<ProtectedUploadStream<R>, String> {
     let file_uuid = session.file_uuid;
     let header = session.header_bytes.clone();
     let ciphertext_size = session.total_ciphertext_length;
     let b32_name = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(file_uuid);
     let remote_name = format!("tdrive_{}.tdenc", &b32_name[..b32_name.len().min(32)]);
-    ProtectedUploadStream {
-        reader: EncryptingReader::new(plaintext, session),
+    let mut reader = EncryptingReader::new(plaintext, session);
+    let checkpoint = if let Some(source) = proof {
+        let saved = if continued {
+            source
+                .recorded
+                .ok_or("Missing protected upload checkpoint")?
+        } else {
+            source.seal(&reader.session)?
+        };
+        reader.verify_source(source.prefixes);
+        Some(saved)
+    } else {
+        None
+    };
+    Ok(ProtectedUploadStream {
+        reader,
+        checkpoint,
         header,
         file_uuid,
         remote_name,
         ciphertext_size,
+        #[cfg(feature = "native-e2e")]
         continued,
-    }
+    })
 }
 
 /// Prepare fresh/resumed passphrase slots on the bounded blocking pool, then
@@ -856,24 +878,25 @@ pub(crate) async fn protected_upload_stream_off_worker<R: tokio::io::AsyncRead +
     vault_key: Option<&SecretKey>,
     prompt_passphrase: Option<&SecretBytes>,
     metadata_plaintext: Vec<u8>,
-    recorded_header: Option<&[u8]>,
+    proof: Option<SourceProof>,
 ) -> Result<ProtectedUploadStream<R>, String> {
     let mode = protection_mode_name.to_string();
     let vault_key = vault_key.cloned();
     let passphrase = prompt_passphrase.cloned();
-    let header = recorded_header.map(<[u8]>::to_vec);
-    let (session, continued) = kdf::blocking(move || {
-        prepare_protected_envelope(
+    let (prepared, proof) = kdf::blocking(move || {
+        let prepared = prepare_protected_envelope(
             plaintext_size,
             &mode,
             vault_key.as_ref(),
             passphrase.as_ref(),
             metadata_plaintext,
-            header.as_deref(),
-        )
+            proof.as_ref(),
+        );
+        (prepared, proof)
     })
-    .await??;
-    Ok(attach_protected_envelope(plaintext, session, continued))
+    .await?;
+    let (session, continued) = prepared?;
+    attach_protected_envelope(plaintext, session, continued, proof)
 }
 
 /// A retry can have produced a fresh encryption session even when Telegram

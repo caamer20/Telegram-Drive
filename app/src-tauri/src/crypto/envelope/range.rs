@@ -1,3 +1,4 @@
+use super::length::calculate_chunk_count;
 use crate::crypto::error::{CryptoError, CryptoResult};
 use crate::crypto::policy;
 
@@ -20,10 +21,13 @@ pub fn plaintext_range_to_ciphertext_records(
         return Err(CryptoError::header_invalid("Range exceeds file length"));
     }
 
-    let cs = chunk_size as u64;
-
-    let first_chunk = (range_start / cs) as u32;
-    let last_chunk = (range_end / cs) as u32;
+    // Reject an unrepresentable envelope even if the requested range
+    // happens to end before the first unrepresentable index.
+    calculate_chunk_count(total_plaintext_length, chunk_size)?;
+    let size = u64::from(chunk_size);
+    let first_chunk =
+        u32::try_from(range_start / size).map_err(|_| CryptoError::size_overflow())?;
+    let last_chunk = u32::try_from(range_end / size).map_err(|_| CryptoError::size_overflow())?;
 
     Ok((first_chunk, last_chunk))
 }
@@ -35,47 +39,31 @@ pub fn chunk_ciphertext_offset(
     chunk_size: u32,
     plaintext_length: u64,
 ) -> CryptoResult<u64> {
-    let cs = chunk_size as u64;
-    let tag_size = policy::AEAD_TAG_LENGTH as u64;
-
-    // Each chunk contributes: min(chunk_size, remaining_plaintext) + tag_size
-    let full_chunks = plaintext_length / cs;
-    let remaining = plaintext_length % cs;
-
-    if (chunk_index as u64) < full_chunks {
-        // Full chunk
-        Ok(chunk_index as u64 * (cs + tag_size))
-    } else if (chunk_index as u64) == full_chunks && remaining > 0 {
-        // Partial final chunk
-        Ok(full_chunks * (cs + tag_size))
-    } else {
-        Err(CryptoError::header_invalid("Chunk index out of range"))
+    if chunk_index >= calculate_chunk_count(plaintext_length, chunk_size)? {
+        return Err(CryptoError::header_invalid("Chunk index out of range"));
     }
+    // All preceding records have full length, even for a short last record.
+    u64::from(chunk_size)
+        .checked_add(policy::AEAD_TAG_LENGTH as u64)
+        .and_then(|stride| stride.checked_mul(u64::from(chunk_index)))
+        .ok_or_else(CryptoError::size_overflow)
 }
 
-/// Calculate the total size of the data ciphertext region (all chunks + tags).
+/// Calculate the total size of the data ciphertext region (all chunks and tags).
 pub fn data_ciphertext_size(plaintext_length: u64, chunk_size: u32) -> CryptoResult<u64> {
-    let cs = chunk_size as u64;
-    let tag_size = policy::AEAD_TAG_LENGTH as u64;
-
-    if plaintext_length == 0 {
-        return Ok(0);
-    }
-
-    let full_chunks = plaintext_length / cs;
-    let remaining = plaintext_length % cs;
-
-    let tags = if remaining > 0 {
-        full_chunks + 1
-    } else {
-        full_chunks
-    };
-
-    Ok(plaintext_length + tags * tag_size)
+    u64::from(calculate_chunk_count(plaintext_length, chunk_size)?)
+        .checked_mul(policy::AEAD_TAG_LENGTH as u64)
+        .and_then(|tags| plaintext_length.checked_add(tags))
+        .ok_or_else(CryptoError::size_overflow)
 }
 
 /// Calculate the total envelope size from parsed header information.
 pub fn total_envelope_size(header_length: u32, data_ct_size: u64) -> CryptoResult<u64> {
+    if !(policy::CORE_HEADER_SIZE..=policy::MAX_HEADER_LENGTH).contains(&(header_length as usize)) {
+        return Err(CryptoError::header_invalid(
+            "Complete header length is outside policy",
+        ));
+    }
     let header_len: u64 = header_length.into();
     let total = header_len
         .checked_add(data_ct_size)
@@ -83,5 +71,8 @@ pub fn total_envelope_size(header_length: u32, data_ct_size: u64) -> CryptoResul
         .checked_add(policy::FINAL_RECORD_CIPHERTEXT_SIZE as u64)
         .ok_or_else(CryptoError::size_overflow)?;
 
+    if total > policy::MAX_CIPHERTEXT_SIZE {
+        return Err(CryptoError::telegram_limit());
+    }
     Ok(total)
 }

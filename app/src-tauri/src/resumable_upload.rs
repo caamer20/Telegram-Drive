@@ -11,6 +11,11 @@
 //! taken when they were sent. If they differ, or if Telegram no longer has the
 //! parts, the upload starts again from the beginning.
 use crate::workspace::{store::Store, AccountGuard};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    XChaCha20Poly1305, XNonce,
+};
 use futures::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -139,13 +144,89 @@ pub struct UploadSession {
     /// exactly as it is stored on Telegram.
     #[serde(default)]
     pub envelope_header: Option<String>,
+    /// SHA-256 of the entire protected source, sealed under a separate
+    /// DEK-derived key and authenticated against the exact TDENC2 header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_full_sha256: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
+/// Only the encrypted digest reaches the account's checkpoint. In particular
+/// it cannot be used as a plaintext fingerprint by Cleanup or another upload.
+pub(crate) struct ProtectedCheckpoint {
+    pub header: Vec<u8>,
+    pub sealed_digest: String,
+}
+
+pub(crate) struct SourceProof {
+    pub recorded: Option<ProtectedCheckpoint>,
+    pub prefixes: zeroize::Zeroizing<Vec<[u8; 32]>>,
+    digest: zeroize::Zeroizing<[u8; 32]>,
+}
+
+impl SourceProof {
+    fn cipher(dek: &crate::crypto::secret::SecretKey) -> Result<XChaCha20Poly1305, String> {
+        let key = crate::crypto::kdf::derive_domain_key_32(
+            dek.expose(),
+            b"telegram-drive:upload-source-proof:v1",
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(XChaCha20Poly1305::new(key.expose().into()))
+    }
+
+    /// Authenticate the entire checkpoint binding before continuing an
+    /// envelope, including when not a single upload part was acknowledged.
+    pub fn matches(&self, dek: &crate::crypto::secret::SecretKey) -> bool {
+        let Some(saved) = &self.recorded else {
+            return false;
+        };
+        // Nonce (24) + digest (32) + tag (16). No unbounded decoding.
+        let mut bytes = [0u8; 72];
+        if STANDARD.decode_slice(&saved.sealed_digest, &mut bytes) != Ok(bytes.len()) {
+            return false;
+        }
+        let Ok(cipher) = Self::cipher(dek) else {
+            return false;
+        };
+        cipher
+            .decrypt(
+                XNonce::from_slice(&bytes[..24]),
+                Payload {
+                    msg: &bytes[24..],
+                    aad: &saved.header,
+                },
+            )
+            .is_ok_and(|plaintext| {
+                zeroize::Zeroizing::new(plaintext).as_slice() == self.digest.as_slice()
+            })
+    }
+
+    pub fn seal(
+        &self,
+        session: &crate::crypto::envelope::encrypt_reader::EncryptionSession,
+    ) -> Result<ProtectedCheckpoint, String> {
+        let nonce = crate::crypto::random::random_wrap_nonce();
+        let encrypted = Self::cipher(&session.dek)?
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: self.digest.as_slice(),
+                    aad: &session.header_bytes,
+                },
+            )
+            .map_err(|_| "Could not protect upload checkpoint")?;
+        let mut bytes = nonce.to_vec();
+        bytes.extend_from_slice(&encrypted);
+        Ok(ProtectedCheckpoint {
+            header: session.header_bytes.clone(),
+            sealed_digest: STANDARD.encode(bytes),
+        })
+    }
+}
+
 impl UploadSession {
     pub fn envelope_header_bytes(&self) -> Option<Vec<u8>> {
-        use base64::Engine as _;
         self.envelope_header.as_deref().and_then(|header| {
             base64::engine::general_purpose::STANDARD
                 .decode(header)
@@ -267,6 +348,62 @@ impl ResumableUpload {
         .map_err(|error| error.to_string())?
     }
 
+    /// One pass produces the full digest and a commitment at every TDENC2
+    /// record boundary. Checking those commitments *before* encryption closes
+    /// the race with an editor writing to the file after this pass.
+    pub(crate) async fn source_proof(&self, path: &Path) -> Result<SourceProof, String> {
+        let recorded = self.session().await?.and_then(|saved| {
+            Some(ProtectedCheckpoint {
+                header: saved.envelope_header_bytes()?,
+                sealed_digest: saved.source_full_sha256?,
+            })
+        });
+        let expected = self.source.bytes;
+        if expected > crate::crypto::policy::TELEGRAM_MAX_FILE_SIZE {
+            return Err("Protected source exceeds the single-file size limit".into());
+        }
+        let path = path.to_owned();
+        let account = self.account.clone();
+        // Dropping this future (including explicit cancellation) closes the
+        // receiver and stops the blocking worker at the next chunk boundary.
+        let (cancel, _alive) = tokio::sync::oneshot::channel::<()>();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            use zeroize::Zeroizing;
+            account.validate()?;
+            let mut input = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let chunk = crate::crypto::policy::DEFAULT_CHUNK_SIZE as usize;
+            let mut buffer = Zeroizing::new(vec![0; chunk]);
+            let count = expected.div_ceil(chunk as u64);
+            let mut prefixes = Zeroizing::new(Vec::with_capacity(count as usize));
+            let mut hash = Sha256::new();
+            let mut left = expected;
+            while left > 0 {
+                if cancel.is_closed() {
+                    return Err("Transfer cancelled".into());
+                }
+                let length = left.min(chunk as u64) as usize;
+                input
+                    .read_exact(&mut buffer[..length])
+                    .map_err(|e| e.to_string())?;
+                hash.update(&buffer[..length]);
+                prefixes.push(hash.clone().finalize().into());
+                left -= length as u64;
+            }
+            if input.read(&mut buffer[..1]).map_err(|e| e.to_string())? != 0 {
+                return Err("Source size changed during upload preparation".into());
+            }
+            account.validate()?;
+            Ok(SourceProof {
+                recorded,
+                prefixes,
+                digest: Zeroizing::new(hash.finalize().into()),
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
     /// Progress recorded for this exact source that is still worth continuing.
     /// Anything else recorded under the same key is removed.
     pub async fn session(&self) -> Result<Option<UploadSession>, String> {
@@ -316,26 +453,25 @@ impl ResumableUpload {
     /// Send `stream`, which must start at the first byte of the upload, as the
     /// parts of one file. Parts an earlier attempt already delivered are read
     /// and checked but not sent again.
-    pub async fn upload<S, R>(
+    pub(crate) async fn upload<S, R>(
         &self,
         sink: &S,
         stream: &mut R,
         total_bytes: u64,
         remote_name: &str,
-        envelope_header: Option<&[u8]>,
+        checkpoint: Option<&ProtectedCheckpoint>,
     ) -> Result<UploadedParts, UploadError>
     where
         S: PartSink,
         R: AsyncRead + Unpin,
     {
-        use base64::Engine as _;
         if total_bytes == 0 {
             return Err(UploadError::Failed("An empty file has no parts".into()));
         }
         let total_parts = i32::try_from(total_bytes.div_ceil(PART_BYTES as u64))
             .map_err(|_| UploadError::Failed("The file has too many parts".into()))?;
-        let envelope_header =
-            envelope_header.map(|header| base64::engine::general_purpose::STANDARD.encode(header));
+        let envelope_header = checkpoint.map(|c| STANDARD.encode(&c.header));
+        let source_full_sha256 = checkpoint.map(|c| c.sealed_digest.clone());
         let recorded = self.session().await.map_err(UploadError::Failed)?;
         let now = crate::app_time::unix_seconds();
         let mut session = match recorded {
@@ -343,7 +479,8 @@ impl ResumableUpload {
                 if session.total_bytes == total_bytes
                     && session.total_parts == total_parts
                     && session.remote_name == remote_name
-                    && session.envelope_header == envelope_header =>
+                    && session.envelope_header == envelope_header
+                    && session.source_full_sha256 == source_full_sha256 =>
             {
                 session
             }
@@ -360,6 +497,7 @@ impl ResumableUpload {
                     source: self.source.clone(),
                     remote_name: remote_name.to_string(),
                     envelope_header,
+                    source_full_sha256,
                     created_at: now,
                     updated_at: now,
                 }

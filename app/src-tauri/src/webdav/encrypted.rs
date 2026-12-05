@@ -295,7 +295,14 @@ impl EncryptedRead {
         // A contiguous read from the start holds the last data record until
         // the final digest authenticates. Other seeks authenticate each record.
         let sequential = i == self.next_record;
-        let final_record = sequential && i + 1 == self.header.core.chunk_count();
+        let final_record = sequential
+            && i.checked_add(1)
+                == Some(
+                    self.header
+                        .core
+                        .chunk_count()
+                        .map_err(|_| FsError::Forbidden)?,
+                );
         let needed = len
             + policy::AEAD_TAG_LENGTH
             + if final_record {
@@ -334,7 +341,7 @@ impl EncryptedRead {
             return Ok(Bytes::new());
         }
         let chunk = u64::from(self.header.core.chunk_size);
-        let index = (*position / chunk) as u32;
+        let index = u32::try_from(*position / chunk).map_err(|_| FsError::Forbidden)?;
         let start = (*position % chunk) as usize;
         let wanted = count.min((chunk as usize - start).min(remaining.min(chunk) as usize));
         let mut reservation =

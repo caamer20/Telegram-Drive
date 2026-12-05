@@ -464,7 +464,7 @@ pub(super) async fn cmd_upload_file_inner(
             UploadStreamSpec {
                 total_bytes: size,
                 remote_name: file_name.clone(),
-                envelope_header: None,
+                checkpoint: None,
             },
             &mut cancel_rx,
             crate::traffic::Traffic {
@@ -732,14 +732,14 @@ async fn cmd_upload_file_encrypted(
     let mut restarted = false;
 
     loop {
-        // The envelope an interrupted attempt began is continued only when it
-        // is exactly the envelope this upload would create. Keys are never
-        // reused for different content.
-        let recorded_header = match &resumable {
-            Some(resumable) => resumable
-                .session()
-                .await?
-                .and_then(|session| session.envelope_header_bytes()),
+        let proof = match &resumable {
+            Some(job) => Some(tokio::select! {
+                proof=job.source_proof(source_path)=>proof?,
+                _=&mut cancel_rx=>{
+                    state.cancelled_transfers.write().await.remove(&tid);
+                    return Err("Transfer cancelled".into())
+                }
+            }),
             None => None,
         };
         bytes_counter.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -754,7 +754,8 @@ async fn cmd_upload_file_encrypted(
             file_uuid,
             remote_name,
             ciphertext_size,
-            continued,
+            checkpoint,
+            ..
         } = protected_upload_stream_off_worker(
             reader,
             plaintext_size,
@@ -762,7 +763,7 @@ async fn cmd_upload_file_encrypted(
             vault_wrapping_key.as_ref(),
             prompt_secret.as_ref(),
             metadata_plaintext.clone(),
-            recorded_header.as_deref(),
+            proof,
         )
         .await?;
         transfer_account.validate()?;
@@ -779,12 +780,6 @@ async fn cmd_upload_file_encrypted(
         if state.cancelled_transfers.read().await.contains(&tid) {
             return Err("Transfer cancelled".to_string());
         }
-        if recorded_header.is_some() && !continued {
-            if let Some(resumable) = &resumable {
-                resumable.discard().await?;
-            }
-        }
-
         // RAII reservation prevents quota leaks on every error and cancellation path.
         let mut bandwidth_reservation = match admitted_upload.take() {
             Some(mut hold) => {
@@ -801,7 +796,7 @@ async fn cmd_upload_file_encrypted(
             UploadStreamSpec {
                 total_bytes: ciphertext_size,
                 remote_name: remote_name.clone(),
-                envelope_header: Some(&header_bytes_for_registry),
+                checkpoint: checkpoint.as_ref(),
             },
             &mut cancel_rx,
             crate::traffic::Traffic {

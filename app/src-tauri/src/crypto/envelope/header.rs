@@ -114,7 +114,9 @@ impl CoreHeader {
             ));
         }
 
-        let chunk_size = policy::validate_chunk_size(u32_at(data, 30))?;
+        let chunk_size = u32_at(data, 30);
+        let total_plaintext_length = u64_at(data, 42);
+        super::length::calculate_chunk_count(total_plaintext_length, chunk_size)?;
         let key_slot_table_length = u32_at(data, 34);
         if key_slot_table_length == 0
             || !(key_slot_table_length as usize).is_multiple_of(policy::KEY_SLOT_SIZE)
@@ -160,7 +162,7 @@ impl CoreHeader {
             chunk_size,
             key_slot_table_length,
             encrypted_metadata_length,
-            total_plaintext_length: u64_at(data, 42),
+            total_plaintext_length,
             nonce_prefix,
             header_authenticator,
         })
@@ -182,7 +184,7 @@ impl CoreHeader {
         bytes
     }
 
-    pub fn chunk_count(&self) -> u32 {
+    pub fn chunk_count(&self) -> CryptoResult<u32> {
         crate::crypto::envelope::length::calculate_chunk_count(
             self.total_plaintext_length,
             self.chunk_size,

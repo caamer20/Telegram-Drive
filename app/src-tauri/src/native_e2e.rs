@@ -478,7 +478,10 @@ async fn fixture_media(
         let mut bytes = vec![0; crypto::policy::MAX_HEADER_LENGTH];
         let count = file.read(&mut bytes).await.unwrap();
         bytes.truncate(count);
-        let header = EnvelopeHeader::parse(&bytes).unwrap();
+        let header = match EnvelopeHeader::parse(&bytes) {
+            Ok(header) => header,
+            Err(error) => return actix_web::HttpResponse::BadRequest().body(error.to_string()),
+        };
         let record = crate::server::EncryptedStreamRecord {
             header: bytes[..header.core.header_length as usize].to_vec(),
             plaintext_size: header.core.total_plaintext_length,
@@ -6137,10 +6140,7 @@ impl Driver {
             let passphrase = request["filePassphrase"]
                 .as_str()
                 .map(|value| crypto::secret::SecretBytes::from_slice(value.as_bytes()));
-            let recorded_header = resumable
-                .session()
-                .await?
-                .and_then(|session| session.envelope_header_bytes());
+            let proof = resumable.source_proof(&source).await?;
             let mut stream = crate::commands::fs::protected_upload_stream_off_worker(
                 plaintext,
                 size,
@@ -6152,20 +6152,34 @@ impl Driver {
                     true,
                     request["syncPath"].as_str(),
                 )?,
-                recorded_header.as_deref(),
+                Some(proof),
             )
             .await?;
-            continued_envelope = stream.continued;
-            if recorded_header.is_some() && !stream.continued {
-                resumable.discard().await?;
+            // Simulate an editor replacing part 2 after validation but
+            // before the encryption reader consumes the source.
+            if request["editAfterPreparation"] == true {
+                use std::io::{Seek, SeekFrom, Write};
+                let mut editor = std::fs::File::options()
+                    .write(true)
+                    .open(&source)
+                    .map_err(error)?;
+                let modified = editor
+                    .metadata()
+                    .map_err(error)?
+                    .modified()
+                    .map_err(error)?;
+                editor.seek(SeekFrom::Start(1_100_000)).map_err(error)?;
+                editor.write_all(b"modified").map_err(error)?;
+                editor.set_modified(modified).map_err(error)?;
             }
+            continued_envelope = stream.continued;
             resumable
                 .upload(
                     &sink,
                     &mut stream.reader,
                     stream.ciphertext_size,
                     &stream.remote_name,
-                    Some(&stream.header),
+                    stream.checkpoint.as_ref(),
                 )
                 .await
         } else {

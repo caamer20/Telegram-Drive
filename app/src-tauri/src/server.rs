@@ -1184,6 +1184,27 @@ where
     if account.validate().is_err() {
         return HttpResponse::NotFound().finish();
     }
+    let header = match EnvelopeHeader::parse(&record.header) {
+        Ok(header) => header,
+        Err(error) => {
+            return HttpResponse::BadRequest()
+                .body(format!("Encrypted media header is invalid: {error}"));
+        }
+    };
+    if header.core.total_plaintext_length != record.plaintext_size {
+        return HttpResponse::UnprocessableEntity()
+            .body("Encrypted media length does not match its authenticated header");
+    }
+
+    // Validate the entire stored object before selecting even a small range.
+    // The low-level reader itself remains independent of transfer policy.
+    if let Err(error) = crate::crypto::envelope::calculate_ciphertext_length(
+        record.plaintext_size,
+        header.core.chunk_size,
+        header.core.header_length,
+    ) {
+        return HttpResponse::BadRequest().body(error.to_string());
+    }
     let (start, end, is_range) = match select_range(req, record.plaintext_size) {
         RangeSelection::Full => (0, record.plaintext_size.saturating_sub(1), false),
         RangeSelection::Partial(start, end) => (start, end, true),
@@ -1193,17 +1214,6 @@ where
         return HttpResponse::UnprocessableEntity().body("Encrypted media is empty");
     }
 
-    let header = match EnvelopeHeader::parse(&record.header) {
-        Ok(header) => header,
-        Err(error) => {
-            return HttpResponse::UnprocessableEntity()
-                .body(format!("Encrypted media header is invalid: {error}"));
-        }
-    };
-    if header.core.total_plaintext_length != record.plaintext_size {
-        return HttpResponse::UnprocessableEntity()
-            .body("Encrypted media length does not match its authenticated header");
-    }
     let mut decryptor = match crate::commands::fs::initialize_tdenc2_decryptor(
         &record.header,
         Some(wrapping_key),
