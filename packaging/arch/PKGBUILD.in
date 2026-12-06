@@ -4,7 +4,7 @@ pkgrel=1
 pkgdesc='Local-first Telegram file workspace (prebuilt upstream binary)'
 arch=('x86_64')
 url='https://github.com/caamer20/Telegram-Drive'
-license=('LicenseRef-Upstream-Unspecified')
+license=('GPL-3.0-only')
 depends=(
   'cairo'
   'dbus'
@@ -32,6 +32,7 @@ source=(
   "${_deb_name}"
   'telegram-drive'
   'com.cameronamer.telegramdrive.desktop'
+  'LICENSE'
   'UPSTREAM-LICENSE-NOTICE'
 )
 noextract=("${_deb_name}")
@@ -39,6 +40,7 @@ sha256sums=(
   '@DEB_SHA256@'
   '@LAUNCHER_SHA256@'
   '@DESKTOP_SHA256@'
+  '@LICENSE_SHA256@'
   '@NOTICE_SHA256@'
 )
 
@@ -76,6 +78,7 @@ package() {
     mv "${icon}" "${icon%/app.png}/com.cameronamer.telegramdrive.png"
   done < <(find "${pkgdir}/usr/share/icons/hicolor" -type f -path '*/apps/app.png' -print0)
 
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 \
     "${srcdir}/UPSTREAM-LICENSE-NOTICE" \
     "${pkgdir}/usr/share/licenses/${pkgname}/UPSTREAM-LICENSE-NOTICE"

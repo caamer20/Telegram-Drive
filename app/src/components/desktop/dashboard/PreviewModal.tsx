@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { TelegramFile } from '../../../types';
-import { isImageFile } from '../../../utils';
+import { isImageFile, isRarFile } from '../../../utils';
 import { isAndroidPlatform } from '../../../utils/platform';
 import { useSettings } from '../../../context/SettingsContext';
 import { userFacingError } from '../../../services/userFacingError';
@@ -84,6 +84,7 @@ export function PreviewModal({
     const latestRequestRef = useRef(0);
     const currentFileIdRef = useRef(file.id);
     currentFileIdRef.current = file.id;
+    const externalArchive = isRarFile(file.name) || /\.tar$/i.test(file.name);
     const imagePreview = isImageFile(file.name);
     const heicPreview = !isAndroidPlatform && /\.hei[cf]$/i.test(file.name);
     const imageViewportRef = useRef<HTMLDivElement>(null);
@@ -194,6 +195,15 @@ export function PreviewModal({
 
     useEffect(() => {
         const requestId = ++latestRequestRef.current;
+        // External-only archives must not consume bandwidth until the user acts.
+        if (externalArchive) {
+            setThumbnailSrc(null);
+            setFullSrc(null);
+            setFullReady(false);
+            setLoading(false);
+            setError(null);
+            return;
+        }
         if (localPath && !heicPreview) {
             setThumbnailSrc(null); setFullSrc(convertFileSrc(localPath));
             setFullReady(false); setLoading(imagePreview); setProgress(100); setError(null);
@@ -244,7 +254,7 @@ export function PreviewModal({
             setError(heicPreview ? t('workspace.preview_failed') : userFacingError(loadError, t));
             setLoading(false);
         });
-    }, [file.id, file.name, activeFolderId, imagePreview, heicPreview, fitImage, localPath]);
+    }, [file.id, file.name, activeFolderId, imagePreview, heicPreview, externalArchive, fitImage, localPath]);
 
     // Prefetch only the likely next image, after the current one is fully decoded and
     // the browser is idle. Avoid speculative downloads when a bandwidth cap is active.
@@ -627,7 +637,7 @@ export function PreviewModal({
                     </div>
                 )}
 
-                {!error && !imagePreview && !loading && fullSrc && (
+                {!error && !imagePreview && !loading && (fullSrc || externalArchive) && (
                     <div className="viewer-panel max-w-md p-6 text-center text-white">
                         <File className="mx-auto mb-3 h-10 w-10 text-app-accent" />
                         <h3 className="truncate text-app-title font-medium" title={sanitizeDisplayName(file.name)}><bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi></h3>
@@ -636,7 +646,7 @@ export function PreviewModal({
                     </div>
                 )}
 
-                {heicPreview && <div className="viewer-toolbar absolute -top-12 flex gap-2 text-white">
+                {(heicPreview || externalArchive) && <div className={externalArchive ? "viewer-toolbar mt-2 flex gap-2 text-white" : "viewer-toolbar absolute -top-12 flex gap-2 text-white"}>
                     <button type="button" className="viewer-control" onClick={() => {
                         void (localPath ? Promise.resolve(localPath) : invoke<string>('cmd_get_preview', {messageId: file.id, folderId: activeFolderId}))
                             .then(path => invoke('cmd_open_file_externally', {path})).catch(error => setError(userFacingError(error, t)));

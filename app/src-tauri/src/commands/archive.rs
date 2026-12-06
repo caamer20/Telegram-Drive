@@ -33,18 +33,17 @@ pub struct ExtractedFile {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ArchiveType {
     Zip,
-    Rar,
     SevenZ,
 }
 
-pub(crate) fn detect_archive_type(filename: &str) -> ArchiveType {
-    let lower = filename.to_lowercase();
+pub(crate) fn detect_archive_type(filename: &str) -> Result<ArchiveType, String> {
+    let lower = filename.to_ascii_lowercase();
     if lower.ends_with(".rar") {
-        ArchiveType::Rar
+        Err("Inline RAR preview and extraction are not supported. RAR archives can be downloaded and opened externally.".into())
     } else if lower.ends_with(".7z") {
-        ArchiveType::SevenZ
+        Ok(ArchiveType::SevenZ)
     } else {
-        ArchiveType::Zip
+        Ok(ArchiveType::Zip)
     }
 }
 
@@ -63,7 +62,7 @@ fn generate_unique_temp_prefix(label: &str) -> String {
     )
 }
 
-/// Download a zip, rar, or 7z file from Telegram and return its directory listing.
+/// Download a ZIP or 7z file from Telegram and return its directory listing.
 #[tauri::command]
 pub async fn cmd_list_archive_contents(
     message_id: i32,
@@ -180,7 +179,7 @@ async fn prepare_archive_operation(
     state: &TelegramState,
     net_config: &Arc<NetworkConfig>,
     account: &AccountGuard,
-) -> Result<(grammers_client::Client, Media, String, u64), String> {
+) -> Result<(grammers_client::Client, Media, String, ArchiveType, u64), String> {
     let client_opt = { state.client.lock().await.clone() };
     let client = match client_opt {
         Some(c) => c,
@@ -207,6 +206,7 @@ async fn prepare_archive_operation(
     )
     .await?;
 
+    let kind = detect_archive_type(&filename)?;
     let file_size = crate::commands::utils::media_size(&media);
 
     let max_bytes = net_config.archive_max_bytes();
@@ -218,7 +218,7 @@ async fn prepare_archive_operation(
         ));
     }
 
-    Ok((client, media, filename, max_bytes))
+    Ok((client, media, filename, kind, max_bytes))
 }
 
 #[derive(Serialize)]
@@ -654,9 +654,6 @@ fn read_sevenz_member<T>(
     output.ok_or_else(|| "Archive entry index not found".into())
 }
 
-#[cfg(not(target_os = "android"))]
-mod rar;
-
 async fn download_archive(
     message: i32,
     folder: Option<i64>,
@@ -670,7 +667,7 @@ async fn download_archive(
             .map_err(|error| error.to_string())?,
         None,
     )?;
-    let (client, media, filename, max_bytes) =
+    let (client, media, filename, kind, max_bytes) =
         prepare_archive_operation(message, folder, state, config, &account).await?;
     let setup = ArchiveDownload {
         root: staging_root()?,
@@ -678,7 +675,6 @@ async fn download_archive(
         expected_bytes: Some(crate::commands::utils::media_size(&media)).filter(|size| *size > 0),
         account: Some(account.clone()),
     };
-    let kind = detect_archive_type(&filename);
     let expected = crate::commands::utils::media_size(&media);
     let reservation = crate::bandwidth::BandwidthReservation::download(
         app.state::<Arc<crate::bandwidth::BandwidthManager>>()
@@ -697,10 +693,6 @@ async fn download_archive(
         reservation,
         expected,
     );
-    #[cfg(target_os = "android")]
-    if kind == ArchiveType::Rar {
-        return Err("RAR archives are not supported on Android".into());
-    }
     ArchiveBatch::stage(download, setup, filename, kind).await
 }
 
@@ -726,7 +718,6 @@ impl ArchiveBatch {
     {
         let extension = match kind {
             ArchiveType::Zip => "zip",
-            ArchiveType::Rar => "rar",
             ArchiveType::SevenZ => "7z",
         };
         let staging = stage_archive_chunks(download, &setup, extension).await?;
@@ -754,19 +745,9 @@ pub(crate) async fn archive_operation(
     validate_account(&publish_account)?;
     let pending = tokio::task::spawn_blocking(move || {
         let path = &source.staging.archive_path;
-        if source.kind == ArchiveType::Zip {
-            zip_operation(path, &source.setup, entry, &source.filename)
-        } else if source.kind == ArchiveType::SevenZ {
-            sevenz_operation(path, &source.setup, entry, &source.filename)
-        } else {
-            #[cfg(not(target_os = "android"))]
-            {
-                rar::rar_operation(path, &source.setup, entry, &source.filename)
-            }
-            #[cfg(target_os = "android")]
-            {
-                Err("RAR archives are not supported on Android".into())
-            }
+        match source.kind {
+            ArchiveType::Zip => zip_operation(path, &source.setup, entry, &source.filename),
+            ArchiveType::SevenZ => sevenz_operation(path, &source.setup, entry, &source.filename),
         }
     })
     .await

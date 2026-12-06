@@ -30,7 +30,7 @@ export const isPdfFile = (name: string): boolean => name.toLowerCase().endsWith(
 export const isZipFile = (name: string): boolean => name.toLowerCase().endsWith('.zip');
 export const isRarFile = (name: string): boolean => name.toLowerCase().endsWith('.rar');
 export const isSevenZFile = (name: string): boolean => name.toLowerCase().endsWith('.7z');
-export const isArchiveFile = (name: string): boolean => isZipFile(name) || isRarFile(name) || isSevenZFile(name);
+export const isArchiveFile = (name: string): boolean => isZipFile(name) || isSevenZFile(name);
 
 export function sanitizeFilename(name: string): string {
   return name

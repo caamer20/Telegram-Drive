@@ -129,7 +129,7 @@ The application caps a Telegram object at exactly **2,000,000,000 bytes**. Encry
 - Video playback with seeking, HLS/fMP4 streaming, remuxing/transcoding fallbacks, and cache recovery for supported plaintext media.
 - Desktop MP4/M4V/MOV uploads in Media mode attach a locally generated JPEG preview and video dimensions/duration. Windows uses its native media decoder first; macOS/Linux need FFmpeg. If decoding is unavailable, choose File mode. Original video bytes are preserved; immediate streaming requires early MP4 metadata.
 - Native Android playback with system media controls, resume, subtitle/audio-track selection, playback speed, and Picture-in-Picture where supported.
-- ZIP, RAR, and 7z archive browsing and extraction, including extraction back into Telegram Drive where the platform supports it.
+- Browse and extract ZIP and 7z archives, including extraction back into Telegram Drive where supported. Download RAR and TAR archives or open them in an external app.
 - Offline preview-cache controls for recently viewed standard files.
 - Recorded plain previews, thumbnails and ready offline copies from 3.9.x retain external opening after an update. The first open verifies and registers each private cache file; arbitrary files and edited copies remain refused.
 
@@ -428,3 +428,7 @@ Telegram Drive is not affiliated with Telegram FZ-LLC. Use the application respo
 ### TV field navigation
 
 With TV directional navigation, arrows edit a focused native field. After finishing an edit (or closing a native select picker), press Escape to return that field to directional navigation; the next arrow moves focus to another control. Enter resumes editing. A second Escape while already in navigation mode keeps the normal dialog-close behavior. Browser Escape is verified; physical Google TV Back event delivery and remote acceptance remain unrun.
+
+## License
+
+Copyright © 2026 Cameron Amer. Telegram Drive is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Third-party components retain their own licenses. The optional lifetime ad-free entitlement is described in the [Supporter Terms](SUPPORTER_TERMS.md).

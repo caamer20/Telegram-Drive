@@ -37,43 +37,83 @@ fn zip_headers_are_checked_before_listing_or_publishing_an_entry() {
     app.stop();
 }
 
-// Two stored members in a synthetic solid RAR4 archive. The second sample
-// changes only a header (including its CRC). Combined declarations exceed
-// 1000 times the archive length by one byte, neither member alone does.
+const RAR_GUIDANCE: &str = "RAR archives can be downloaded and opened externally";
+
 #[test]
-fn rar_checks_aggregate_ratio_and_only_publishes_verified_selected_bytes() {
+fn rar_listing_extraction_and_batches_never_publish_local_members() {
     let fixture = Fixture::new();
     let mut app = Backend::start(&fixture.0);
     app.ok(json!({"command":"seed_account","owner":101}));
+    // The old solid RAR4 fixture and a variant with inflated member headers.
     let valid = BASE64_STANDARD.decode("UmFyIRoHADvQcwgADQAAAAAAAAAEo3QAgCcABQAAAAUAAAADV+5xkgAAAAAUMAcApIEAAG9uZS50eHRmaXJzdI+LdBCAJwAGAAAABgAAAANpER+2AAAAABQwBwCkgQAAdHdvLnR4dHNlY29uZMQ9ewBABwA=").unwrap();
     let excess = BASE64_STANDARD.decode("UmFyIRoHADvQcwgADQAAAAAAAAAEo3QAgCcABQAAAAUAAAADV+5xkgAAAAAUMAcApIEAAG9uZS50eHRmaXJzdGBldBCAJwAGAAAAHMUBAANpER+2AAAAABQwBwCkgQAAdHdvLnR4dHNlY29uZMQ9ewBABwA=").unwrap();
-    fixture.write("members.rar", &valid);
-    let listing =
-        app.ok(json!({"command":"archive_zip_fixture","owner":"101","source":"members.rar"}));
-    assert_eq!(listing[1]["filename"], "two.txt");
-    let select =
-        json!({"command":"archive_zip_fixture","owner":"101","source":"members.rar","entry":1});
-    let extracted = app.ok(select.clone());
-    let path = extracted["temp_path"].as_str().unwrap();
-    assert_eq!(fs::read(path).unwrap(), b"second");
-    app.ok(json!({"command":"archive_delete_fixture","path":path}));
-
-    fixture.write("members.rar", excess);
-    for index in [None, Some(0), Some(1)] {
-        let error = app.failure(json!({"command":"archive_zip_fixture","owner":"101","source":"members.rar","entry":index}));
-        assert!(error.contains("compression ratio"), "{error}");
-        assert_eq!(fs::read_dir(staging(&fixture)).unwrap().count(), 0);
-    }
-
-    // A member with an invalid CRC must leave no output behind.
-    let mut damaged = valid;
+    let mut damaged = valid.clone();
     let position = damaged
         .windows(6)
         .position(|bytes| bytes == b"second")
         .unwrap();
     damaged[position] ^= 1;
-    fixture.write("members.rar", damaged);
-    app.failure(select);
-    assert_eq!(fs::read_dir(staging(&fixture)).unwrap().count(), 0);
+    for bytes in [valid, excess, damaged] {
+        fixture.write("members.rar", bytes);
+        for (command, entry) in [
+            ("archive_zip_fixture", None),
+            ("archive_zip_fixture", Some(1)),
+            ("archive_batch_open", None),
+        ] {
+            let error = app.failure(
+                json!({"command":command,"owner":"101","source":"members.rar","entry":entry}),
+            );
+            assert!(error.contains(RAR_GUIDANCE), "{error}");
+            assert_eq!(fs::read_dir(staging(&fixture)).unwrap().count(), 0);
+        }
+    }
+    app.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn rar_commands_refuse_before_downloading_and_7z_listing_still_works() {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"integration_prepare"}));
+
+    // Real commands, a synthetic Telegram message and counted transport.
+    let listing = app.ok(json!({
+        "command":"integration_archive_list","name":"archive.7z","caption":"","plain":true
+    }));
+    assert_eq!(listing["metadata"][1]["filename"], "two.txt", "{listing}");
+    assert_eq!(
+        listing["downloaded"],
+        include_bytes!("../../test-support/archives/solid-two-files.7z").len()
+    );
+    for (name, size) in [
+        ("archive.rar", None),
+        ("archive.RaR", Some(4_294_967_296u64)),
+    ] {
+        for entry in [None, Some(1)] {
+            let result = app.ok(json!({
+                "command":"integration_archive_list","name":name,"caption":"","plain":true,"entry":entry,"size":size
+            }));
+            assert_eq!(result["downloaded"], 0, "{result}");
+            assert!(
+                result["error"].as_str().unwrap().contains(RAR_GUIDANCE),
+                "{result}"
+            );
+            assert!(result["metadata"].is_null(), "{result}");
+        }
+    }
+    let protected = app.ok(json!({
+        "command":"integration_archive_list","name":"archive.rar","caption":"TDENC2"
+    }));
+    assert_eq!(protected["downloaded"], 0, "{protected}");
+    assert!(
+        protected["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("ENCRYPTED_PREVIEW_UNAVAILABLE"),
+        "{protected}"
+    );
     app.stop();
 }

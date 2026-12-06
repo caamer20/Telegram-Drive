@@ -73,7 +73,9 @@ CI provides a structural and headless X11 smoke test. Before treating a renderin
 
 ## AUR status
 
-The release workflow does not publish to the Arch User Repository. The repository currently has no checked-in license text, so the package uses an explicit upstream-license-unspecified notice rather than inventing an MIT grant. Add and review the intended license first; AUR publication should then be a separate, explicitly authorized action with a release checksum and generated `.SRCINFO`.
+The Arch package declares `GPL-3.0-only` and installs the [GNU GPL version 3](../LICENSE) and [project copyright notice](../packaging/arch/UPSTREAM-LICENSE-NOTICE) in `/usr/share/licenses/telegram-drive-bin/`. Package verification checks the license identifier and compares both files with the repository copies.
+
+The release workflow does not publish to the Arch User Repository. AUR publication requires separate owner authorization, a release checksum and generated `.SRCINFO`.
 
 ## Rollback
 

@@ -33,6 +33,10 @@ assert_file() {
 assert_info 'pkgname = telegram-drive-bin'
 assert_info "pkgver = ${version}-1"
 assert_info 'arch = x86_64'
+if [[ "$(grep '^license = ' <<<"${package_info}")" != 'license = GPL-3.0-only' ]]; then
+  echo 'Expected exactly one package license, GPL-3.0-only' >&2
+  exit 1
+fi
 for dependency in cairo dbus gdk-pixbuf2 glib2 glibc gtk3 libayatana-appindicator libgcc libsoup3 libstdc++ webkit2gtk-4.1; do
   assert_info "depend = ${dependency}"
 done
@@ -40,7 +44,6 @@ done
 assert_file 'usr/bin/telegram-drive'
 assert_file 'usr/lib/telegram-drive/app'
 assert_file 'usr/share/applications/com.cameronamer.telegramdrive.desktop'
-assert_file 'usr/share/licenses/telegram-drive-bin/UPSTREAM-LICENSE-NOTICE'
 
 if grep -Eq '^(home|root)/|/\.config/|/\.local/share/' <<<"${package_files}"; then
   echo 'The package must not contain user data or home-directory files' >&2
@@ -54,6 +57,18 @@ fi
 temporary_root="$(mktemp -d)"
 trap 'rm -rf "${temporary_root}"' EXIT
 bsdtar -xf "${package_path}" -C "${temporary_root}"
+
+repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+for original in LICENSE packaging/arch/UPSTREAM-LICENSE-NOTICE; do
+  packaged="usr/share/licenses/telegram-drive-bin/${original##*/}"
+  installed="${temporary_root}/${packaged}"
+  if [[ "$(grep -Fcx "${packaged}" <<<"${package_files}")" != 1 ||
+        ! -f "${installed}" || -L "${installed}" ]] ||
+     ! cmp -s "${repository_root}/${original}" "${installed}"; then
+    echo "Packaged ${packaged} must match the repository copy" >&2
+    exit 1
+  fi
+done
 
 sh -n "${temporary_root}/usr/bin/telegram-drive"
 grep -Fq 'TELEGRAM_DRIVE_PACKAGE_MANAGER=pacman' "${temporary_root}/usr/bin/telegram-drive"

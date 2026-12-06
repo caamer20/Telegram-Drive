@@ -2,6 +2,7 @@
   "name": "telegram-drive-supporter-service",
   "version": "1.0.0",
   "private": true,
+  "license": "GPL-3.0-only",
   "type": "module",
   "engines": {
     "node": ">=22"

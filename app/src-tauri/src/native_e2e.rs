@@ -2290,7 +2290,7 @@ impl Driver {
                     archive_fixture_chunks(source),
                     setup,
                     filename.to_owned(),
-                    crate::commands::archive::detect_archive_type(filename),
+                    crate::commands::archive::detect_archive_type(filename)?,
                 )
                 .await?;
                 if request["command"] == "archive_batch_open" {
@@ -4684,13 +4684,16 @@ impl Driver {
                         let video = request["command"] == "integration_video_metadata";
                         let bytes: &[u8] = if video && request["plain"] == true {
                             include_bytes!("../tests/fixtures/video-upload/synthetic-h264.mp4")
+                        } else if !video && request["plain"] == true {
+                            include_bytes!("../test-support/archives/solid-two-files.7z")
                         } else {
                             include_bytes!("../test-support/crypto-vectors/current-envelope.tdenc")
                         };
                         let downloaded = Arc::new(AtomicU64::new(0));
                         let row = raw_inventory_row(&json!({
                             "name":request["name"], "caption":request["caption"],
-                            "size":bytes.len(), "mime":if video {"video/mp4"} else {"application/zip"}
+                            "size":request["size"].as_u64().unwrap_or(bytes.len() as u64),
+                            "mime":if video {"video/mp4"} else if request["plain"] == true {"application/octet-stream"} else {"application/zip"}
                         }));
                         let fixture = PreviewSource {
                             message: Message::from_raw(&client, row.0, None, &PeerMap::new([], [])),
@@ -4709,6 +4712,17 @@ impl Driver {
                                     )
                                     .await
                                     .map(|metadata| json!(metadata))
+                                } else if let Some(index) = request["entry"].as_u64() {
+                                    crate::commands::archive::cmd_extract_archive_entry(
+                                        1,
+                                        None,
+                                        index as usize,
+                                        app.clone(),
+                                        state,
+                                        app.state(),
+                                    )
+                                    .await
+                                    .map(|entry| json!(entry))
                                 } else {
                                     crate::commands::archive::cmd_list_archive_contents(
                                         1,
@@ -4718,7 +4732,7 @@ impl Driver {
                                         app.state(),
                                     )
                                     .await
-                                    .map(|_| Value::Null)
+                                    .map(|entries| json!(entries))
                                 }
                             })
                             .await;

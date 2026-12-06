@@ -38,12 +38,14 @@ assets_directory="${repository_root}/packaging/arch"
 deb_sha256="$(sha256_file "${deb_path}")"
 launcher_sha256="$(sha256_file "${assets_directory}/telegram-drive")"
 desktop_sha256="$(sha256_file "${assets_directory}/com.cameronamer.telegramdrive.desktop")"
+license_sha256="$(sha256_file "${repository_root}/LICENSE")"
 notice_sha256="$(sha256_file "${assets_directory}/UPSTREAM-LICENSE-NOTICE")"
 
 mkdir -p "${output_directory}"
 cp "${deb_path}" "${output_directory}/${expected_name}"
 cp "${assets_directory}/telegram-drive" "${output_directory}/telegram-drive"
 cp "${assets_directory}/com.cameronamer.telegramdrive.desktop" "${output_directory}/com.cameronamer.telegramdrive.desktop"
+cp "${repository_root}/LICENSE" "${output_directory}/LICENSE"
 cp "${assets_directory}/UPSTREAM-LICENSE-NOTICE" "${output_directory}/UPSTREAM-LICENSE-NOTICE"
 
 sed \
@@ -52,6 +54,7 @@ sed \
   -e "s/@DEB_SHA256@/${deb_sha256}/g" \
   -e "s/@LAUNCHER_SHA256@/${launcher_sha256}/g" \
   -e "s/@DESKTOP_SHA256@/${desktop_sha256}/g" \
+  -e "s/@LICENSE_SHA256@/${license_sha256}/g" \
   -e "s/@NOTICE_SHA256@/${notice_sha256}/g" \
   "${assets_directory}/PKGBUILD.in" > "${output_directory}/PKGBUILD"
 

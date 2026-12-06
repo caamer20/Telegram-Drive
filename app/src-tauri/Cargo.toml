@@ -3,6 +3,7 @@ name = "app"
 version = "4.6.0"
 description = "A local-first file workspace for files stored in Telegram, built with Tauri, Rust, and React."
 authors = ["Cameron Amer"]
+license = "GPL-3.0-only"
 edition = "2021"
 # Oldest compiler the release workflows build with; raise it deliberately
 # together with the `toolchain` pin in .github/workflows.
@@ -95,11 +96,6 @@ webpki-roots = "0.26"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 ed25519-dalek = "3.0"
-
-[target.'cfg(not(target_os = "android"))'.dependencies]
-unrar = "0.5"
-# RAR_TEST exposes a bounded output callback through the locked native SDK.
-unrar_sys = "=0.5.8"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 dav-server = { version = "0.11", features = ["actix-compat"] }

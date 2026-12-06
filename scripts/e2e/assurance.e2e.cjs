@@ -634,6 +634,22 @@ test('RC packaging uses the plain application version for the exact upstream Deb
   const recipe = fs.readFileSync(path.join(rendered, 'PKGBUILD'), 'utf8');
   assert.match(recipe, /^pkgver=4\.0\.0$/m); assert.match(recipe, /Telegram\.Drive_4\.0\.0_amd64\.deb/);
   assert.doesNotMatch(recipe, /rc\.1/);
+  assert.match(recipe, /^license=\('GPL-3\.0-only'\)$/m);
+  const inputs = spawnSync('bash', ['-c',
+    'source ./PKGBUILD; for i in "${!source[@]}"; do printf "%s  %s\\n" "${sha256sums[i]}" "${source[i]}"; done',
+  ], { cwd: rendered, encoding: 'utf8', timeout: 15000 });
+  success(inputs);
+  for (const original of ['LICENSE', 'packaging/arch/UPSTREAM-LICENSE-NOTICE']) {
+    const name = path.basename(original);
+    const contents = fs.readFileSync(path.join(rendered, name));
+    assert.deepEqual(contents, fs.readFileSync(path.resolve(scripts, '..', original)));
+    const checksum = crypto.createHash('sha256').update(contents).digest('hex');
+    assert.ok(inputs.stdout.split(/\r?\n/).includes(`${checksum}  ${name}`), `Missing checksum for ${name}`);
+  }
+  const notice = fs.readFileSync(path.join(rendered, 'UPSTREAM-LICENSE-NOTICE'), 'utf8');
+  assert.match(notice, /Copyright © 2026 Cameron Amer/);
+  assert.match(notice, /version 3 only/);
+  assert.match(notice, /SPDX-License-Identifier: GPL-3\.0-only/);
 });
 
 test('Rust hygiene rejects oversized stack buffers, poison unwraps, panic macros and duplicate OS renames', t => {

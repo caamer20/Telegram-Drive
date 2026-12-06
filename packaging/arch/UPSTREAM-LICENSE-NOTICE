@@ -1,7 +1,7 @@
-The upstream source tree did not include a license file when this package was
-generated. This notice does not grant additional rights or represent the code
-as MIT-licensed. The package is created by the upstream release workflow from
-the upstream project's own Debian release artifact.
+Telegram-Drive
+Copyright © 2026 Cameron Amer
+SPDX-License-Identifier: GPL-3.0-only
 
-Publication to the Arch User Repository is intentionally deferred until the
-repository owner adds and reviews the intended license text.
+Telegram-Drive is licensed under the GNU General Public License, version 3 only.
+The accompanying LICENSE file contains the full license text.
+Third-party components retain their respective licenses.

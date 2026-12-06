@@ -1,6 +1,7 @@
 {
   "name": "app",
   "private": true,
+  "license": "GPL-3.0-only",
   "version": "4.6.0",
   "type": "module",
   "engines": {

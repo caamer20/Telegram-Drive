@@ -1,6 +1,23 @@
 import { expect, test } from '@playwright/test';
 import { desktopFixture, nativeCalls } from './desktop-413-fixture';
 
+for (const [name, mime] of [['Research.RAR', 'application/vnd.rar'], ['Research.tar', 'application/x-tar']]) {
+  test(`${name} offers external opening and download without fetching an inline preview`, async ({ page }) => {
+    await desktopFixture(page, { files: [{ name, file_ext: name.split('.')[1].toLowerCase(), mime_type: mime, type: 'archive' }] });
+    await page.goto('/');
+    await page.getByText(name, { exact: true }).dblclick();
+    const viewer = page.getByRole('dialog');
+    await expect(viewer.getByText('Preview not supported in app.', { exact: true })).toBeVisible();
+    await expect(viewer.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
+    for (const command of ['cmd_list_archive_contents', 'cmd_open_archive_batch', 'cmd_get_preview', 'cmd_get_display_preview', 'cmd_open_file_externally']) {
+      expect(await nativeCalls(page, command)).toHaveLength(0);
+    }
+    await viewer.getByRole('button', { name: 'Open with External App' }).click();
+    await expect.poll(async () => (await nativeCalls(page, 'cmd_open_file_externally')).length).toBe(1);
+    expect(await nativeCalls(page, 'cmd_get_preview')).toHaveLength(1);
+  });
+}
+
 test('Extract All shares a download, continues after a damaged entry, and releases late output on close', async ({ page }) => {
   await desktopFixture(page, { files: [{ name: 'Research.zip', file_ext: 'zip', mime_type: 'application/zip', type: 'archive' }] });
   await page.goto('/');
