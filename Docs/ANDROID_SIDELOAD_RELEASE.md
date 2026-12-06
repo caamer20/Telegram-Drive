@@ -2,6 +2,8 @@
 
 Telegram Drive is distributed as a signed sideloaded Android application, not through Google Play. The same universal APK supports Android phones, tablets, Android TV, and Google TV.
 
+The commands below require the maintainer’s private checkout. Its JNI cache module and build, signing, test and Gradle SBOM scripts stay local and are absent from the desktop repository.
+
 ## Fixed application identity
 
 - Package name: `com.cameronamer.telegramdrive`
@@ -38,7 +40,7 @@ The packaging scripts fail closed if Android signing, updater signing, or the pi
 
 Status: all Android builds, artifact verification and installed-device acceptance for this tree are UNRUN. The desktop workflow is not Android verification. The version-line decision belongs to the owner; do not change shared desktop versions merely to follow this runbook.
 
-1. On the maintainer's private machine, use the reviewed release commit, Node 22, Rust 1.92, Java/Android SDK/NDK required by the local project, and the existing signing identity. Keep the generated Android project and all credentials outside outgoing Git commits. Choose the Android release version/code only after the owner decides the version line; verify the relevant inputs with `npm run android:version:check -- --tag vX.Y.Z` from `app/`.
+1. On the maintainer's private machine, use the reviewed release commit, Node 22, Rust 1.92, Java/Android SDK/NDK required by the local project, and the existing signing identity. Keep the generated Android project and all credentials outside outgoing Git commits. Choose the Android release version/code only after the owner decides the version line; verify the relevant inputs with `node scripts/verify-android-release-version.cjs --tag vX.Y.Z` from `app/`.
 2. Run the host gates in `TESTING.md`. In `app/`, run `npm ci`, `npm run build:verify`, then the established local Android generation/build command `npm run tauri -- android build`. Preserve the locally maintained Android configuration; no Android project is created in GitHub. Confirm universal APK/AAB and the four ABI-specific signed APK outputs exist before packaging.
 3. From `app/`, run `bash scripts/verify-android-artifacts.sh src-tauri/gen/android/app/build/outputs`. This checks Baseline Profile presence, all four ABIs and 16 KiB ELF/ZIP alignment. Run `bash scripts/package-android-release.sh` with the existing private signing environment and pinned `ANDROID_SIGNING_CERT_SHA256`. It verifies certificates and AAB signing, packages binaries, creates `SHA256SUMS`, and creates/signs `android-update.json`. Preserve the APK hash, versionCode, package name, update-manifest URL and source revision in the private acceptance log. Do not publish signing keys.
 4. On a dedicated device with the previous signed APK installed, sign in, activate an existing supporter recovery code, create a test folder and transfer queue, and record data/activation visibly before upgrade. Run `bash scripts/verify-android-upgrade.sh /private/path/previous.apk /private/path/current.apk` from `app/`. It checks matching certificates, increasing versionCode, in-place install and launch. It does **not** itself inspect application data or supporter state. After it finishes, check that the Telegram session, folder/queue, recovery code and active ad-free entitlement survived with no purchase prompt. Repeat on phone and TV. Any data/activation loss blocks publication.

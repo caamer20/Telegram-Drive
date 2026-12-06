@@ -107,7 +107,10 @@ pub mod file_export;
 pub mod file_inventory;
 pub mod fmp4_remux;
 pub mod folder_layout;
-pub mod jni_cache;
+// The cache implementation is supplied only by the private checkout.
+#[rustfmt::skip]
+#[cfg(target_os = "android")]
+mod jni_cache;
 mod local_cors;
 pub(crate) mod local_search;
 pub mod mp4_utils;

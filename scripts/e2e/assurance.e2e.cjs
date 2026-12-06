@@ -85,28 +85,70 @@ test('the release gate checks the exact supporter contract with one authenticate
   assert.ok(requests.every(([method, url]) => method === 'GET' && url === '/health'));
 });
 
+// The source generator resolves manifests relative to its own file. Run the
+// unchanged CLI in a small offline checkout with real locked Cargo metadata.
+function sourceSbomFixture(t) {
+  const root = fixture(t);
+  const directory = path.join(root, 'artifacts');
+  const sbomPath = path.join(directory, 'telegram-drive-source-sbom.cdx.json');
+  const write = (name, contents) => {
+    const file = path.join(root, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents);
+  };
+  write('scripts/generate-sboms.cjs', fs.readFileSync(path.join(scripts, 'generate-sboms.cjs')));
+  write('rust-toolchain.toml', fs.readFileSync(path.join(scripts, '../rust-toolchain.toml')));
+  write('app/package.json', JSON.stringify({ version: '1.2.3' }));
+  for (const project of ['app', 'supporter-service']) {
+    write(`${project}/package-lock.json`, JSON.stringify({
+      lockfileVersion: 3, packages: { [`node_modules/${project}-fixture`]: { version: '2.3.4' } },
+    }));
+  }
+  const metadata = 'name = "native-fixture"\nversion = "0.1.0"\n';
+  write('app/src-tauri/Cargo.toml', '[package]\nedition = "2021"\n' + metadata);
+  write('app/src-tauri/Cargo.lock', 'version = 3\n\n[[package]]\n' + metadata);
+  write('app/src-tauri/src/lib.rs', '');
+  const generate = () => {
+    const result = spawnSync(process.execPath, ['scripts/generate-sboms.cjs', directory], {
+      cwd: root, encoding: 'utf8', timeout: 15_000,
+      env: { ...process.env, CARGO_NET_OFFLINE: 'true', CARGO_TARGET_DIR: path.join(root, 'target') },
+    });
+    assert.ifError(result.error);
+    return result;
+  };
+  return { root, directory, sbomPath, generate };
+}
+
 test('release artifacts pass through SBOM generation and an independently verified checksum manifest', t => {
-  const directory = fixture(t);
-  const report = path.join(directory, 'gradle-dependencies.txt');
-  fs.writeFileSync(report, '+--- androidx.core:core-ktx:1.12.0\n\\--- com.squareup.okhttp3:okhttp:4.11.0 -> 4.12.0\n');
-  const sbomPath = path.join(directory, 'artifacts', 'android-sbom.cdx.json');
-  success(run('generate-gradle-sbom.cjs', report, sbomPath));
+  const { root, directory, sbomPath, generate } = sourceSbomFixture(t);
+  success(generate());
   const sbom = JSON.parse(fs.readFileSync(sbomPath, 'utf8'));
   assert.equal(sbom.bomFormat, 'CycloneDX');
   assert.equal(sbom.specVersion, '1.5');
-  assert.equal(sbom.components.length, 2);
-  assert.ok(sbom.components.some(component => component.name === 'okhttp' && component.version === '4.12.0'));
+  assert.equal(sbom.metadata.component.version, '1.2.3');
+  assert.deepEqual(sbom.components.map(component => component.purl).sort(), [
+    'pkg:cargo/native-fixture@0.1.0', 'pkg:npm/app-fixture@2.3.4', 'pkg:npm/supporter-service-fixture@2.3.4',
+  ]);
+  const digest = crypto.createHash('sha256');
+  for (const file of ['app/package-lock.json', 'supporter-service/package-lock.json', 'app/src-tauri/Cargo.lock']) {
+    digest.update(fs.readFileSync(path.join(root, file)));
+  }
+  const property = sbom.metadata.properties.find(item => item.name === 'telegram-drive:source-lock-digest');
+  assert.equal(property.value, digest.digest('hex'));
 
+  fs.mkdirSync(path.join(directory, 'desktop'));
+  fs.writeFileSync(path.join(directory, 'desktop', 'bundle.bin'), 'synthetic desktop artifact');
   const manifest = path.join(directory, 'SHA256SUMS.txt');
   success(run('generate-checksums.cjs', directory, manifest));
   const contents = fs.readFileSync(manifest, 'utf8');
   const entries = contents.trim().split('\n');
-  assert.equal(entries.length, 2);
+  const names = new Set(['desktop/bundle.bin', path.basename(sbomPath)]);
+  assert.equal(entries.length, names.size);
   for (const entry of entries) {
     const match = /^([0-9a-f]{64})  (.+)$/.exec(entry);
     assert.ok(match, `Invalid checksum record: ${entry}`);
     const [, expected, name] = match;
-    assert.notEqual(name, 'SHA256SUMS.txt');
+    assert.ok(names.delete(name), `Unexpected or repeated checksum entry ${name}`);
     const actual = crypto.createHash('sha256').update(fs.readFileSync(path.join(directory, name))).digest('hex');
     assert.equal(actual, expected, `Checksum differs for ${name}`);
   }
@@ -114,13 +156,21 @@ test('release artifacts pass through SBOM generation and an independently verifi
   assert.equal(fs.readFileSync(manifest, 'utf8'), contents, 'Regeneration must not checksum the manifest itself.');
 });
 
-test('an empty dependency report fails without publishing an SBOM', t => {
-  const directory = fixture(t);
-  const report = path.join(directory, 'empty.txt');
-  const output = path.join(directory, 'sbom.json');
-  fs.writeFileSync(report, 'No resolved dependencies\n');
-  assert.notEqual(run('generate-gradle-sbom.cjs', report, output).status, 0);
-  assert.equal(fs.existsSync(output), false);
+test('missing lockfiles and unresolved native metadata fail without publishing an SBOM', t => {
+  for (const file of ['app/package-lock.json', 'supporter-service/package-lock.json', 'app/src-tauri/Cargo.lock']) {
+    const { root, sbomPath, generate } = sourceSbomFixture(t);
+    fs.unlinkSync(path.join(root, file));
+    const result = generate();
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(path.basename(file)), result.stderr);
+    assert.equal(fs.existsSync(sbomPath), false);
+  }
+  const { root, sbomPath, generate } = sourceSbomFixture(t);
+  fs.appendFileSync(path.join(root, 'app/src-tauri/Cargo.toml'), '\n[dependencies]\nmissing-fixture = { path = "../missing-fixture" }\n');
+  const unresolved = generate();
+  assert.equal(unresolved.status, 1, unresolved.stderr);
+  assert.match(unresolved.stderr, /missing-fixture/);
+  assert.equal(fs.existsSync(sbomPath), false);
 });
 
 test('an empty release directory fails without publishing a checksum manifest', t => {
@@ -197,7 +247,7 @@ test('the publication guard checks staged paths and staged additions in shared f
   assert.match(manifest.stderr, /AndroidManifest\.xml: Android manifest in staged changes/);
 });
 
-test('the Android publication guard inspects tracked files and every outgoing commit', t => {
+function publicationFixture(t) {
   const directory = fixture(t);
   const git = (...args) => {
     const result = spawnSync('git', ['-C', directory, '-c', 'user.name=E2E', '-c', 'user.email=e2e@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
@@ -212,6 +262,11 @@ test('the Android publication guard inspects tracked files and every outgoing co
   const check = (...args) => run('check-android-publication.cjs', '--repo', directory, '--review-file', review, ...args);
 
   git('init', '--quiet', '--initial-branch=main');
+  return { git, write, check };
+}
+
+test('the Android publication guard inspects tracked files and every outgoing commit', t => {
+  const { git, write, check } = publicationFixture(t);
   write('app/src/main.ts');
   write('app/src/services/androidTransferPolicy.ts');
   write('review.json', JSON.stringify({ pending_owner_review: ['app/src/services/androidTransferPolicy.ts'] }));
@@ -253,6 +308,112 @@ test('the Android publication guard inspects tracked files and every outgoing co
   const history = check('--range', `${published}..HEAD`);
   assert.notEqual(history.status, 0);
   assert.ok(history.stderr.includes(`Android manifest in ${forbiddenCommit}`), history.stderr);
+});
+
+test('strict publication allows historical private file deletions but blocks re-additions even if mistakenly permitted', t => {
+  const { git, write, check } = publicationFixture(t);
+  const privatePaths = [
+    'app/scripts/apply-android-overrides.cjs',
+    'app/scripts/backup-android-signing-key.sh',
+    'app/scripts/check-android-jni-contract.cjs',
+    'app/scripts/create-android-release-manifest.cjs',
+    'app/scripts/package-android-release.sh',
+    'app/scripts/run-android-emulator-tests.sh',
+    'app/scripts/test-android-resilience.sh',
+    'app/scripts/verify-android-artifacts.sh',
+    'app/scripts/verify-android-release-version.cjs',
+    'app/scripts/verify-android-upgrade.sh',
+    'app/src-tauri/src/jni_cache.rs',
+    'scripts/generate-gradle-sbom.cjs',
+  ];
+  write('review.json', JSON.stringify({ permitted_shared_files: privatePaths }));
+  for (const file of privatePaths) write(file);
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'historical private files');
+  const baseline = git('rev-parse', 'HEAD');
+  git('rm', '--quiet', ...privatePaths);
+  success(check('--strict', '--staged'));
+  git('commit', '--quiet', '-m', 'remove private files');
+  success(check('--strict', '--range', `${baseline}..HEAD`));
+
+  for (const file of privatePaths) write(file);
+  git('add', '.');
+  for (const mode of ['--staged', '--tracked-only']) {
+    const result = check('--strict', mode);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    for (const file of privatePaths) assert.ok(result.stderr.includes(file), result.stderr);
+  }
+  git('commit', '--quiet', '-m', 'restore private files');
+  const added = git('rev-parse', 'HEAD').slice(0, 12);
+  git('rm', '--quiet', ...privatePaths);
+  git('commit', '--quiet', '-m', 'remove private files again');
+  success(check('--strict', '--tracked-only'));
+  const history = check('--strict', '--range', `${baseline}..HEAD`);
+  assert.equal(history.status, 1, history.stdout + history.stderr);
+  for (const file of privatePaths) {
+    assert.ok(history.stderr.split('\n').some(line => line.includes(file) && line.includes(added)), history.stderr);
+  }
+});
+
+test('strict publication checks JNI additions inside permitted shared paths even after a revert', t => {
+  const { git, write, check } = publicationFixture(t);
+  const shim = 'app/src-tauri/src/android_security.rs';
+  write('review.json', JSON.stringify({ permitted_shared_files: [shim] }));
+  write(shim);
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'shared shim');
+  const baseline = git('rev-parse', 'HEAD');
+  success(check('--strict', '--range', `${baseline}..HEAD`));
+
+  write(shim, 'use jni::objects::GlobalRef;\n');
+  git('add', shim);
+  const staged = check('--strict', '--staged');
+  assert.equal(staged.status, 1, staged.stdout + staged.stderr);
+  assert.ok(staged.stderr.includes(`${shim}: added Android implementation in staged changes`), staged.stderr);
+  git('commit', '--quiet', '-m', 'add synthetic JNI marker');
+  const added = git('rev-parse', 'HEAD').slice(0, 12);
+  write(shim);
+  git('add', shim);
+  git('commit', '--quiet', '-m', 'restore shared shim');
+  success(check('--strict', '--tracked-only'));
+  const history = check('--strict', '--range', `${baseline}..HEAD`);
+  assert.equal(history.status, 1, history.stdout + history.stderr);
+  assert.ok(history.stderr.includes(`${shim}: added Android implementation in ${added}`), history.stderr);
+});
+
+test('strict publication rejects lookalike module gates and staged changes hidden by an unstaged correction', t => {
+  const { git, write, check } = publicationFixture(t);
+  const lib = 'app/src-tauri/src/lib.rs';
+  const declaration = 'pub mod jni_cache;';
+  const cfg = '#[cfg(target_os = "android")]\n';
+  const base = declaration + '\n';
+  const gated = '#[rustfmt::skip]\n' + cfg + 'mod jni_cache;\n';
+  write(lib, base);
+  git('add', lib);
+  git('commit', '--quiet', '-m', 'before module gate');
+  const baseline = git('rev-parse', 'HEAD');
+
+  for (const replacement of [
+    cfg + 'pub mod another_module;\n' + declaration,
+    cfg + 'pub mod jni_cache { pub fn synthetic() {} }',
+    '#[path = "redirect.rs"]\n' + cfg + declaration,
+  ]) {
+    write(lib, base.replace(declaration, replacement));
+    git('add', lib);
+    // A filesystem-only inspection now sees the intended edit, while the
+    // index still holds a different module, an inline body or a redirect.
+    write(lib, gated);
+    const staged = check('--strict', '--staged');
+    assert.equal(staged.status, 1, staged.stdout + staged.stderr);
+    assert.ok(staged.stderr.includes(`${lib}: added Android implementation in staged changes`), staged.stderr);
+  }
+  git('commit', '--quiet', '-m', 'synthetic redirect');
+  const added = git('rev-parse', 'HEAD').slice(0, 12);
+  git('add', lib);
+  git('commit', '--quiet', '-m', 'remove synthetic redirect');
+  const history = check('--strict', '--range', `${baseline}..HEAD`);
+  assert.equal(history.status, 1, history.stdout + history.stderr);
+  assert.ok(history.stderr.includes(`${lib}: added Android implementation in ${added}`), history.stderr);
 });
 
 test('bundle CLI records route costs and refuses missing or exceeded required route budgets', t => {

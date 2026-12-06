@@ -42,7 +42,7 @@ async function main() {
     if (!fs.statSync(path.join(root, name)).isFile()) throw new Error(`Missing release build input ${name}`);
   }
   console.log(`[preflight] Version ${version}, changelog, README and build inputs agree${heading === 'Unreleased' ? ' (local readiness; owner must finalize changelog before tag)' : ''}.`);
-  for (const [script, args] of [['check-baseline-expiry.cjs', ['--warn-days', '30']], ['check-test-policy.cjs', []], ['check-app-security.cjs', []], ['check-android-publication.cjs', ['--tracked-only']]]) {
+  for (const [script, args] of [['check-baseline-expiry.cjs', ['--warn-days', '30']], ['check-test-policy.cjs', []], ['check-app-security.cjs', []], ['check-android-publication.cjs', ['--tracked-only', '--strict']]]) {
     processCheck(process.execPath, [path.join(root, 'scripts', script), ...args]);
   }
   if (options.artifact) {

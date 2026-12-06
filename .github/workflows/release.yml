@@ -78,7 +78,7 @@ jobs:
           node scripts/check-rust-formatting.cjs
           node scripts/check-test-policy.cjs
           node scripts/check-app-security.cjs
-          node scripts/check-android-publication.cjs --tracked-only
+          node scripts/check-android-publication.cjs --tracked-only --strict
 
       - name: Install browser for end-to-end verification
         working-directory: app

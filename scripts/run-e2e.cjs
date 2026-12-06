@@ -10,7 +10,7 @@ const nativeSuite = process.platform === 'linux' && !process.env.DISPLAY
 const suites = [
   [process.execPath, ['scripts/check-test-policy.cjs']],
   [process.execPath, ['scripts/check-app-security.cjs']],
-  [process.execPath, ['scripts/check-android-publication.cjs']],
+  [process.execPath, ['scripts/check-android-publication.cjs', '--strict']],
   [process.execPath, ['scripts/e2e/assurance.e2e.cjs']],
   [process.execPath, ['scripts/e2e/packaged-startup.e2e.cjs']],
   [npm, ['run', 'test:e2e', '--prefix', 'app']],

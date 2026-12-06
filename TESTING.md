@@ -106,7 +106,7 @@ Browser fixtures do not prove the Tauri IPC bridge, OS credential stores, native
 
 Before a supported release, perform the relevant installed-app and device acceptance: sign in/out, switch accounts, upload/download/stream, restart/update without losing settings or activation, verify encrypted-file recovery, and exercise Android device flows. Keep the PayPal sandbox purchase/recovery/refund acceptance required by [the supporter contract](SUPPORTER_LICENSE_INVARIANTS.md) before payment-path or schema changes reach production. Never use production purchases, personal sessions, production D1, or real keychain entries as automated test fixtures.
 
-Android device/emulator verification stays local; Android source and test projects must not be published to GitHub. With the SDK/NDK configured and the required system images installed, create the universal debug JNI inputs and run a private emulator from `app/`:
+Device and emulator verification requires the maintainer’s private checkout and its local Android scripts. Never publish the Android source or test projects. With the SDK/NDK configured and the required system images installed, create the universal debug JNI inputs and run a private emulator from `app/`:
 
 ```sh
 npm run tauri -- android build --debug --target aarch64 armv7 i686 x86_64 --apk true --ci

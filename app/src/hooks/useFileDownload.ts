@@ -17,7 +17,7 @@ import { triggerHaptic } from '../services/feedback';
 import { isTransientNetworkError, restoreDownloadQueue, serializeDownloadQueue } from '../services/transferQueuePolicy';
 import { announceSupporterValueMoment } from '../services/supporterVisibility';
 import { userFacingError } from '../services/userFacingError';
-import { evaluateAndroidTransferPolicy, type AndroidTransferEnvironment } from '../services/androidTransferPolicy';
+import { evaluateAndroidTransferPolicy, type AndroidTransferEnvironment, type AndroidTransferGate } from '../services/androidTransferPolicy';
 import {
     clearTerminalTransfers,
     downloadItemToTransferRequest,
@@ -418,7 +418,7 @@ export function useFileDownload(
         if (isAndroidPlatform) {
             const environment = await invoke<AndroidTransferEnvironment>('cmd_get_android_transfer_environment').catch(() => null);
             if (!isCurrent() || !environment) return;
-            const gate = evaluateAndroidTransferPolicy(environment, settings, item.totalBytes ?? 0);
+            const gate: AndroidTransferGate = evaluateAndroidTransferPolicy(environment, settings, item.totalBytes ?? 0);
             if (!gate.allowed) {
                 setDownloadQueue(queue => queue.map(candidate => candidate.id === item.id ? {
                     ...candidate,

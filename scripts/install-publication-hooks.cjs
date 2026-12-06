@@ -21,7 +21,7 @@ function dispatch(hook, previous, args) {
   }
   if (fs.existsSync(previous) && (fs.statSync(previous).mode & 0o111)) run(previous, args);
   const checker = path.join(git('rev-parse', '--show-toplevel'), 'scripts/check-android-publication.cjs');
-  run(process.execPath, [checker, ...(push ? ['--pre-push', args[0]] : ['--staged'])]);
+  run(process.execPath, [checker, '--strict', ...(push ? ['--pre-push', args[0]] : ['--staged'])]);
 }
 
 function install() {

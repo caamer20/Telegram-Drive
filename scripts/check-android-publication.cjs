@@ -35,6 +35,9 @@ function paths(...parameters) {
 
 // Android project, build, source and signing material. Never publishable.
 const forbidden = [
+  [/^app\/src-tauri\/src\/jni_cache(?:\.rs$|\/)/i, 'private JNI cache'],
+  [/^app\/scripts\/[^/]*android[^/]*$/i, 'private Android tooling'],
+  [/^scripts\/generate-gradle-sbom\.cjs$/i, 'private Gradle tooling'],
   [/(^|\/)(build|settings)\.gradle(\.kts)?$/, 'Gradle build configuration'],
   [/(^|\/)gradle\.properties$/, 'Gradle properties'],
   [/(^|\/)gradlew(\.bat)?$/, 'Gradle wrapper'],
@@ -80,15 +83,32 @@ function inspectPaths(files, origin, changed) {
 // Path checks alone miss native/mobile changes inside shared files. Detect recognizable
 // additions without printing contents. A maintainer still reviews the complete outgoing diffs.
 const privateCode = /cmd_android_|android_library|android_video_upload|android-overrides|tauri\.android\.conf|(?:target_os\s*=\s*"android"|\bjni::|\bandroid\.(?:app|os|content)\.|Java_com_)/i;
+// TD-025 removed the private cache. Allow only the target guard in that
+// exact lib.rs transition (both full Git blob IDs), paired with deletion
+// of the cache. No other additions or later edits get this exception.
+const cacheRemoval = 'index 7222fabe67a18d0cbf0afce1b650d348c27a076f..d4a7146cbf0e57ab824ca83353670b88c6be8196 100644';
 function inspectDelta(diff, origin) {
   const options = [...diff, '--no-renames', '--diff-filter=ACMT'];
   inspectPaths(paths(...options, '--name-only', '-z', '--'), origin, true);
-  const patch = output(...options, '--no-ext-diff', '--no-textconv', '--unified=0', '--',
+  const patch = output(...options, '--no-ext-diff', '--no-textconv', '--full-index', '--unified=0', '--',
     'app/src', 'app/src-tauri', 'app/scripts', 'app/tests', 'app/vite.config.ts', 'app/package.json', '.github/workflows');
   let file = '';
+  let removingCache = false;
+  let inHunk = false;
   for (const line of patch.split('\n')) {
-    if (line.startsWith('+++ ')) file = line.slice(4).replace(/^b\//, '');
-    else if (file && line.startsWith('+') && privateCode.test(line)) {
+    if (line.startsWith('diff --git ')) {
+      file = '';
+      inHunk = false;
+      removingCache = false;
+    } else if (!inHunk && line === cacheRemoval) {
+      removingCache = paths(...diff, '--no-renames', '--diff-filter=D', '--name-only', '-z',
+        '--', 'app/src-tauri/src/jni_cache.rs').includes('app/src-tauri/src/jni_cache.rs');
+    } else if (!inHunk && line.startsWith('+++ ')) {
+      file = line.slice(4).replace(/^b\//, '');
+    } else if (line.startsWith('@@ ')) {
+      inHunk = true;
+    } else if (file && line.startsWith('+') && privateCode.test(line)) {
+      if (removingCache && file === 'app/src-tauri/src/lib.rs' && line === '+#[cfg(target_os = "android")]') continue;
       problems.add(`${file}: added Android implementation in ${origin}`);
     }
   }

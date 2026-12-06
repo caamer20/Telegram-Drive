@@ -28,6 +28,11 @@ Error.html
 **/LatestError.html
 
 # Android local builds
+# Local build, signing and verification tools are never published.
+/app/scripts/*android*
+/app/src-tauri/src/jni_cache.rs
+/app/src-tauri/src/jni_cache/
+/scripts/generate-gradle-sbom.cjs
 /android/
 /app/src-tauri/gen/android/
 *.apk
