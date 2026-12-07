@@ -16,7 +16,7 @@ Organize, transfer, preview, stream, sync, and share the files you keep in Saved
 [![oosmetrics](https://api.oosmetrics.com/api/v1/badge/achievement/029fb97b-a54a-4566-a1eb-aa1a5039065d.svg)](https://oosmetrics.com/repo/caamer20/Telegram-Drive)
 [![oosmetrics](https://api.oosmetrics.com/api/v1/badge/achievement/2aa6f3f9-fd8a-4523-bd73-6625ee6a948a.svg)](https://oosmetrics.com/repo/caamer20/Telegram-Drive)
 
-[Download for desktop](https://github.com/caamer20/Telegram-Drive/releases/latest) · [Download Android 4.1.3](https://github.com/caamer20/Telegram-Drive/releases/tag/Androidv4.1.3) · [Product website](https://telegram-drive.com/) · [Changelog](CHANGELOG.md)
+[Download for desktop](https://github.com/caamer20/Telegram-Drive/releases/latest) · [Download Android 4.1.3](https://github.com/caamer20/Telegram-Drive/releases/tag/Androidv4.1.3) · [Product website](https://telegram-drive.com/) · [Cameron Amer](https://www.cameronamer.com) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -25,7 +25,7 @@ Organize, transfer, preview, stream, sync, and share the files you keep in Saved
 Telegram Drive turns Telegram's familiar file storage into a focused, desktop-style workspace. The app connects directly to Telegram with credentials you provide; it does not run a separate file-storage or relay service. Every application feature is available without payment.
 
 > [!IMPORTANT]
-> Telegram Drive is an independent project and is not affiliated with Telegram FZ-LLC. Files remain subject to Telegram's account, service, and per-file limits. Telegram Drive should not be treated as literally unlimited storage or as the only backup of important data.
+> Telegram Drive is an independent project and is not affiliated with Telegram FZ-LLC. Telegram provides unlimited cloud storage with no fixed total storage quota, subject to Telegram’s account, service, and rate limits. Telegram Drive caps each stored object at 2 GB. For larger desktop file uploads, it automatically splits the file into TDMP1 parts. Keep an independent backup of important files.
 
 ## Contents
 

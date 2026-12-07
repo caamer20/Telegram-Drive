@@ -477,6 +477,7 @@
         <div class="hero-actions">
           <a class="button primary" id="heroDownload" href="https://github.com/caamer20/Telegram-Drive/releases" target="_blank" rel="noopener noreferrer">Download latest release</a>
           <a class="button" href="https://github.com/caamer20/Telegram-Drive" target="_blank" rel="noopener noreferrer">Explore the source <span aria-hidden="true">↗</span></a>
+          <a class="button" href="https://www.cameronamer.com" target="_blank" rel="noopener noreferrer">Cameron Amer’s portfolio</a>
         </div>
         <p class="platform-line">Windows · macOS · Linux · Android 7+</p>
 
@@ -671,7 +672,7 @@
           <p class="section-lede">Desktop installers and signed Android sideload packages come from GitHub Releases.</p>
         </div>
         <div class="release-summary" aria-live="polite"><strong id="releaseTag">Latest release</strong><span id="releaseDate"></span></div>
-        <p class="fine-print">Before installing, compare your desktop download’s SHA-256 checksum with its entry in <a class="text-link" id="checksums" href="https://github.com/caamer20/Telegram-Drive/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a> from the same release. Install only if they match.</p>
+        <p class="fine-print">Before installing, compare your desktop download’s SHA-256 checksum with its entry in <a class="text-link" id="checksums" href="https://github.com/caamer20/Telegram-Drive/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a> from the same release. Install only if they match. For an unsigned desktop build, also verify its GitHub build attestation with <code>gh attestation verify ./ARTIFACT --repo caamer20/Telegram-Drive</code>, replacing <code>ARTIFACT</code> with the downloaded filename. Stop if verification fails.</p>
         <div class="download-grid" id="downloadGrid">
           <article class="download-card" data-platform="windows"><span class="download-label">Desktop</span><h3>Windows</h3><p>Windows 10 or 11 · x64</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases" target="_blank" rel="noopener noreferrer">View Windows download</a></div></article>
           <article class="download-card" data-platform="macos"><span class="download-label">Desktop</span><h3>macOS</h3><p>Apple silicon and Intel</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases" target="_blank" rel="noopener noreferrer">View macOS downloads</a></div></article>
@@ -686,7 +687,7 @@
         <div class="section-head center"><p class="eyebrow">Questions</p><h2>Before you install.</h2></div>
         <div class="faq">
           <details><summary>Where are my files stored?</summary><p>In your own Telegram account. Saved Messages acts as the home location and channels act as folders. Telegram-Drive does not operate a separate file-storage service.</p></details>
-          <details><summary>Is the storage unlimited?</summary><p>No. Storage and file handling follow Telegram’s account, service, and per-file limits. Telegram-Drive currently limits a Telegram object to roughly 2 GB, with slightly less available for encrypted files because of envelope overhead.</p></details>
+          <details><summary>Is the storage unlimited?</summary><p>Telegram provides unlimited cloud storage with no fixed total storage quota. Its account, service, and rate limits still apply. Telegram Drive caps each stored object at 2 GB, including encryption overhead. Larger desktop file uploads are automatically split into TDMP1 parts. Keep a separate backup of important files.</p></details>
           <details><summary>Does Folder Sync start automatically?</summary><p>No. Folder Sync is off by default and must be enabled explicitly in Settings. On Windows, macOS, and Linux, you can then map a local folder to a Telegram channel and choose how to resolve any conflicts.</p></details>
           <details><summary>Does the $5 license unlock features?</summary><p>No. Every feature is available in the free version. The lifetime supporter license only removes sponsor placements on activated supported Windows, macOS, Linux, or Android devices and helps fund development.</p></details>
           <details><summary>Do normal updates require reactivation?</summary><p>No. A verified device keeps its secure entitlement through normal application updates. Keep the recovery code for reinstalls or another eligible device; the license supports up to three supported Windows, macOS, Linux, or Android devices in total.</p></details>

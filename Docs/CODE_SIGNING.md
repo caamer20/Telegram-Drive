@@ -4,6 +4,20 @@ The release workflow signs and notarizes desktop builds when signing credentials
 
 Signing changes only the code signature. The bundle identifier `com.cameronamer.telegramdrive`, the updater key, the supporter credential service and account names, the entitlement token format, and the supporter service are not affected.
 
+## Verify an unsigned desktop download
+
+Download the installer and `SHA256SUMS.txt` from the same desktop release. On macOS run `shasum -a 256 ./ARTIFACT`, on Linux run `sha256sum ./ARTIFACT`, or on Windows run `Get-FileHash .\ARTIFACT -Algorithm SHA256`. Substitute the installer filename and compare the entire digest with its entry in the manifest.
+
+Use GitHub CLI to verify the build provenance against the release workflow and exact tag. Replace `ARTIFACT` with the filename and `TAG` with the matching release tag.
+
+```bash
+gh attestation verify ./ARTIFACT --repo caamer20/Telegram-Drive \
+  --signer-workflow caamer20/Telegram-Drive/.github/workflows/release.yml \
+  --source-ref refs/tags/TAG
+```
+
+Proceed only when the digest matches and the attestation verifies. OS publisher signing and macOS notarization have separate acceptance steps below.
+
 ## macOS: Developer ID and notarization
 
 Requires an Apple Developer Program membership.
