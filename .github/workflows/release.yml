@@ -58,8 +58,8 @@ jobs:
         working-directory: app
         run: npm run release:version:check -- --tag "$GITHUB_REF_NAME" --changelog ../CHANGELOG.md
 
-      - name: Exercise supporter release checks with loopback TLS
-        run: node --test --test-name-pattern="release gate checks the exact supporter contract" scripts/e2e/assurance.e2e.cjs
+      - name: Exercise supporter and signing release checks with local fixtures
+        run: node --test --test-name-pattern="release gate checks the exact supporter contract|Windows signing|SignPath|final Windows updater" scripts/e2e/assurance.e2e.cjs
 
       - name: Run read-only release preflight
         id: supporter
@@ -166,6 +166,7 @@ jobs:
   build-tauri:
     needs: [create-release, verify-release]
     permissions:
+      actions: read
       contents: write
     env:
       TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: ${{ needs.verify-release.outputs.supporter_origin }}
@@ -198,6 +199,8 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: ${{ runner.os == 'Windows' && '0' || '1' }}
 
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -246,27 +249,21 @@ jobs:
         shell: pwsh
         run: ./app/scripts/prepare-windows-runtime.ps1
 
-      - name: Prepare Tauri signing key
+      - name: Prepare Tauri updater key for the signing steps
+        id: updater-key
         shell: node {0}
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
-          const fs = require('fs');
+          const fs = require('node:fs');
           const key = process.env.KEY.trim();
-          // Tauri expects TAURI_SIGNING_PRIVATE_KEY to be base64-encoded.
-          // If the secret is raw key text, base64-encode it; otherwise pass through.
-          const b64 = key.startsWith('untrusted comment:')
-            ? Buffer.from(key).toString('base64')
-            : key;
-          fs.appendFileSync(process.env.GITHUB_ENV, `TAURI_SIGNING_PRIVATE_KEY=${b64}\n`);
+          const b64 = key.startsWith('untrusted comment:') ? Buffer.from(key).toString('base64') : key;
+          if (!b64 || /[\r\n]/.test(b64)) throw new Error('Expected a Tauri updater signing key');
+          console.log('::add-mask::' + b64);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'key=' + b64 + '\n');
 
-      # Platform code signing is applied only when its credentials exist in the
-      # repository. Without them the build is exactly what earlier releases
-      # shipped. A partly configured platform fails here instead of publishing
-      # a build that is signed but not notarized. See Docs/CODE_SIGNING.md.
-      - name: Configure platform code signing when credentials are provided
-        if: runner.os != 'Linux'
-        shell: node {0}
+      - name: Configure macOS signing
+        if: runner.os == 'macOS'
         env:
           MAC_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           MAC_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -274,70 +271,38 @@ jobs:
           MAC_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           MAC_API_KEY_ID: ${{ secrets.APPLE_API_KEY }}
           MAC_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          WIN_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          WIN_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          WIN_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          WIN_ENDPOINT: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
-          WIN_ACCOUNT: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
-          WIN_PROFILE: ${{ vars.AZURE_TRUSTED_SIGNING_PROFILE }}
-        run: |
-          const fs = require('fs');
-          const path = require('path');
-          const value = name => (process.env[name] || '').trim();
-          const exportEnv = (name, content) => {
-            if (/[\r\n]/.test(content)) throw new Error(`${name} must be a single line.`);
-            fs.appendFileSync(process.env.GITHUB_ENV, `${name}=${content}\n`);
-          };
-          function credentials(label, names) {
-            const present = names.filter(name => value(name));
-            if (present.length === 0) {
-              console.log(`::warning::${label} signing credentials are not configured; this build is not platform-signed.`);
-              return false;
-            }
-            if (present.length !== names.length) {
-              const missing = names.filter(name => !value(name)).join(', ');
-              throw new Error(`${label} signing is partly configured. Missing: ${missing}`);
-            }
-            return true;
-          }
-          if (process.platform === 'darwin') {
-            const names = ['MAC_CERTIFICATE', 'MAC_CERTIFICATE_PASSWORD', 'MAC_SIGNING_IDENTITY', 'MAC_API_ISSUER', 'MAC_API_KEY_ID', 'MAC_API_KEY_P8'];
-            if (credentials('macOS', names)) {
-              const keyPath = path.join(process.env.RUNNER_TEMP, `AuthKey_${value('MAC_API_KEY_ID')}.p8`);
-              fs.writeFileSync(keyPath, `${process.env.MAC_API_KEY_P8.trim()}\n`, { mode: 0o600 });
-              exportEnv('APPLE_CERTIFICATE', value('MAC_CERTIFICATE').replace(/\s+/g, ''));
-              exportEnv('APPLE_CERTIFICATE_PASSWORD', value('MAC_CERTIFICATE_PASSWORD'));
-              exportEnv('APPLE_SIGNING_IDENTITY', value('MAC_SIGNING_IDENTITY'));
-              exportEnv('APPLE_API_ISSUER', value('MAC_API_ISSUER'));
-              exportEnv('APPLE_API_KEY', value('MAC_API_KEY_ID'));
-              exportEnv('APPLE_API_KEY_PATH', keyPath);
-              exportEnv('PLATFORM_SIGNING', 'macos');
-            }
-          } else if (process.platform === 'win32') {
-            const names = ['WIN_CLIENT_ID', 'WIN_CLIENT_SECRET', 'WIN_TENANT_ID', 'WIN_ENDPOINT', 'WIN_ACCOUNT', 'WIN_PROFILE'];
-            if (credentials('Windows', names)) {
-              for (const name of ['WIN_ENDPOINT', 'WIN_ACCOUNT', 'WIN_PROFILE']) {
-                if (!/^[A-Za-z0-9:/._-]+$/.test(value(name))) throw new Error(`${name} contains unexpected characters.`);
-              }
-              const command = `artifact-signing-cli -e ${value('WIN_ENDPOINT')} -a ${value('WIN_ACCOUNT')} -c ${value('WIN_PROFILE')} -d "Telegram Drive" %1`;
-              fs.writeFileSync('app/src-tauri/tauri.signing.conf.json', JSON.stringify({ bundle: { windows: { signCommand: command } } }));
-              exportEnv('AZURE_CLIENT_ID', value('WIN_CLIENT_ID'));
-              exportEnv('AZURE_CLIENT_SECRET', value('WIN_CLIENT_SECRET'));
-              exportEnv('AZURE_TENANT_ID', value('WIN_TENANT_ID'));
-              exportEnv('SIGNING_ARGS', '--config src-tauri/tauri.signing.conf.json');
-              exportEnv('PLATFORM_SIGNING', 'windows');
-            }
-          }
+        run: node scripts/configure-platform-signing.cjs
 
-      - name: Install the Windows signing client
-        if: env.PLATFORM_SIGNING == 'windows'
+      - name: Select the Windows signing provider
+        if: runner.os == 'Windows'
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' && 'configured' || '' }}
+          SIGNPATH_ORG_ID: ${{ vars.SIGNPATH_ORG_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_POLICY_SLUG: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          SIGNPATH_APP_ARTIFACT_CONFIG: ${{ vars.SIGNPATH_APP_ARTIFACT_CONFIG }}
+          SIGNPATH_INSTALLER_ARTIFACT_CONFIG: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIG }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID != '' && 'configured' || '' }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET != '' && 'configured' || '' }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID != '' && 'configured' || '' }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TRUSTED_SIGNING_PROFILE: ${{ vars.AZURE_TRUSTED_SIGNING_PROFILE }}
+        run: node scripts/configure-platform-signing.cjs
+
+      - name: Install the Azure Artifact Signing client
+        if: env.WINDOWS_SIGNING_PROVIDER == 'azure'
         run: cargo install artifact-signing-cli --version 0.11.0 --locked
 
       - name: Build the app
+        if: env.WINDOWS_SIGNING_PROVIDER != 'signpath'
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ env.TAURI_SIGNING_PRIVATE_KEY }}
+          AZURE_CLIENT_ID: ${{ env.WINDOWS_SIGNING_PROVIDER == 'azure' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ env.WINDOWS_SIGNING_PROVIDER == 'azure' && secrets.AZURE_CLIENT_SECRET || '' }}
+          AZURE_TENANT_ID: ${{ env.WINDOWS_SIGNING_PROVIDER == 'azure' && secrets.AZURE_TENANT_ID || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.updater-key.outputs.key }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
@@ -347,6 +312,103 @@ jobs:
           projectPath: ./app
           includeUpdaterJson: true
           args: ${{ matrix.args }} ${{ env.SIGNING_ARGS }}
+
+      - name: Require a protected release tag on reviewed public source
+        id: signpath-source
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        shell: bash
+        env:
+          PRIVATE_REPOSITORY: ${{ toJSON(github.event.repository.private) }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = caamer20/Telegram-Drive
+          test "$PRIVATE_REPOSITORY" = false
+          test "$GITHUB_REF_TYPE" = tag && test "$GITHUB_REF_PROTECTED" = true
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          node scripts/release-tag-policy.cjs --tag "$GITHUB_REF_NAME" --app-root app --changelog CHANGELOG.md
+          echo "version=$(node -p 'require("./app/package.json").version')" >> "$GITHUB_OUTPUT"
+
+      - name: Build the Windows binary without bundling or publishing
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        working-directory: app
+        run: npm run tauri -- build --ci --no-bundle --config src-tauri/tauri.windows.release.conf.json -- --locked
+
+      - name: Prepare the NSIS-marked application and generated uninstaller
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        shell: pwsh
+        working-directory: app
+        env:
+          TD_SIGNPATH_PHASE: capture
+        run: |
+          npm run tauri -- bundle --ci --bundles nsis --no-sign --config src-tauri/tauri.windows.release.conf.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ../scripts/signpath-windows.ps1 -Action PreparePayloads
+
+      - name: Upload application and uninstaller for SignPath
+        id: upload-windows-app
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-app-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signpath-input/
+          if-no-files-found: error
+
+      - name: Sign application and uninstaller
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_APP_ARTIFACT_CONFIG }}
+          github-artifact-id: ${{ steps.upload-windows-app.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.signpath-source.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-app
+
+      - name: Bundle the signed payloads without rebuilding or patching them
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        shell: pwsh
+        working-directory: app
+        env:
+          TD_SIGNPATH_PHASE: reuse
+        run: |
+          ../scripts/signpath-windows.ps1 -Action InstallSignedApp
+          npm run tauri -- bundle --ci --bundles nsis --no-binary-patching --no-sign --config src-tauri/tauri.windows.release.conf.json
+
+      - name: Upload the outer NSIS installer for SignPath
+        id: upload-windows-installer
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/src-tauri/target/release/bundle/nsis/Telegram Drive_${{ steps.signpath-source.outputs.version }}_x64-setup.exe
+          if-no-files-found: error
+
+      - name: Sign the outer NSIS installer
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_INSTALLER_ARTIFACT_CONFIG }}
+          github-artifact-id: ${{ steps.upload-windows-installer.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.signpath-source.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-installer
+
+      - name: Verify the final signed installer and its extracted application
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        shell: pwsh
+        run: ./scripts/signpath-windows.ps1 -Action VerifySignedInstaller
 
       # A signing step that silently did nothing must not reach users.
       - name: Verify the macOS signature and notarization ticket
@@ -387,6 +449,27 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/smoke-windows-package.ps1
+
+      - name: Sign the verified installer for Tauri updates and upload the final files
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        working-directory: app
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.signpath-source.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.updater-key.outputs.key }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'signpath-release')
+          $inputFile = Get-Item -LiteralPath "src-tauri/target/release/bundle/nsis/Telegram Drive_$($env:APP_VERSION)_x64-setup.exe"
+          $setup = Join-Path $dir.FullName ($inputFile.Name.Replace(' ', '.'))
+          Copy-Item -LiteralPath $inputFile.FullName -Destination $setup
+          npm run tauri -- signer sign --app-version $env:APP_VERSION $setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $draft = gh release view $env:GITHUB_REF_NAME --json isDraft --jq .isDraft
+          if ($LASTEXITCODE -ne 0 -or $draft -ne 'true') { throw 'Expected a draft release' }
+          gh release upload $env:GITHUB_REF_NAME $setup "$setup.sig" --clobber
 
   build-arch:
     name: Build and verify Arch package
@@ -544,7 +627,19 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --dir release-assets --clobber
           rm -f release-assets/SHA256SUMS.txt release-assets/telegram-drive-source-sbom.cdx.json release-assets/provenance.sigstore.json release-assets/sbom-attestation.sigstore.json release-assets/arch-sbom-attestation.sigstore.json
           cp release-assurance/telegram-drive-source-sbom.cdx.json release-assets/
-          node scripts/generate-checksums.cjs release-assets release-assurance/SUBJECTS.sha256
+
+      - name: Verify final SignPath installer bytes and complete Windows updater entries
+        if: vars.SIGNPATH_ORG_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/finalize-windows-updater.cjs release-assets
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+          gh release upload "$GITHUB_REF_NAME" release-assets/latest.json --clobber
+
+      - name: Compute final attestation subjects
+        run: node scripts/generate-checksums.cjs release-assets release-assurance/SUBJECTS.sha256
 
       - name: Prepare the Arch package SBOM subject
         run: |

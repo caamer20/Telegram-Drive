@@ -1,3 +1,11 @@
+; NSIS supplies the complete generated uninstaller as %1 at compile time.
+; The second bundle embeds the exact file already approved for signing.
+!if "$%TD_SIGNPATH_PHASE%" == "capture"
+  !uninstfinalize `node -e "require('node:fs').copyFileSync(process.argv[1],process.argv[2])" "%1" "$%RUNNER_TEMP%/signpath-unsigned-uninstall.exe"` = 0
+!else if "$%TD_SIGNPATH_PHASE%" == "reuse"
+  !uninstfinalize `node -e "require('node:fs').copyFileSync(process.argv[1],process.argv[2])" "$%RUNNER_TEMP%/signpath-signed-app/uninstall.exe" "%1"` = 0
+!endif
+
 !macro NSIS_HOOK_POSTINSTALL
   SetRegView 64
   ClearErrors

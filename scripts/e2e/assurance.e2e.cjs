@@ -865,3 +865,246 @@ test('Rust hygiene rejects oversized stack buffers, poison unwraps, panic macros
   assert.match(failed.stderr, /^atomic_fs\.rs:1:.*todo!/m);
   success(run(cli));
 });
+
+test('Windows signing selects exactly one complete provider and keeps its credentials out of diagnostics', t => {
+  const root = fixture(t);
+  const azure = {
+    AZURE_CLIENT_ID: 'b486f5f1-fb83-44b5-a581-36a379464407',
+    AZURE_CLIENT_SECRET: 'fixture-azure-secret',
+    AZURE_TENANT_ID: '5dd69d31-36a5-4073-bb60-f8aa9eb6de76',
+    AZURE_TRUSTED_SIGNING_ENDPOINT: 'https://signing.example.invalid',
+    AZURE_TRUSTED_SIGNING_ACCOUNT: 'fixture-account',
+    AZURE_TRUSTED_SIGNING_PROFILE: 'fixture-profile',
+  };
+  const signpath = {
+    SIGNPATH_API_TOKEN: 'fixture-signpath-secret',
+    SIGNPATH_ORG_ID: '98406586-38c0-4cff-9d73-0d20c833256d',
+    SIGNPATH_PROJECT_SLUG: 'test-project',
+    SIGNPATH_POLICY_SLUG: 'test-policy',
+  };
+  function configure(inputs) {
+    const cwd = fs.mkdtempSync(path.join(root, 'runner-'));
+    fs.mkdirSync(path.join(cwd, 'app', 'src-tauri'), { recursive: true });
+    const envFile = path.join(cwd, 'github-env');
+    fs.writeFileSync(envFile, '');
+    const child = spawnSync(process.execPath, [path.join(scripts, 'configure-platform-signing.cjs')], {
+      cwd, encoding: 'utf8', timeout: 10_000,
+      env: { SystemRoot: process.env.SystemRoot || '', RUNNER_OS: 'Windows',
+        RUNNER_TEMP: cwd, GITHUB_WORKSPACE: cwd, GITHUB_ENV: envFile, ...inputs },
+    });
+    assert.ifError(child.error);
+    const diagnostics = child.stdout + child.stderr;
+    for (const secret of [azure.AZURE_CLIENT_SECRET, signpath.SIGNPATH_API_TOKEN]) {
+      assert.ok(!diagnostics.includes(secret), 'A signing credential was printed');
+    }
+    const settings = Object.fromEntries(fs.readFileSync(envFile, 'utf8').split(/\r?\n/).filter(Boolean).map(line => {
+      const equals = line.indexOf('=');
+      assert.ok(equals > 0, 'Malformed GitHub environment record');
+      return [line.slice(0, equals), line.slice(equals + 1)];
+    }));
+    return { child, settings, diagnostics, cwd };
+  }
+  const unsigned = configure({});
+  success(unsigned.child);
+  assert.match(unsigned.diagnostics, /::warning::/);
+  assert.notEqual(unsigned.settings.PLATFORM_SIGNING, 'windows');
+  for (const [provider, complete] of [['SignPath', signpath], ['Azure', azure]]) {
+    for (const field of Object.keys(complete)) {
+      const incomplete = { ...complete };
+      delete incomplete[field];
+      const result = configure(incomplete);
+      assert.notEqual(result.child.status, 0, provider + ' accepted a missing ' + field);
+      assert.notEqual(result.settings.PLATFORM_SIGNING, 'windows');
+    }
+  }
+  for (const mixture of [{ SIGNPATH_APP_ARTIFACT_CONFIG: 'custom-app' },
+    { SIGNPATH_INSTALLER_ARTIFACT_CONFIG: 'custom-installer' }, { ...signpath, ...azure }, { ...signpath, AZURE_CLIENT_ID: azure.AZURE_CLIENT_ID },
+    { ...azure, SIGNPATH_ORG_ID: signpath.SIGNPATH_ORG_ID }]) {
+    const result = configure(mixture);
+    assert.notEqual(result.child.status, 0, 'Configuration from both providers was accepted');
+    assert.notEqual(result.settings.PLATFORM_SIGNING, 'windows');
+  }
+  for (const [provider, inputs] of [['signpath', signpath], ['azure', azure]]) {
+    const { child, settings, cwd } = configure(inputs);
+    success(child);
+    assert.equal(settings.PLATFORM_SIGNING, 'windows');
+    assert.equal(settings.WINDOWS_SIGNING_PROVIDER, provider);
+    if (provider === 'azure') {
+      const args = settings.SIGNING_ARGS.match(/^--config (\S+)$/);
+      assert.ok(args, 'The fallback must pass its signing config to the bundler');
+      const config = JSON.parse(fs.readFileSync(path.join(cwd, 'app', args[1]), 'utf8'));
+      assert.match(config.bundle.windows.signCommand, /artifact-signing-cli.*%1/);
+    } else {
+      assert.equal(settings.SIGNPATH_APP_ARTIFACT_CONFIG, 'windows-app-exe');
+      assert.equal(settings.SIGNPATH_INSTALLER_ARTIFACT_CONFIG, 'windows-nsis-installer');
+    }
+  }
+  const overrides = { SIGNPATH_APP_ARTIFACT_CONFIG: 'custom-app', SIGNPATH_INSTALLER_ARTIFACT_CONFIG: 'custom-installer' };
+  const custom = configure({ ...signpath, ...overrides });
+  success(custom.child);
+  for (const [field, value] of Object.entries(overrides)) assert.equal(custom.settings[field], value);
+});
+
+
+test('SignPath release stages bind both signing requests to pinned artifact uploads in order (static workflow check)', () => {
+  const workflow = fs.readFileSync(path.join(scripts, '..', '.github', 'workflows', 'release.yml'), 'utf8');
+  const build = workflow.split(/^  build-tauri:\s*$/m)[1].split(/^  \S[^:]*:\s*$/m)[0];
+  const steps = build.split(/^      - /m).slice(1);
+  const submissions = steps.filter(step => /^\s*uses:\s*signpath\/github-action-submit-signing-request@/im.test(step));
+  assert.equal(submissions.length, 2, 'Expected an application signing request and an installer signing request');
+  const uploads = [];
+  for (const submission of submissions) {
+    assert.match(submission, /^\s*uses:\s*signpath\/github-action-submit-signing-request@[a-f0-9]{40}(?=\s|$)/im);
+    assert.match(submission, /^\s*if:.*WINDOWS_SIGNING_PROVIDER\s*==\s*'signpath'/m);
+    assert.match(submission, /^\s*api-token:\s*\$\{\{\s*secrets\.SIGNPATH_API_TOKEN\s*\}\}\s*$/m);
+    assert.match(submission, /^\s*wait-for-completion:\s*['"]?true['"]?\s*$/m);
+    const id = submission.match(/^\s*github-artifact-id:\s*\$\{\{\s*steps\.([\w-]+)\.outputs\.artifact-id\s*\}\}\s*$/m)?.[1];
+    assert.ok(id, 'Submit the artifact ID produced by this workflow run');
+    const upload = steps.find(step => new RegExp('^\\s*id:\\s*' + id + '\\s*$', 'm').test(step));
+    assert.ok(upload, 'Missing workflow artifact producer ' + id);
+    assert.match(upload, /^\s*uses:\s*actions\/upload-artifact@[a-f0-9]{40}(?=\s|$)/m);
+    assert.match(upload, /^\s*if:.*WINDOWS_SIGNING_PROVIDER\s*==\s*'signpath'/m);
+    uploads.push(upload);
+  }
+  const sequence = [uploads[0], submissions[0], uploads[1], submissions[1]].map(step => steps.indexOf(step));
+  assert.ok(sequence.every((i, n) => n === 0 || sequence[n - 1] < i), 'The installer must follow application signing');
+  assert.match(submissions[0], /artifact-configuration-slug:\s*\$\{\{\s*env\.SIGNPATH_APP_ARTIFACT_CONFIG\s*\}\}/);
+  assert.match(submissions[1], /artifact-configuration-slug:\s*\$\{\{\s*env\.SIGNPATH_INSTALLER_ARTIFACT_CONFIG\s*\}\}/);
+  function requireSteps(group, expressions) {
+    const body = group.join('\n');
+    for (const expression of expressions) assert.match(body, expression);
+  }
+  requireSteps(steps.slice(0, sequence[0]), [/--no-bundle\b/, /signpath-windows\.ps1\s+-Action\s+PreparePayloads/i]);
+  requireSteps(steps.slice(sequence[1] + 1, sequence[2]), [
+    /signpath-windows\.ps1\s+-Action\s+InstallSignedApp/i, /tauri(?:\s+--)?\s+bundle\b/, /--no-binary-patching\b/,
+  ]);
+  const afterSigning = steps.slice(sequence[3] + 1);
+  const verify = afterSigning.findIndex(step => /signpath-windows\.ps1\s+-Action\s+VerifySignedInstaller/i.test(step));
+  const sign = afterSigning.findIndex(step => /tauri(?:\s+--)?\s+signer\s+sign\b/.test(step));
+  const uploadFinal = afterSigning.findIndex(step => /gh\s+release\s+upload\b/.test(step));
+  const smoke = afterSigning.findIndex(step => step.includes('smoke-windows-package.ps1'));
+  assert.ok(verify >= 0 && sign >= 0 && smoke >= 0 && uploadFinal >= 0);
+  assert.ok(uploadFinal >= sign && uploadFinal >= verify && uploadFinal > smoke, 'Only verified final Windows assets may reach the draft');
+  assert.match(afterSigning[sign], /--app-version\s+\$env:APP_VERSION\s+\$setup\b/);
+  assert.match(afterSigning[uploadFinal], /gh release upload[^\n]*\$setup\s+["']\$setup\.sig["']/);
+  assert.ok(afterSigning.join('\n').indexOf('signer sign') < afterSigning.join('\n').indexOf('gh release upload'));
+  const ordinaryBuild = steps.find(step => /^\s*uses:\s*tauri-apps\/tauri-action@/m.test(step));
+  assert.match(ordinaryBuild, /^\s*if:.*WINDOWS_SIGNING_PROVIDER\s*!=\s*'signpath'/m,
+    'Unsigned draft assets must not be uploaded by tauri-action on the SignPath path');
+  assert.match(build, /^\s*if: env\.PLATFORM_SIGNING == 'windows'\s*$/m);
+  assert.match(build, /^\s*if: env\.PLATFORM_SIGNING == 'macos'\s*$/m);
+});
+
+
+test('SignPath installer verification and updater metadata precede independent draft release attestation (static workflow check)', () => {
+  const workflow = fs.readFileSync(path.join(scripts, '..', '.github', 'workflows', 'release.yml'), 'utf8');
+  const job = name => workflow.split('\n  ' + name + ':\n')[1].split(/^  \S[^:]*:\s*$/m)[0];
+  const build = job('build-tauri');
+  const configStep = build.split(/^      - /m).find(step => step.includes('configure-platform-signing.cjs') && step.includes("runner.os == 'Windows'"));
+  assert.ok(configStep, 'The workflow must run the tested configuration selector');
+  assert.match(configStep, /SIGNPATH_API_TOKEN:\s*\$\{\{\s*secrets\.SIGNPATH_API_TOKEN\s*!=\s*''\s*&&\s*'configured'\s*\|\|\s*''\s*\}\}/);
+  const directTokens = [...workflow.matchAll(/\$\{\{\s*secrets\.SIGNPATH_API_TOKEN\s*\}\}/g)];
+  assert.equal(directTokens.length, 2, 'Only the two SignPath submissions need the API token');
+  for (const name of ['SIGNPATH_ORG_ID', 'SIGNPATH_PROJECT_SLUG', 'SIGNPATH_POLICY_SLUG',
+    'SIGNPATH_APP_ARTIFACT_CONFIG', 'SIGNPATH_INSTALLER_ARTIFACT_CONFIG']) {
+    assert.ok(configStep.includes('vars.' + name), 'Missing SignPath repository variable ' + name);
+  }
+  assert.match(build, /MAC_API_KEY_ID:\s*\$\{\{\s*secrets\.APPLE_API_KEY\s*\}\}/);
+  const windows = fs.readFileSync(path.join(scripts, 'signpath-windows.ps1'), 'utf8');
+  assert.match(windows, /Get-AuthenticodeSignature/i);
+  assert.match(windows, /\.Status\s+-ne\s+'Valid'/i);
+  assert.match(windows, /TimeStamperCertificate/i);
+  assert.match(windows, /& \$sevenZip x\b.*app\.exe.*\$Installer/i);
+  assert.match(windows, /return Get-ExtractedFile \$Directory 'app\.exe'/i);
+  assert.match(windows, /Get-Signer \$signedSetup\b/);
+  assert.match(windows, /\$packagedApp = Read-SetupPayloads \$signedSetup \$scratch[\s\S]*?Get-Signer \$packagedApp\b/);
+  assert.match(windows, /Assert-SameFile \$packagedApp \(Join-Path \$signedAppDir 'app\.exe'\)/);
+  assert.match(windows, /Assert-SameFile \$signedSetup \$setup\b/);
+  const assurance = job('release-assurance');
+  const download = assurance.indexOf('gh release download');
+  const finalize = assurance.indexOf('finalize-windows-updater.cjs');
+  const digest = assurance.indexOf('generate-checksums.cjs');
+  const provenance = assurance.indexOf('uses: actions/attest@');
+  assert.ok(download >= 0 && download < finalize && finalize < digest && digest < provenance,
+    'Read final draft assets and write the final Windows updater entry before checksums and attestations');
+});
+
+
+test('final Windows updater verifies installer bytes and version before it replaces the Windows entries', t => {
+  const cwd = fixture(t);
+  const repository = 'caamer20/Telegram-Drive';
+  const tag = 'v4.6.0-rc.1';
+  const base = 'https://github.com/' + repository + '/releases/download/' + tag + '/';
+  const assets = path.join(cwd, 'release-assets');
+  const filename = 'Telegram.Drive_4.6.0_x64-setup.exe';
+  const installer = path.join(assets, filename);
+  const index = path.join(assets, 'latest.json');
+  // Generated using the locked Tauri CLI, literal installer bytes below, and
+  // a disposable key. Both signatures are valid for their stated versions.
+  const publicKey = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNBRjQ1RUI5QTMxMkM1QjQKUldTMHhSS2p1VjcwT2l0RERkdXJEclN6ajdQYTBQN2F0Um1uekd0by9NZ3NWbUFtcURVNjF6MWUK';
+  const signature = 'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMHhSS2p1VjcwT3ZPRmV4MnJtZTFvVTIyWGMzZFphVm14T2l2YjBTTjQwL29Lek02Wk1lVW5oaGJudjR2N0QvcXJPa2tCdTN6d1NTb2tPbkJ1U1NEUHRSRTJrWGRXRkE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzY3NTgyCWZpbGU6VGVsZWdyYW0uRHJpdmVfNC42LjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjQuNi4wCmZ6ZkkxdVdqeHkyN1ZkeHhKQ3NTcUh6aEU1ZFpZeExCQ0x5dUdhTFdpZjhTd25yeExUYkZaRXlBQlE1enNJZGV5ODBCbW9zVUxlSmo2MlRkZG5LRkNnPT0K';
+  const oldVersionSignature = 'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMHhSS2p1VjcwT21JUUdtTUJFOThpN24xajFpUGZiK2I2UFcxYUdWVkQ0dmlSOEhOd1R6SzVUUHo0eGRYcmoxVldtSE8rcm51bGVLS21PWllraWFxVDFaR0t3alF5ZGdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzY3NTgyCWZpbGU6VGVsZWdyYW0uRHJpdmVfNC42LjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjQuNS45CngreGZOME9oVkkrREEzUnEyVk9iS0EyWk1KVFJONXdnenZqejMyUzV1a1lKdW5HSStvVFB3N3cyV1FVKzZEeFh0RUdUM3VEWjhRbmMvTzZHMHVtbUFRPT0K';
+  const installerBytes = Buffer.from('Synthetic Windows installer after Authenticode signing.\n');
+  const originalComment = Buffer.from(signature, 'base64').toString('utf8');
+  const changedComment = originalComment.replace(/trusted comment: timestamp:\d+/, 'trusted comment: timestamp:1');
+  assert.notEqual(originalComment, changedComment);
+  fs.mkdirSync(assets);
+  fs.mkdirSync(path.join(cwd, 'app/src-tauri'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, 'app/package.json'), JSON.stringify({ version: '4.6.0' }));
+  fs.writeFileSync(path.join(cwd, 'app/src-tauri/Cargo.toml'), '[package]\nname = "app"\nversion = "4.6.0"\n');
+  const configureKey = pubkey => fs.writeFileSync(path.join(cwd, 'app/src-tauri/tauri.conf.json'), JSON.stringify({
+    productName: 'Telegram Drive', version: '4.6.0', plugins: { updater: { pubkey } },
+  }));
+  configureKey(publicKey);
+  fs.writeFileSync(path.join(cwd, 'CHANGELOG.md'), '## [4.6.0]\n\nInstaller signing rehearsal.\n');
+  const entry = name => ({ url: base + name, signature: 'fixture-platform-signature' });
+  const unix = { 'darwin-x86_64': entry('Telegram.Drive_x64.app.tar.gz'),
+    'darwin-aarch64': entry('Telegram.Drive_aarch64.app.tar.gz'), 'linux-x86_64': entry('Telegram.Drive_amd64.AppImage') };
+  const staleWindows = { url: base + 'obsolete-setup.exe', signature: 'obsolete-sidecar' };
+  const original = { version: '4.6.0', notes: 'Retain reviewed release notes.', pub_date: '2026-12-08T12:00:00Z',
+    platforms: { ...unix, 'windows-x86_64': staleWindows, 'windows-x86_64-nsis': staleWindows } };
+  const before = JSON.stringify(original);
+  fs.writeFileSync(index, before);
+  const finalize = () => spawnSync(process.execPath, [path.join(scripts, 'finalize-windows-updater.cjs'), 'release-assets'], {
+    cwd, encoding: 'utf8', timeout: 10_000, env: { SystemRoot: process.env.SystemRoot || '',
+      GITHUB_REF_NAME: tag, GITHUB_REPOSITORY: repository },
+  });
+  function reject(description, expectedIndex = before) {
+    const attempt = finalize();
+    assert.ifError(attempt.error);
+    assert.notEqual(attempt.status, 0, description);
+    assert.equal(fs.readFileSync(index, 'utf8'), expectedIndex);
+  }
+  for (const [payload, sidecar] of [[Buffer.concat([installerBytes, Buffer.from('changed')]), signature],
+    [installerBytes, oldVersionSignature], [installerBytes, Buffer.from(changedComment).toString('base64')],
+    [installerBytes, 'broken-signature']]) {
+    fs.writeFileSync(installer, payload);
+    fs.writeFileSync(installer + '.sig', sidecar);
+    reject('A mismatched installer/version signature was accepted');
+  }
+  fs.writeFileSync(installer, installerBytes);
+  fs.writeFileSync(installer + '.sig', signature);
+  const otherKey = Buffer.from(publicKey, 'base64').toString('utf8').trim().split('\n');
+  const packet = Buffer.from(otherKey[1], 'base64');
+  packet[packet.length - 1] ^= 1;
+  otherKey[1] = packet.toString('base64');
+  configureKey(Buffer.from(otherKey.join('\n') + '\n').toString('base64'));
+  reject('A different ed25519 key with the same key ID was accepted');
+  configureKey(publicKey);
+  const alternate = path.join(assets, 'other-x64-setup.exe');
+  fs.writeFileSync(alternate, installerBytes);
+  reject('Two candidate installers were accepted');
+  fs.unlinkSync(alternate);
+  const incomplete = JSON.parse(before);
+  delete incomplete.platforms['linux-x86_64'];
+  fs.writeFileSync(index, JSON.stringify(incomplete));
+  reject('A partial Unix updater index was accepted', JSON.stringify(incomplete));
+  fs.writeFileSync(index, before);
+  const last = finalize();
+  assert.ifError(last.error);
+  success(last);
+  const windows = { url: base + filename, signature };
+  assert.deepEqual(JSON.parse(fs.readFileSync(index, 'utf8')), {
+    ...original, platforms: { ...unix, 'windows-x86_64': windows, 'windows-x86_64-nsis': windows },
+  });
+});

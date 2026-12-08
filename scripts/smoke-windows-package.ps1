@@ -15,6 +15,16 @@ foreach ($installer in $installers) {
     if ($installation.ExitCode -ne 0) { throw "Installer failed: $($installation.ExitCode)" }
     $applications = @(Get-ChildItem -Path $installRoot -Filter '*.exe' -File | Where-Object { $_.Name -notmatch 'uninstall|vc_redist' })
     if ($applications.Count -ne 1) { throw "Expected one installed application, found $($applications.Count)" }
+    if ($env:WINDOWS_SIGNING_PROVIDER -eq 'signpath') {
+      $signedDir = Join-Path $env:RUNNER_TEMP 'signpath-signed-app'
+      foreach ($name in @('app.exe', 'uninstall.exe')) {
+        $installed = Join-Path $installRoot $name
+        $expected = Join-Path $signedDir $name
+        if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) {
+          throw "Installed $name differs from the verified SignPath payload."
+        }
+      }
+    }
     $token = & node -e 'process.stdout.write("0" + require("node:crypto").randomBytes(16).toString("hex").slice(1))'
     if ($LASTEXITCODE -ne 0) { throw 'Could not generate private smoke nonce.' }
     & node (Join-Path $PSScriptRoot 'packaged-startup-smoke.cjs') --disposable-user --executable $applications[0].FullName --run-token $token --expected-bundle-type nsis
