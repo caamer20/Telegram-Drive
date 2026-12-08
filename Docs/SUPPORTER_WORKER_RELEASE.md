@@ -1,6 +1,12 @@
 # Supporter Worker release record
 
-## Source revision reviewed on 2026-11-23
+## Production deployment verified on 2026-12-08 UTC
+
+The maintainer verified the production deployment from [the reviewed Worker source](https://github.com/caamer20/Telegram-Drive/tree/e548fe84c0fe84b8b140768117ac56ddf5aa8136/supporter-service). Its source SHA-256 was `7fa57b7f1ece46450974c4dd1197a245d6a289ecb22eb6d66635ec7d7fbd5aa3`. The migration ledger contained `0001_initial.sql` and `0002_webhook_recovery.sql` in order. A private pre-migration export was restored and verified.
+
+The public health contract retained the existing Ed25519 verification key, one-time $5.00 USD lifetime price, three-device allowance and terms dated 2026-08-11. Verification included the production deployment and required secret names. Private recovery and provider details remain with the service operator. An installed-client refresh and ad suppression check remains separate from the HTTP contract.
+
+## Historical source revision reviewed on 2026-11-23
 
 | Field | Recorded value |
 | --- | --- |
@@ -12,7 +18,7 @@
 | Running JavaScript | SHA-256 `577ca6f8f7b67cd26f2eb17f8219c974052d89e434e86f68197d1db9a8b06eb1`, exactly reproduced from `6e927309a46e550fd62cf611680e545a3e57198d`. |
 | Production schema | The service maintainer verified the applied migration ledger and schema independently. Consult the operational release record before any Worker rollout. |
 
-The version of the service included with desktop baseline `913c3cd9ff7a26faf54c0e28900de59b99acb6d8` has only migration 0001. Its source fingerprint is `55c33f8a307923aa6be9b262ce0c30c9260cf81fcea83e47027bc718beccd858`. Use the authoritative service revision above when preparing the webhook recovery rollout.
+The version of the service included with desktop baseline `913c3cd9ff7a26faf54c0e28900de59b99acb6d8` has only migration 0001. Its source fingerprint is `55c33f8a307923aa6be9b262ce0c30c9260cf81fcea83e47027bc718beccd858`. The deployed revision for webhook recovery appears in the December 8 production record above.
 
 ### Reproduce the source revision
 
