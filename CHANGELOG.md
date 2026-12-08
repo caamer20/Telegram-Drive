@@ -2,6 +2,14 @@
 
 - Export selected files or a ready offline pack to a directory you own. Each copied file has a size and SHA-256 digest. Open the manifest from the sign-in screen to check and read local copies.
 - Recover a protected file from its original encrypted bytes with the appropriate passphrase or separate recovery bundle. Interrupted downloads resume from a verified prefix.
+- Desktop uploads automatically split local files into resumable TDMP1 parts when their stored size exceeds 2 GB (2,000,000,000 bytes). The library shows one file. Seek across parts in supported media and download a copy verified against its full SHA-256 digest.
+- Use **Add account** to sign in to another Telegram account. The account switcher keeps each account’s library, vault and transfer queue separate. Switching locks the outgoing vault.
+- Under **Duplicate uploads**, choose to skip an identical unencrypted file or **Copy on Telegram** to add it to another folder. Both options use a SHA-256 match within the current account.
+- Move encrypted files between folders and give a vault-unlocked file a private display name on this device. Enable **Read protected files while unlocked** to let trusted WebDAV clients read compatible protected files stored as a single Telegram document. The app decrypts them in memory. Locking the vault revokes those reads.
+- Use the standalone `td` CLI to list, search, upload and download ordinary files through the desktop app’s local REST API.
+- Restrict transfer staging to a private directory, authenticate the local proxy bridge, and tighten loopback origin checks and archive extraction limits. Encrypted uploads verify the full source before resuming.
+- The supporter service can retry interrupted payment notifications and reconcile refunds or reversals that arrive before the purchase is recorded. The one-time $5.00 USD lifetime ad-free license includes recovery by code and supports up to three active devices.
+- The project uses `GPL-3.0-only`. This version removes the UnRAR library. Download RAR archives to open them externally. ZIP and 7z archives support in-app extraction.
 
 ## [4.5.0] - Local candidate
 
