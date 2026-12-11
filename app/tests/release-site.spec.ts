@@ -66,8 +66,14 @@ for (const unavailable of [true, false]) {
     const { errors, remote, updateRequests } = await visit(page, unavailable ? null : { ...manifest, version: '../invalid' });
     expect(remote).toEqual([]);
     await expect.poll(() => updateRequests.length).toBe(1);
-    await expect(page.locator('#releaseTag')).toHaveText('Latest release');
-    await expect(page.locator('[data-platform="windows"] a').first()).toHaveAttribute('href', releases);
+    await expect(page.locator('#releaseTag')).toHaveText('Latest stable desktop release');
+    for (const platform of ['windows', 'macos', 'linux']) {
+      const fallback = page.locator(`[data-platform="${platform}"] a`);
+      await expect(fallback).toHaveCount(1);
+      await expect(fallback).toHaveAttribute('href', releases + '/latest');
+    }
+    await expect(page.locator('#checksums')).toHaveAttribute('href', releases + '/latest/download/SHA256SUMS.txt');
+    await expect(page.locator('[data-platform="android"] a')).toHaveAttribute('href', releases + '/tag/Androidv4.1.3');
     await expect(page.locator('#download')).not.toContainText('Checking GitHub');
     expect(errors).toEqual([]);
   });
