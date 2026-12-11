@@ -1639,8 +1639,8 @@ fn sync_finishes_an_interrupted_upload_after_restart_without_downloading_it_agai
     // Both uploads reached Telegram, but the engine stopped before it could
     // read a.txt's message back. b.txt was verified.
     let recorded = app.ok(json!({"command":"sync_record","results":[
-        {"relativePath":"a.txt","action":"upload","success":true,"messageId":31},
-        {"relativePath":"b.txt","action":"upload","success":true,"messageId":32},
+        {"relativePath":"a.txt","action":"upload","success":true,"messageId":31,"publicationProof":{"messageId":31,"documentId":9031,"storedSize":800}},
+        {"relativePath":"b.txt","action":"upload","success":true,"messageId":32,"publicationProof":{"messageId":32,"documentId":9032,"storedSize":15}},
     ],"uploadedFiles":[telegram_file(32, Some("b.txt"), "b.txt", 15)]}));
     assert_eq!(recorded, json!({"journaledUploads":2,"verifiedUploads":1}));
     let states = app.ok(json!({"command":"sync_state","pairId":pair}));
@@ -1704,6 +1704,70 @@ fn sync_finishes_an_interrupted_upload_after_restart_without_downloading_it_agai
 }
 
 #[test]
+fn sync_restart_refuses_replaced_and_unproven_upload_receipts_without_touching_either_copy() {
+    for (protected, changed_size, proven, missing) in [
+        (false, false, true, false),
+        (false, true, true, false),
+        (true, false, true, false),
+        (true, true, true, false),
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, false, true, true),
+    ] {
+        let fixture = Fixture::new();
+        let folder = sync_folder(&fixture);
+        std::fs::write(folder.join("receipt.txt"), b"original local contents").unwrap();
+        let mut app = Backend::start(&fixture.0);
+        app.ok(json!({"command":"database"}));
+        let pair = app.ok(json!({"command":"sync_seed_pair","folder":"library"}))["pairId"]
+            .as_i64()
+            .unwrap();
+        app.ok(json!({"command":"sync_cycle","pairId":pair,"remoteFiles":[]}));
+        let mut result =
+            json!({"relativePath":"receipt.txt","action":"upload","success":true,"messageId":31});
+        let stored_size = if protected { 800 } else { 23 };
+        if proven {
+            result["publicationProof"] =
+                json!({"messageId":31,"documentId":9031,"storedSize":stored_size});
+        }
+        app.ok(json!({"command":"sync_record","results":[result],"uploadedFiles":[]}));
+        app.stop();
+        let mut replacement = telegram_file(
+            31,
+            Some(if protected {
+                "opaque.tdenc"
+            } else {
+                "receipt.txt"
+            }),
+            if protected { "TDENC2" } else { "receipt.txt" },
+            stored_size + u64::from(changed_size),
+        );
+        if proven {
+            replacement["mediaId"] = json!(99_999);
+        }
+        let remote = if missing {
+            json!([])
+        } else {
+            json!([replacement])
+        };
+        let mut app = Backend::start(&fixture.0);
+        let plan = app.ok(json!({"command":"sync_cycle","pairId":pair,"remoteFiles":remote}));
+        assert_eq!(
+            planned(&plan),
+            planned_pairs(&[("receipt.txt", "conflict")]),
+            "{plan}"
+        );
+        assert!(plan["baselined"].as_array().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read(folder.join("receipt.txt")).unwrap(),
+            b"original local contents"
+        );
+        assert!(sync_states(&mut app, pair).contains(&("receipt.txt".into(), "conflict".into())));
+        app.stop();
+    }
+}
+
+#[test]
 fn incremental_sync_scanning_reuses_recorded_hashes_and_still_sees_real_changes() {
     let fixture = Fixture::new();
     let folder = sync_folder(&fixture);
@@ -1729,9 +1793,9 @@ fn incremental_sync_scanning_reuses_recorded_hashes_and_still_sees_real_changes(
         telegram_file(53, Some("two.txt"), "two.txt", 19),
     ]);
     app.ok(json!({"command":"sync_record","results":[
-        {"relativePath":"one.txt","action":"upload","success":true,"messageId":51},
-        {"relativePath":"three.txt","action":"upload","success":true,"messageId":52},
-        {"relativePath":"two.txt","action":"upload","success":true,"messageId":53},
+        {"relativePath":"one.txt","action":"upload","success":true,"messageId":51,"publicationProof":{"messageId":51,"documentId":9051,"storedSize":19}},
+        {"relativePath":"three.txt","action":"upload","success":true,"messageId":52,"publicationProof":{"messageId":52,"documentId":9052,"storedSize":21}},
+        {"relativePath":"two.txt","action":"upload","success":true,"messageId":53,"publicationProof":{"messageId":53,"documentId":9053,"storedSize":19}},
     ],"uploadedFiles":remote}));
     app.stop();
 
@@ -1789,7 +1853,7 @@ fn incremental_sync_scanning_reuses_recorded_hashes_and_still_sees_real_changes(
     );
     assert!(planned(&plan).contains(&("fresh.txt".into(), "upload".into())));
     app.ok(json!({"command":"sync_record","results":[
-        {"relativePath":"fresh.txt","action":"upload","success":true,"messageId":54},
+        {"relativePath":"fresh.txt","action":"upload","success":true,"messageId":54,"publicationProof":{"messageId":54,"documentId":9054,"storedSize":12}},
     ],"uploadedFiles":[telegram_file(54, Some("fresh.txt"), "fresh.txt", 12)]}));
     let states = app.ok(json!({"command":"sync_state","pairId":pair}));
     let fresh = states
@@ -1825,7 +1889,7 @@ fn sync_refuses_a_mass_deletion_and_never_plans_from_it() {
     let results: Vec<Value> = names
         .iter()
         .enumerate()
-        .map(|(index, name)| json!({"relativePath":name,"action":"upload","success":true,"messageId":61 + index as i32}))
+        .map(|(index, name)| json!({"relativePath":name,"action":"upload","success":true,"messageId":61 + index as i32,"publicationProof":{"messageId":61 + index as i32,"documentId":9061 + index as i64,"storedSize":5}}))
         .collect();
     app.ok(json!({"command":"sync_record","results":results,"uploadedFiles":remote}));
 

@@ -163,6 +163,8 @@ pub struct TransferJob {
     pub url: Option<String>,
     pub folder_id: Option<i64>,
     pub message_id: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) publication_proof: Option<crate::upload_publication::PublicationProof>,
     // Stored in this job's existing SQLite claim transaction before the first send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) publication_random_id: Option<NonZeroI64>,
@@ -1042,7 +1044,9 @@ impl TransferEngine {
             self.video_controls.notify_waiters();
         }
         if self.is_current_owner(job) {
-            let _ = self.app.emit("transfer-upserted", job);
+            let mut visible = job.clone();
+            visible.publication_proof = None;
+            let _ = self.app.emit("transfer-upserted", &visible);
         }
         self.changes.notify_waiters();
     }
@@ -1601,8 +1605,10 @@ impl TransferEngine {
                 .await?;
             crate::scheduled_publication::checkpoint::settle(leaf).await
         };
-        let (result, shortcut) =
-            crate::upload_publication::track_copy(self.clone(), &job, reconcile).await;
+        let ((result, shortcut), publication_proof) = crate::upload_publication::capture_proof(
+            crate::upload_publication::track_copy(self.clone(), &job, reconcile),
+        )
+        .await;
 
         // Honor a server reply even when pause or cancellation wins the
         // local checkpoint race. Never attribute a late reply to a new owner.
@@ -1631,6 +1637,10 @@ impl TransferEngine {
                 Ok(response) => {
                     // Successful publication wins over a late pause/cancel race.
                     current.apply_success(&response);
+                    if job.sync_path.is_some() {
+                        current.publication_proof = publication_proof
+                            .filter(|proof| Some(proof.message_id) == current.message_id);
+                    }
                     if current.status == TransferStatus::Completed {
                         if let Some(done) = shortcut {
                             current.transferred_bytes = 0;
@@ -1756,6 +1766,7 @@ impl TransferEngine {
                 url: request.url,
                 folder_id: request.folder_id,
                 message_id: request.message_id,
+                publication_proof: None,
                 publication_random_id: None,
                 publication_replay: false,
                 strict_publication: false,
@@ -2465,6 +2476,7 @@ fn protected_activity_metadata(job: &TransferJob) -> bool {
 fn activity_projection(job: &TransferJob) -> TransferJob {
     let mut projected = job.clone();
     projected.publication_random_id = None;
+    projected.publication_proof = None;
     projected.scheduled_post = None;
     if protected_activity_metadata(job) {
         // The queue keeps its retry inputs privately. Activity receives no

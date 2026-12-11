@@ -42,6 +42,8 @@ pub struct ExecutionResult {
     pub message_id: Option<i32>,
     #[serde(default)]
     pub local_hash: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub(crate) publication_proof: Option<crate::upload_publication::PublicationProof>,
 }
 
 fn safe_local_path(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
@@ -340,41 +342,46 @@ async fn upload(
         return Ok(UploadedFile {
             message_id,
             protected,
+            publication_proof: job.publication_proof,
         });
     }
 
-    let message_id = with_flood_wait(app, account, || {
-        commands::fs::upload_local_file(
-            commands::fs::LocalUpload {
-                path: path.clone(),
-                transfer_id: Some(transfer_id.clone()),
-                sync_path: Some(relative_path.to_string()),
-                options: commands::fs::UploadOptions {
-                    folder_id: Some(pair.channel_id),
-                    protection_mode: protection_mode.clone(),
-                    prompt_token: None,
-                    protect_metadata: Some(true),
-                    video_upload_mode: Some("file".to_string()),
-                    video_filename_caption: None,
-                    dedup_mode: None,
+    let (message_id, publication_proof) =
+        crate::upload_publication::capture_proof(with_flood_wait(app, account, || {
+            commands::fs::upload_local_file(
+                commands::fs::LocalUpload {
+                    path: path.clone(),
+                    transfer_id: Some(transfer_id.clone()),
+                    sync_path: Some(relative_path.to_string()),
+                    options: commands::fs::UploadOptions {
+                        folder_id: Some(pair.channel_id),
+                        protection_mode: protection_mode.clone(),
+                        prompt_token: None,
+                        protect_metadata: Some(true),
+                        video_upload_mode: Some("file".to_string()),
+                        video_filename_caption: None,
+                        dedup_mode: None,
+                    },
                 },
-            },
-            commands::fs::TransferContext::from_app(app),
-            Some(account.owner.to_string()),
-        )
-    })
-    .await?;
+                commands::fs::TransferContext::from_app(app),
+                Some(account.owner.to_string()),
+            )
+        }))
+        .await;
+    let message_id = message_id?;
     let message_id = message_id
         .parse::<i32>()
         .map_err(|_| "Upload succeeded but Telegram did not return its message id".to_string())?;
     Ok(UploadedFile {
         message_id,
         protected,
+        publication_proof,
     })
 }
 
 struct UploadedFile {
     message_id: i32,
+    publication_proof: Option<crate::upload_publication::PublicationProof>,
     /// The file was uploaded as an encrypted envelope.
     protected: bool,
 }
@@ -750,6 +757,7 @@ pub async fn execute(
         }
         .to_string();
         let mut uploaded_message_id = None;
+        let mut uploaded_proof = None;
         let mut downloaded_hash = None;
         let precondition = account.validate().and_then(|_| {
             if *app.state::<SyncEngine>().subscribe_shutdown()?.borrow() {
@@ -784,6 +792,7 @@ pub async fn execute(
                                                 Ok(UploadedFile {
                                                     message_id,
                                                     protected,
+                                                    publication_proof,
                                                 }) => {
                                                     let verify_path = local_path.clone();
                                                     let current_hash =
@@ -812,6 +821,7 @@ pub async fn execute(
                                                             Ok(()) => {
                                                                 uploaded_message_id =
                                                                     Some(message_id);
+                                                                uploaded_proof = publication_proof;
                                                                 // Recorded now, not after
                                                                 // the whole batch: if the
                                                                 // engine stops before then,
@@ -820,8 +830,12 @@ pub async fn execute(
                                                                 // this file.
                                                                 if let Err(error) =
                                                                     super::journal_upload(
-                                                                        db, pair.id, &path, &local,
+                                                                        db,
+                                                                        pair.id,
+                                                                        &path,
+                                                                        &local,
                                                                         message_id,
+                                                                        uploaded_proof.as_ref(),
                                                                     )
                                                                     .await
                                                                 {
@@ -972,6 +986,7 @@ pub async fn execute(
             detail,
             message_id: uploaded_message_id,
             local_hash: downloaded_hash,
+            publication_proof: uploaded_proof,
         };
         let _ = app.emit("sync-operation", &result);
         results.push(result);

@@ -881,6 +881,7 @@ pub(crate) async fn scan_local(
                 file_size: metadata.len(),
                 modified_at,
                 message_id: None,
+                publication_identity: None,
             };
             if previous.is_some_and(|previous| previous.hash == tree_entry.hash)
                 && !metadata_matches
@@ -1099,6 +1100,12 @@ fn remote_tree_entry(file: &RemoteFile, relative_path: String) -> TreeEntry {
         file_size: file.plaintext_size.unwrap_or(file.file_size),
         modified_at: Some(file.edited_at.unwrap_or(file.created_at)),
         message_id: Some(file.message_id),
+        publication_identity: crate::upload_publication::PublicationProof {
+            message_id: file.message_id,
+            document_id: file.media_id,
+            stored_size: file.file_size,
+        }
+        .identity(),
     }
 }
 
@@ -1710,6 +1717,11 @@ pub(crate) async fn prepare_reconciliation(
     // last stopped, then record files an adopting mapping already shares.
     let mut baselined =
         planner::resume_interrupted_uploads(&local, &remote, &mut synced, &collisions);
+    for (path, previous) in &synced {
+        if previous.sync_status == "conflict" {
+            state.status(path, "conflict");
+        }
+    }
     if pair.preferences.adopt_matching_files {
         baselined.extend(planner::adopt_matching_files(
             &local,
@@ -1822,7 +1834,12 @@ pub(crate) async fn journal_uploads(
         else {
             continue;
         };
-        state.receipt(&result.relative_path, local_entry, message_id);
+        state.receipt(
+            &result.relative_path,
+            local_entry,
+            message_id,
+            result.publication_proof.as_ref(),
+        );
         uploads.push((result.relative_path.clone(), message_id));
     }
     state.commit(db).await?;
@@ -1837,11 +1854,12 @@ pub(crate) async fn journal_upload(
     relative_path: &str,
     local_entry: &TreeEntry,
     message_id: i32,
+    proof: Option<&crate::upload_publication::PublicationProof>,
 ) -> Result<(), String> {
     // Each published message needs a durable receipt before the executor
     // advances or deletes a previous version.
     let mut state = StateBatch::new(pair_id);
-    state.receipt(relative_path, local_entry, message_id);
+    state.receipt(relative_path, local_entry, message_id, proof);
     state.commit(db).await
 }
 
@@ -1901,7 +1919,19 @@ pub(crate) async fn record_results(
             // guarantees the next cycle sees another local change.
             "upload" => {
                 if let Some(remote_entry) = uploaded.get(path) {
-                    state.put(path, local.get(path), Some(remote_entry), "synced");
+                    let valid = result.publication_proof.as_ref().is_some_and(|proof| {
+                        proof.message_id == remote_entry.message_id.unwrap_or_default()
+                            && proof.identity().is_some_and(|identity| {
+                                Some(identity) == remote_entry.publication_identity
+                            })
+                    });
+                    // A read-back cannot supply the identity missing from the
+                    // publication response: the media may already be replaced.
+                    if valid {
+                        state.put(path, local.get(path), Some(remote_entry), "synced");
+                    } else {
+                        state.status(path, "conflict");
+                    }
                 }
             }
             "download" => {

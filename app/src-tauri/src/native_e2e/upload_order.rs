@@ -136,12 +136,16 @@ pub(super) async fn publish(driver: &mut Driver, request: &Value) -> Result<Valu
         job.publication_replay,
         operation,
     );
+    let operation = crate::upload_publication::capture_proof(operation);
     let drive = async { tokio::join!(biased; hub.with_strict_order(operation), events) };
-    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), drive)
+    let ((result, proof), ()) = tokio::time::timeout(std::time::Duration::from_secs(10), drive)
         .await
         .map_err(|_| "Fixture timed out waiting for the original or replacement connection")?;
     match result {
-        Ok(receipt) => job.apply_success(&receipt.to_string()),
+        Ok(receipt) => {
+            job.apply_success(&receipt.to_string());
+            job.publication_proof = proof.filter(|proof| Some(proof.message_id) == job.message_id);
+        }
         // Simulate elapsed backoff without extending the CI wall-clock time.
         Err(error) => apply_failure(&mut job, error, 0),
     }

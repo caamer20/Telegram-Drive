@@ -5731,7 +5731,7 @@ impl Driver {
                             "path": query.read::<String, _>(0).map_err(error)?,
                             "status": query.read::<String, _>(1).map_err(error)?,
                             "messageId": query.read::<Option<i64>, _>(2).map_err(error)?,
-                            "remoteHashRecorded": query.read::<Option<String>, _>(3).map_err(error)?.is_some_and(|hash| !hash.is_empty()),
+                            "remoteHashRecorded": query.read::<Option<String>, _>(3).map_err(error)?.is_some_and(|hash| hash.starts_with("v2:")),
                             "localMtimeRecorded": query.read::<Option<i64>, _>(4).map_err(error)?.is_some(),
                             "fileSize": query.read::<i64, _>(5).map_err(error)?,
                         }));

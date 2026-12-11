@@ -71,10 +71,19 @@ impl StateBatch {
         }));
     }
 
-    pub fn receipt(&mut self, path: &str, local: &TreeEntry, id: i32) {
+    pub fn receipt(
+        &mut self,
+        path: &str,
+        local: &TreeEntry,
+        id: i32,
+        proof: Option<&crate::upload_publication::PublicationProof>,
+    ) {
         let mut remote = local.clone();
         remote.message_id = Some(id);
-        remote.hash.clear();
+        remote.hash = proof
+            .filter(|proof| proof.message_id == id)
+            .and_then(|proof| proof.identity())
+            .unwrap_or_default();
         self.put(path, Some(local), Some(&remote), "syncing");
     }
 

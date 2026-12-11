@@ -13,6 +13,8 @@ pub struct TreeEntry {
     pub file_size: u64,
     pub modified_at: Option<i64>,
     pub message_id: Option<i32>,
+    #[serde(skip)]
+    pub(crate) publication_identity: Option<String>,
 }
 
 pub type FileTree = BTreeMap<String, TreeEntry>;
@@ -223,10 +225,9 @@ pub fn adopt_matching_files(
 }
 
 /// An upload is journaled as `syncing` with its Telegram message id before the
-/// uploaded message's fingerprint is known. If the engine stopped before that
-/// final step, finish it here: the file is unchanged locally and the same
-/// message is still at that path, so it is our own upload rather than a remote
-/// edit that would have to be downloaded again. Returns the completed paths.
+/// uploaded message's fingerprint is known. Resume only with the document
+/// identity captured from the original publication response. Legacy receipts
+/// and replaced messages require explicit conflict recovery.
 pub fn resume_interrupted_uploads(
     local: &FileTree,
     remote: &FileTree,
@@ -244,11 +245,19 @@ pub fn resume_interrupted_uploads(
         let (Some(local_entry), Some(remote_entry)) =
             (local.get(relative_path), remote.get(relative_path))
         else {
+            previous.sync_status = "conflict".into();
             continue;
         };
-        if remote_entry.message_id != previous.message_id
+        if previous
+            .remote_hash
+            .as_deref()
+            .filter(|hash| hash.starts_with("receipt:"))
+            .is_none()
+            || previous.remote_hash != remote_entry.publication_identity
+            || remote_entry.message_id != previous.message_id
             || previous.local_hash.as_deref() != Some(local_entry.hash.as_str())
         {
+            previous.sync_status = "conflict".into();
             continue;
         }
         previous.remote_hash = Some(remote_entry.hash.clone());

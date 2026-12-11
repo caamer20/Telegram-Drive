@@ -173,7 +173,35 @@ fn channel(listener: TcpListener) -> Vec<(String, i64, i32)> {
                 pts: 1,
                 pts_count: 1,
                 date: 1,
-                media: None,
+                media: (attempt == 5).then(|| {
+                    tl::types::MessageMediaDocument {
+                        nopremium: false,
+                        spoiler: false,
+                        video: false,
+                        round: false,
+                        voice: false,
+                        document: Some(
+                            tl::types::Document {
+                                id: 9902,
+                                access_hash: 1,
+                                file_reference: vec![],
+                                date: 1,
+                                mime_type: "application/octet-stream".into(),
+                                size: 800,
+                                thumbs: None,
+                                video_thumbs: None,
+                                dc_id: 2,
+                                attributes: vec![],
+                            }
+                            .into(),
+                        ),
+                        alt_documents: None,
+                        video_cover: None,
+                        video_timestamp: None,
+                        ttl_seconds: None,
+                    }
+                    .into()
+                }),
                 entities: None,
                 ttl_period: None,
             }
@@ -249,7 +277,12 @@ pub(super) fn verify_reconnect_publication() {
     assert_eq!(app.ok(claim()), json!(["second"]));
     let mut second = publish("second");
     second["protected"] = json!(true);
-    assert_eq!(app.ok(second)["messageId"], 702);
+    let protected = app.ok(second);
+    assert_eq!(protected["messageId"], 702);
+    assert_eq!(
+        protected["publicationProof"],
+        json!({"messageId":702,"documentId":9902,"storedSize":800})
+    );
     for (id, expected) in [
         ("same", 703),
         ("early", 704),

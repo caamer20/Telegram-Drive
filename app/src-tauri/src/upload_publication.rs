@@ -5,7 +5,62 @@ use grammers_client::{
 };
 use grammers_session::types::{PeerId, PeerRef};
 use grammers_tl_types as tl;
-use std::{cell::Cell, future::Future, num::NonZeroI64, path::Path};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    num::NonZeroI64,
+    path::Path,
+};
+
+/// Identity supplied by the publication response, before any later lookup.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PublicationProof {
+    pub message_id: i32,
+    pub document_id: i64,
+    pub stored_size: u64,
+}
+
+impl PublicationProof {
+    pub(crate) fn identity(&self) -> Option<String> {
+        (self.message_id > 0 && self.document_id != 0)
+            .then(|| format!("receipt:{}:{}", self.document_id, self.stored_size))
+    }
+}
+
+tokio::task_local! {
+    static PUBLICATION_PROOF: RefCell<Option<PublicationProof>>;
+}
+
+pub(crate) async fn capture_proof<F: Future>(work: F) -> (F::Output, Option<PublicationProof>) {
+    PUBLICATION_PROOF
+        .scope(RefCell::new(None), async {
+            let result = work.await;
+            let proof = PUBLICATION_PROOF.with(|slot| slot.borrow_mut().take());
+            (result, proof)
+        })
+        .await
+}
+
+fn capture_media(message_id: i32, media: Option<&tl::enums::MessageMedia>) {
+    let Some(tl::enums::MessageMedia::Document(media)) = media else {
+        return;
+    };
+    let Some(tl::enums::Document::Document(document)) = media.document.as_ref() else {
+        return;
+    };
+    let Ok(stored_size) = u64::try_from(document.size) else {
+        return;
+    };
+    let proof = PublicationProof {
+        message_id,
+        document_id: document.id,
+        stored_size,
+    };
+    if proof.identity().is_some() {
+        let _ = PUBLICATION_PROOF.try_with(|slot| *slot.borrow_mut() = Some(proof));
+    }
+}
 
 /// The queued transport returns only the message identity from the receipt.
 #[cfg(desktop)]
@@ -149,7 +204,17 @@ pub(crate) async fn send(
         return client
             .send_message(peer, InputMessage::new().text(caption).media(media))
             .await
-            .map(|sent| sent.id())
+            .map(|sent| {
+                if let Some(grammers_client::types::Media::Document(document)) = sent.media() {
+                    let proof = PublicationProof {
+                        message_id: sent.id(),
+                        document_id: document.id(),
+                        stored_size: document.size() as u64,
+                    };
+                    let _ = PUBLICATION_PROOF.try_with(|slot| *slot.borrow_mut() = Some(proof));
+                }
+                sent.id()
+            })
             .map_err(crate::commands::utils::map_error);
     };
     #[cfg(desktop)]
@@ -235,7 +300,10 @@ where
     // A short sent-message is the direct RPC acknowledgement. For bundles use
     // the exact random-ID mapping: unrelated updates can arrive in the same result.
     let updates = match response {
-        tl::enums::Updates::UpdateShortSentMessage(reply) if reply.id > 0 => return Ok(reply.id),
+        tl::enums::Updates::UpdateShortSentMessage(reply) if reply.id > 0 => {
+            capture_media(reply.id, reply.media.as_ref());
+            return Ok(reply.id);
+        }
         tl::enums::Updates::Updates(reply) => reply.updates,
         tl::enums::Updates::Combined(reply) => reply.updates,
         tl::enums::Updates::UpdateShort(reply) => vec![reply.update],
@@ -289,6 +357,20 @@ where
         matches!(message, tl::enums::Message::Message(message) if message.id == id && PeerId::from(&message.peer_id) == destination)
     }) {
         return Err("Telegram has not confirmed the final channel post for this video. Retry the same transfer.".into());
+    }
+    if !scheduled {
+        for update in &updates {
+            let message = match update {
+                tl::enums::Update::NewMessage(update) => &update.message,
+                tl::enums::Update::NewChannelMessage(update) => &update.message,
+                _ => continue,
+            };
+            if let tl::enums::Message::Message(message) = message {
+                if message.id == id && PeerId::from(&message.peer_id) == destination {
+                    capture_media(id, message.media.as_ref());
+                }
+            }
+        }
     }
     Ok(id)
 }

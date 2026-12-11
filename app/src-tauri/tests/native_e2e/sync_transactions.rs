@@ -100,8 +100,8 @@ fn sync_baselines_roll_back_as_a_batch_and_retry_on_restart() {
 fn sync_receipts_and_verified_results_never_commit_a_partial_batch() {
     let (fixture, mut app, pair, files) = setup(2);
     let receipts = json!({"command":"sync_record","results":[
-        {"relativePath":"1.txt","action":"upload","success":true,"messageId":1},
-        {"relativePath":"2.txt","action":"upload","success":true,"messageId":2}
+        {"relativePath":"1.txt","action":"upload","success":true,"messageId":1,"publicationProof":{"messageId":1,"documentId":9001,"storedSize":9}},
+        {"relativePath":"2.txt","action":"upload","success":true,"messageId":2,"publicationProof":{"messageId":2,"documentId":9002,"storedSize":9}}
     ], "uploadedFiles":files});
     app.ok(plan(pair, &[]));
     exec(&fixture, FAIL_INSERT);
