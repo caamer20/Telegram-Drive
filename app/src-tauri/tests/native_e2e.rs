@@ -2589,7 +2589,18 @@ async fn rest_api_routes_authenticate_and_reach_their_own_handlers() {
             operations += 1;
         }
     }
-    assert_eq!(operations, 20, "the contract covers every route");
+    assert_eq!(operations, 21, "the contract covers every route");
+    let batch = client
+        .post(format!("{url}/api/v1/upload-batches"))
+        .header("X-API-Key", key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(batch.status(), 200);
+    assert_eq!(batch.headers()["cache-control"], "no-store");
+    let response = batch.json::<Value>().await.unwrap();
+    assert_eq!(response["token"].as_str().unwrap().len(), 64);
+    assert_eq!(response["expires_in_seconds"], 86_400);
     app.stop();
 }
 
