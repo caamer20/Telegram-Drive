@@ -41,12 +41,16 @@ td dupes
 ```
 
 - `ls` and `search` cover all folders by default. Use `home` for Saved Messages. File uploads, downloads and deletions default to Saved Messages.
-- CLI uploads add no encryption. Keep the same desktop account selected throughout a batch. Recursive upload sends individual regular files into one folder without recreating the directory tree. It skips symbolic links. With `--json`, the array includes only confirmed uploads. An interrupted upload may have partially succeeded. Check the destination before retrying.
+- CLI uploads add no encryption. Recursive upload first requests an opaque account-bound batch. The server refuses subsequent files after an account switch, switch back, server restart or 24-hour expiry. Older servers without batch support refuse recursive uploads. Review confirmed files before restarting a refused batch. Recursive upload sends individual regular files into one folder without recreating the directory tree. It skips symbolic links. With `--json`, the array includes only confirmed uploads. An interrupted upload may have partially succeeded. Check the destination before retrying.
 - A download creates a new file and reports its byte count and a SHA-256 digest computed locally over the received bytes. It refuses to replace an existing destination.
 - `td rm 123 --folder 456` immediately deletes message 123 in folder 456. Check the selected desktop account, folder and message ID first. The cleanup grace period does not apply.
 - Add `--json` for scripting. Exit codes are `0` for success, `2` for invalid input, `3` for authentication failure and `4` for a request or transfer failure.
 
 The CLI uses the same routes and encrypted-file restrictions as other REST clients. It is built separately from the desktop app.
+
+For an independently known digest, use `td download MESSAGE_ID DEST --sha256 HEX_DIGEST`. The CLI verifies all received bytes before publishing the new destination. A mismatch exits with status 4, removes its private temporary file and preserves any existing destination. The digest printed without this option describes received bytes and does not independently establish their expected content.
+
+Recursive uploads use authenticated `POST /api/v1/upload-batches` to obtain a random token, then send it as `X-Upload-Batch` on each `POST /api/v1/files`. Keep it private. Tokens are scoped to this server instance and account generation and are never persisted. A stale or invalid batch returns HTTP 409 `ACCOUNT_CHANGED` before staging data. Ordinary single-file v1 clients retain their existing behavior. The server admits at most 256 live batches and expires them after 24 hours.
 
 ## Authentication
 

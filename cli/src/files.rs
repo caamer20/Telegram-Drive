@@ -137,6 +137,7 @@ pub(crate) fn publish(
     mut tmp: NamedTempFile,
     dest: &Path,
     id: i32,
+    expected_digest: Option<&str>,
 ) -> Result<Value> {
     let expected = response.content_length();
     let mut bytes = 0u64;
@@ -157,10 +158,16 @@ pub(crate) fn publish(
     if expected.is_some_and(|length| length != bytes) {
         return Err(failed("Incomplete download"));
     }
+    let digest = format!("{:x}", hash.finalize());
+    if expected_digest.is_some_and(|expected| expected != digest) {
+        return Err(failed(
+            "Download SHA-256 does not match the expected digest",
+        ));
+    }
     tmp.as_file()
         .sync_all()
         .map_err(|_| failed("Cannot flush download"))?;
     tmp.persist_noclobber(dest)
         .map_err(|_| invalid("Cannot publish download to a new file"))?;
-    Ok(json!({"message_id":id,"bytes":bytes,"sha256":format!("{:x}",hash.finalize())}))
+    Ok(json!({"message_id":id,"bytes":bytes,"sha256":digest}))
 }

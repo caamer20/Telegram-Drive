@@ -421,3 +421,69 @@ fn profile_transition_refuses_settings_sync_before_any_backup_side_effect() {
     assert_eq!(app.ok(action("credential")), "legacy-api-hash");
     app.stop();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recursive_rest_upload_batch_is_revoked_by_switch_back_and_server_restart() {
+    let (fixture, _) = install_legacy();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(action("boot"));
+    let api =
+        app.ok(json!({"command":"start_api","integrationProfile":true,"key":"batch-fixture"}));
+    let url = api["url"].as_str().unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let batch = client
+        .post(format!("{url}/api/v1/upload-batches"))
+        .header("X-API-Key", "batch-fixture")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(batch.status(), 200);
+    let token = batch.json::<Value>().await.unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(token.len(), 64);
+    app.ok(action("begin"));
+    app.ok(action("save_credential"));
+    app.ok(targeted("authenticate", "202"));
+    for owner in ["202", "101"] {
+        if owner == "101" {
+            app.ok(targeted("switch", "101"));
+        }
+        let response = client
+            .post(format!("{url}/api/v1/files"))
+            .header("X-API-Key", "batch-fixture")
+            .header("X-Upload-Batch", &token)
+            .header("content-type", "multipart/form-data; boundary=probe")
+            .body("--probe--\r\n")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 409);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"]["code"],
+            "ACCOUNT_CHANGED"
+        );
+    }
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(action("boot"));
+    let api =
+        app.ok(json!({"command":"start_api","integrationProfile":true,"key":"batch-fixture"}));
+    let url = api["url"].as_str().unwrap();
+    let response = client
+        .post(format!("{url}/api/v1/files"))
+        .header("X-API-Key", "batch-fixture")
+        .header("X-Upload-Batch", token)
+        .header("content-type", "multipart/form-data; boundary=probe")
+        .body("--probe--\r\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    app.stop();
+}

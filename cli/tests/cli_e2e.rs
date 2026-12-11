@@ -12,6 +12,7 @@ const KEY: &str = "fixture-only-sensitive-value";
 struct Request {
     line: String,
     key: Option<String>,
+    batch: Option<String>,
     body: Vec<u8>,
 }
 
@@ -24,6 +25,7 @@ fn receive(mut stream: &TcpStream) -> Request {
     reader.read_line(&mut first).unwrap();
     let mut size = 0;
     let mut key = None;
+    let mut batch = None;
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
@@ -32,6 +34,7 @@ fn receive(mut stream: &TcpStream) -> Request {
         };
         match name.to_ascii_lowercase().as_str() {
             "x-api-key" => key = Some(value.trim().to_owned()),
+            "x-upload-batch" => batch = Some(value.trim().to_owned()),
             "content-length" => size = value.trim().parse().unwrap(),
             _ => {}
         }
@@ -41,6 +44,7 @@ fn receive(mut stream: &TcpStream) -> Request {
     Request {
         line: first.trim_end().strip_suffix(" HTTP/1.1").unwrap().into(),
         key,
+        batch,
         body,
     }
 }
@@ -151,6 +155,7 @@ fn api(req: &Request) -> Vec<u8> {
             json!({"data":[file],"files":[file],"page":2,"limit":20,"total":21,"complete":true,"pagination":{"has_next":false}})
         }
         "GET /api/v1/files/search" => json!([file]),
+        "POST /api/v1/upload-batches" => json!({"token":"a".repeat(64)}),
         "POST /api/v1/files" => file,
         "DELETE /api/v1/files/7" => json!({"success":true}),
         "GET /api/v1/files/7/download" => return reply(200, b"abc", ""),
@@ -436,6 +441,7 @@ fn recursive_uploads_flatten_regular_files_without_following_links_or_uploading_
             .arg(&key),
     );
     assert_eq!(uploaded.as_array().unwrap().len(), 2);
+    server.got("POST /api/v1/upload-batches");
     for name in ["a.txt", "b.txt"] {
         let body = String::from_utf8(server.got("POST /api/v1/files").body).unwrap();
         assert!(body.contains(&format!("filename=\"{name}\"")) && !body.contains(KEY));
@@ -466,7 +472,106 @@ fn an_interrupted_recursive_upload_reports_only_confirmed_files() {
     );
     let done: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(done.as_array().unwrap().len(), 1);
+    server.got("POST /api/v1/upload-batches");
     server.got("POST /api/v1/files");
     server.got("POST /api/v1/files");
     assert!(server.requests.try_recv().is_err());
+}
+
+#[test]
+fn expected_digest_is_verified_before_publishing_a_download() {
+    let server = Server::new(|_| reply(200, b"abc", ""));
+    let dir = tempfile::tempdir().unwrap();
+    let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    check(
+        server
+            .td(&["download", "7", "verified.bin", "--sha256", digest])
+            .current_dir(dir.path())
+            .output()
+            .unwrap(),
+        0,
+    );
+    server.got("GET /api/v1/files/7/download");
+    assert_eq!(fs::read(dir.path().join("verified.bin")).unwrap(), b"abc");
+    check(
+        server
+            .td(&["download", "7", "mismatch.bin", "--sha256", &"0".repeat(64)])
+            .current_dir(dir.path())
+            .output()
+            .unwrap(),
+        4,
+    );
+    server.got("GET /api/v1/files/7/download");
+    assert!(!dir.path().join("mismatch.bin").exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    check(
+        server
+            .td(&["download", "7", "invalid.bin", "--sha256", "abc"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap(),
+        2,
+    );
+    assert!(!dir.path().join("invalid.bin").exists());
+}
+
+#[test]
+fn recursive_uploads_require_one_account_bound_batch_and_stop_on_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a", "b", "c"] {
+        fs::write(dir.path().join(name), name).unwrap();
+    }
+    let server = Server::new(|request| {
+        if request.line == "POST /api/v1/upload-batches" {
+            return reply(
+                200,
+                br#"{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+                "",
+            );
+        }
+        if request.batch.as_deref()
+            != Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        {
+            return reply(409, b"missing batch", "");
+        }
+        if String::from_utf8_lossy(&request.body).contains("filename=\"b\"") {
+            return reply(409, b"account changed", "");
+        }
+        api(request)
+    });
+    let output = check(
+        server
+            .td(&["upload", "--recursive", "--json"])
+            .arg(dir.path())
+            .output()
+            .unwrap(),
+        4,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&output)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    server.got("POST /api/v1/upload-batches");
+    for _ in 0..2 {
+        assert_eq!(
+            server.got("POST /api/v1/files").batch.as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+    }
+    assert!(server.requests.try_recv().is_err());
+    let legacy = Server::new(|_| reply(404, b"unsupported", ""));
+    check(
+        legacy
+            .td(&["upload", "--recursive"])
+            .arg(dir.path())
+            .output()
+            .unwrap(),
+        4,
+    );
+    legacy.got("POST /api/v1/upload-batches");
+    assert!(legacy.requests.try_recv().is_err());
 }

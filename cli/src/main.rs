@@ -55,6 +55,9 @@ enum Action {
         #[arg(value_parser = clap::value_parser!(i32).range(1..))]
         message_id: i32,
         dest: PathBuf,
+        /// Require this SHA-256 digest before publishing the destination.
+        #[arg(long, value_parser = expected_digest)]
+        sha256: Option<String>,
         #[arg(long, value_parser = folder_id, allow_negative_numbers = true)]
         folder: Option<i64>,
     },
@@ -86,6 +89,14 @@ fn filter(value: &str) -> std::result::Result<String, &'static str> {
     folder_id(value).map(|id| id.to_string())
 }
 
+fn expected_digest(value: &str) -> std::result::Result<String, &'static str> {
+    if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        Err("Expected a 64-character hexadecimal SHA-256 digest")
+    }
+}
+
 fn query(value: &str) -> std::result::Result<String, &'static str> {
     if value.trim().is_empty() {
         Err("Empty search query")
@@ -95,7 +106,7 @@ fn query(value: &str) -> std::result::Result<String, &'static str> {
 }
 
 fn run(options: Options) -> Result<()> {
-    let api = Api::open(
+    let mut api = Api::open(
         options.api_key_file.as_deref(),
         matches!(options.command, Action::Health),
     )?;
@@ -109,6 +120,14 @@ fn run(options: Options) -> Result<()> {
             if !*recursive {
                 api.upload(&sources[0], *folder)?
             } else {
+                if sources.is_empty() {
+                    return output::print(
+                        &options.command,
+                        Vec::<serde_json::Value>::new().into(),
+                        options.json,
+                    );
+                }
+                api.begin_upload_batch()?;
                 let mut done = Vec::new();
                 for file in sources {
                     match api.upload(&file, *folder) {
@@ -127,7 +146,8 @@ fn run(options: Options) -> Result<()> {
             message_id,
             dest,
             folder,
-        } => api.download(*message_id, *folder, dest)?,
+            sha256,
+        } => api.download(*message_id, *folder, dest, sha256.as_deref())?,
         Action::Health => api.get("health")?,
         Action::Folders => api.get("folders")?,
         Action::Ls {

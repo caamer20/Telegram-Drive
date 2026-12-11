@@ -360,7 +360,19 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Upload-Batch",
+            "required": false,
+            "description": "Opaque token from POST /api/v1/upload-batches. A stale or invalid token returns 409 ACCOUNT_CHANGED before file staging.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        ]
       }
     },
     "/api/v1/files/search": {
@@ -403,7 +415,9 @@
             "headers": {
               "X-Inventory-Complete": {
                 "description": "True when every requested folder was fully inspected. False means that older files may lie outside the retained inventory.",
-                "schema": { "type": "boolean" }
+                "schema": {
+                  "type": "boolean"
+                }
               }
             },
             "content": {
@@ -1425,7 +1439,9 @@
             "headers": {
               "X-Inventory-Complete": {
                 "description": "True when every requested folder was fully inspected. False means that older files may lie outside the retained inventory.",
-                "schema": { "type": "boolean" }
+                "schema": {
+                  "type": "boolean"
+                }
               }
             },
             "content": {
@@ -1710,7 +1726,9 @@
             "headers": {
               "X-Inventory-Complete": {
                 "description": "True when every requested folder was fully inspected. False means that older files may lie outside the retained inventory.",
-                "schema": { "type": "boolean" }
+                "schema": {
+                  "type": "boolean"
+                }
               }
             },
             "content": {
@@ -1753,6 +1771,48 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/upload-batches": {
+      "post": {
+        "operationId": "beginUploadBatch",
+        "summary": "Bind a recursive upload batch to the active account generation",
+        "description": "Returns an opaque private token with a 24-hour lifetime. Supply X-Upload-Batch on every file POST. Switching accounts, returning to the same account, or restarting the REST server invalidates the token. At most 256 live grants are admitted.",
+        "responses": {
+          "200": {
+            "description": "Account-bound upload token. Cache-Control: no-store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "token",
+                    "expires_in_seconds"
+                  ],
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "expires_in_seconds": {
+                      "type": "integer",
+                      "const": 86400
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          },
+          "409": {
+            "description": "No account or account changed"
+          },
+          "429": {
+            "description": "Too many live batches"
           }
         }
       }
@@ -2237,7 +2297,10 @@
           },
           "match_kind": {
             "type": "string",
-            "enum": ["exact_hash", "name_and_size"]
+            "enum": [
+              "exact_hash",
+              "name_and_size"
+            ]
           },
           "content_sha256": {
             "type": "string",

@@ -103,6 +103,7 @@ pub(crate) struct Api {
     base: Url,
     http: Client,
     key: Option<Key>,
+    upload_batch: Option<HeaderValue>,
 }
 
 impl Api {
@@ -121,17 +122,40 @@ impl Api {
             .timeout(Duration::from_secs(3600))
             .build()
             .map_err(|_| failed("Cannot create the loopback client"))?;
-        Ok(Self { base, http, key })
+        Ok(Self {
+            base,
+            http,
+            key,
+            upload_batch: None,
+        })
     }
 
     fn request(&self, method: Method, route: &str) -> RequestBuilder {
         let mut url = self.base.clone();
         url.set_path(&format!("/api/v1/{route}"));
-        let mut request = self.http.request(method, url);
+        let mut request = self.http.request(method.clone(), url);
         if let Some(key) = &self.key {
             request = request.header("X-API-Key", key.header.clone());
         }
+        if route == "files" && method == Method::POST {
+            if let Some(batch) = &self.upload_batch {
+                request = request.header("X-Upload-Batch", batch.clone());
+            }
+        }
         request
+    }
+
+    pub fn begin_upload_batch(&mut self) -> Result<()> {
+        let response = self.json(self.request(Method::POST, "upload-batches"))?;
+        let token = response["token"]
+            .as_str()
+            .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| failed("Server cannot bind uploads to one account. Update the desktop app before a recursive upload."))?;
+        let mut token =
+            HeaderValue::from_str(token).map_err(|_| failed("Invalid upload batch response"))?;
+        token.set_sensitive(true);
+        self.upload_batch = Some(token);
+        Ok(())
     }
 
     fn send(request: RequestBuilder) -> Result<Response> {
@@ -171,6 +195,14 @@ impl Api {
         }
         let value: Value =
             serde_json::from_slice(&data).map_err(|_| failed("Invalid API response"))?;
+        if let Some(batch) = &self.upload_batch {
+            if reflects(
+                &value,
+                batch.to_str().map_err(|_| failed("Invalid upload batch"))?,
+            ) {
+                return Err(failed("API response contains a private batch token"));
+            }
+        }
         if let Some(key) = &self.key {
             if reflects(
                 &value,
@@ -259,14 +291,20 @@ impl Api {
         Ok(result)
     }
 
-    pub fn download(&self, id: i32, folder: Option<i64>, dest: &Path) -> Result<Value> {
+    pub fn download(
+        &self,
+        id: i32,
+        folder: Option<i64>,
+        dest: &Path,
+        expected_digest: Option<&str>,
+    ) -> Result<Value> {
         let tmp = files::reserve(dest)?;
         let request = self.request(Method::GET, &format!("files/{id}/download"));
         let response = Self::send(scoped(request, folder))?;
         if response.status() != StatusCode::OK || response.headers().contains_key("content-range") {
             return Err(failed("Expected a complete download"));
         }
-        files::publish(response, tmp, dest, id)
+        files::publish(response, tmp, dest, id, expected_digest)
     }
 }
 

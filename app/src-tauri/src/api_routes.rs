@@ -43,6 +43,97 @@ fn sanitise_upload_filename(value: &str) -> String {
 /// Shared state for the API server — holds the key hash for auth checks
 pub struct ApiState {
     pub key_hash: Option<String>,
+    upload_batches: std::sync::Mutex<HashMap<String, UploadBatch>>,
+}
+
+struct UploadBatch {
+    account: AccountGuard,
+    issued: std::time::Instant,
+}
+
+const UPLOAD_BATCH_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+#[post("/api/v1/upload-batches")]
+async fn api_begin_upload_batch(
+    req: HttpRequest,
+    api_state: web::Data<ApiState>,
+    cache_dirs: web::Data<CacheDirs>,
+) -> impl Responder {
+    if let Err(error) = check_auth(&req, &api_state) {
+        return *error;
+    }
+    let account = match api_account(&cache_dirs.account_root) {
+        Ok(account) => account,
+        Err(error) => return *error,
+    };
+    let mut batches = api_state
+        .upload_batches
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    batches.retain(|_, batch| {
+        batch.issued.elapsed() < UPLOAD_BATCH_LIFETIME && batch.account.validate().is_ok()
+    });
+    if batches.len() >= 256 {
+        return json_error("BATCH_LIMIT", "Too many active upload batches", 429);
+    }
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let committed = account.commit(|| {
+        batches.insert(
+            token.clone(),
+            UploadBatch {
+                account: account.clone(),
+                issued: std::time::Instant::now(),
+            },
+        );
+        Ok(())
+    });
+    match committed {
+        Ok(()) => HttpResponse::Ok()
+            .insert_header(("Cache-Control", "no-store"))
+            .json(serde_json::json!({
+                "token": token,
+                "expires_in_seconds": UPLOAD_BATCH_LIFETIME.as_secs(),
+            })),
+        Err(error) => json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409),
+    }
+}
+
+fn upload_batch_account(
+    req: &HttpRequest,
+    state: &ApiState,
+    root: &std::path::Path,
+) -> Result<AccountGuard, Box<HttpResponse>> {
+    let current = api_account(root)?;
+    let Some(raw) = req.headers().get("X-Upload-Batch") else {
+        return Ok(current);
+    };
+    let token = raw
+        .to_str()
+        .ok()
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()));
+    let batches = state
+        .upload_batches
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let bound = token.and_then(|token| batches.get(token)).filter(|batch| {
+        batch.issued.elapsed() < UPLOAD_BATCH_LIFETIME && batch.account.same_session(&current)
+    });
+    let Some(bound) = bound else {
+        return Err(Box::new(json_error(
+            crate::error_codes::ACCOUNT_CHANGED,
+            "Upload batch expired or its account changed. Review confirmed uploads before starting another batch.",
+            409,
+        )));
+    };
+    bound
+        .account
+        .validate()
+        .map_err(|error| Box::new(json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409)))?;
+    Ok(bound.account.clone())
 }
 
 /// Cache directory paths used by the API server for cleanup operations.
@@ -1668,7 +1759,7 @@ async fn api_upload_file(
         return *e;
     }
 
-    let account = match api_account(&cache_dirs.account_root) {
+    let account = match upload_batch_account(&req, &api_state, &cache_dirs.account_root) {
         Ok(account) => account,
         Err(error) => return *error,
     };
@@ -2498,6 +2589,7 @@ pub fn serve(
     let telegram = web::Data::new(parts.telegram);
     let api_state = web::Data::new(ApiState {
         key_hash: parts.key_hash,
+        upload_batches: std::sync::Mutex::new(HashMap::new()),
     });
     let cache_dirs = web::Data::new(parts.cache_dirs);
     let bandwidth = web::Data::new(parts.bandwidth);
@@ -2584,6 +2676,7 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .service(api_delete_file)
         .service(api_copy_file)
         .service(api_update_file)
+        .service(api_begin_upload_batch)
         .service(api_upload_file)
         .service(api_list_folders)
         .service(api_create_folder)
