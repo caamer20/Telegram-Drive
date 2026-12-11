@@ -18,6 +18,8 @@ try {
   const tag = env.GITHUB_REF_NAME;
   const sha = git('rev-parse', 'HEAD');
   const tree = git('rev-parse', 'HEAD^{tree}');
+  git('diff', '--quiet');
+  git('diff', '--cached', '--quiet');
   requireTrue(sha === env.GITHUB_SHA && sha === env.RELEASE_APPROVED_SHA && tree === env.RELEASE_APPROVED_TREE && tag === env.RELEASE_APPROVED_TAG, 'Owner approval does not match the exact release source.');
   requireTrue(git('rev-parse', '--verify', 'refs/tags/' + tag + '^{commit}') === sha, 'Tag does not resolve to the approved commit.');
   git('merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main');

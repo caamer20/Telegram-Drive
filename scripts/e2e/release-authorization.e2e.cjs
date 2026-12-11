@@ -33,8 +33,11 @@ test('release authorization fails before write jobs for held, unprotected, unrev
 test('release authorization rejects source outside main or mismatched numeric packaging version',t=>{
   const f=fixture(t);fs.writeFileSync(path.join(f.directory,'extra'),'changed');f.git('add','.');f.git('commit','-qm','Unreviewed future source');
   const changes={GITHUB_SHA:f.git('rev-parse','HEAD'),RELEASE_APPROVED_SHA:f.git('rev-parse','HEAD'),RELEASE_APPROVED_TREE:f.git('rev-parse','HEAD^{tree}')};
+  f.git('update-ref','refs/tags/v4.6.0-rc.1',changes.GITHUB_SHA);
   assert.equal(f.run(changes).status,1);
-  fs.writeFileSync(path.join(f.directory,'app/package.json'),JSON.stringify({version:'4.7.0'}));assert.equal(f.run().status,1);
+  f.git('update-ref','refs/remotes/origin/main',changes.GITHUB_SHA);
+  fs.writeFileSync(path.join(f.directory,'app/package.json'),JSON.stringify({version:'4.7.0'}));f.git('add','.');f.git('commit','-qm','Inconsistent numeric version');
+  const mismatch=f.git('rev-parse','HEAD');f.git('update-ref','refs/tags/v4.6.0-rc.1',mismatch);f.git('update-ref','refs/remotes/origin/main',mismatch);assert.equal(f.run({GITHUB_SHA:mismatch,RELEASE_APPROVED_SHA:mismatch,RELEASE_APPROVED_TREE:f.git('rev-parse','HEAD^{tree}')}).status,1);
 });
 
 test('final release inventory verifies every signed updater target and rejects altered bytes, stale URLs and extra assets', t => {
