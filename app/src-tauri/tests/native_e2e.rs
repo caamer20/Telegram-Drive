@@ -8662,6 +8662,24 @@ fn release_targeted_peer_resolution_keeps_cache_readable_during_dialog_discovery
     app.stop();
 }
 
+#[cfg(windows)]
+fn assert_retained_session_refuses_replacement(fixture: &Fixture, app: &mut Backend) {
+    let path = fixture.path("telegram.session");
+    let session_before = std::fs::read(&path).unwrap();
+    let refusal = app.failure(json!({"command":"seed_account","owner":202}));
+    // MoveFileExW can report either access denied or a sharing violation
+    // for a destination whose SQLite handle is still open.
+    assert!(
+        refusal.ends_with("(os error 5)") || refusal.ends_with("(os error 32)"),
+        "Expected retained-session replacement to be refused, got {refusal}"
+    );
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        session_before,
+        "A refused replacement must preserve the original session bytes"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retained_session_release_keeps_http_alive_and_fences_account_replacement() {
     let fixture = Fixture::new();
@@ -8698,9 +8716,7 @@ async fn retained_session_release_keeps_http_alive_and_fences_account_replacemen
     app.ok(json!({"command":"capture_account","owner":"101"}));
     #[cfg(windows)]
     {
-        assert!(app
-            .failure(json!({"command":"seed_account","owner":202}))
-            .contains("os error 32"));
+        assert_retained_session_refuses_replacement(&fixture, &mut app);
         assert_eq!(app.ok(json!({"command":"validate_account"})), true);
     }
     assert_eq!(app.ok(json!({"command":"release_retained_sessions"})), 1);
@@ -9088,14 +9104,14 @@ async fn release_partial_catalog_serves_rest_and_dav_without_pruning_known_older
     {
         // Windows refuses replacing a database held by the disconnected runner.
         // Keep the HTTP server alive while explicitly closing that fixture session.
-        assert!(app
-            .failure(json!({"command":"seed_account","owner":202}))
-            .contains("os error 32"));
+        assert_retained_session_refuses_replacement(&fixture, &mut app);
         assert_eq!(app.ok(json!({"command":"validate_account"})), true);
         assert_eq!(app.ok(json!({"command":"release_retained_sessions"})), 1);
     }
     app.ok(json!({"command":"seed_account","owner":202}));
-    app.failure(json!({"command":"validate_account"}));
+    assert!(app
+        .failure(json!({"command":"validate_account"}))
+        .contains("ACCOUNT_CHANGED"));
     let switched = client
         .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), &url)
         .header("depth", "1")
