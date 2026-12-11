@@ -24,7 +24,10 @@ test('Folder Sync settings offer fast scanning and adopting files that are alrea
 
   // Adoption is chosen per mapping, is part of what is previewed, and is
   // saved with the mapping.
-  await page.getByRole('button', { name: 'Select a local folder' }).click();
+  const localFolder = page.getByRole('button', { name: 'Select a local folder' });
+  await expect(localFolder).toHaveAccessibleName('Add Folder Select a local folder');
+  await localFolder.click();
+  await expect(localFolder).toHaveAccessibleName('/synthetic/Library Select a local folder');
   await page.getByLabel('Select Telegram channel').selectOption({ label: 'Photos' });
   const adopt = page.getByRole('checkbox', { name: 'Treat same-size files already in both places as synced' });
   await expect(adopt).not.toBeChecked();
@@ -42,11 +45,14 @@ test('Folder Sync settings offer fast scanning and adopting files that are alrea
   expect((await nativeCalls(page, 'cmd_preview_sync_pair'))[1].args.request.preferences).toMatchObject({ adoptMatchingFiles: true, pauseOnConflicts: true, propagateDeletions: false });
   await save.click();
   await expect(page.getByText('Folder mapping saved')).toBeVisible();
+  await expect(localFolder).toHaveAccessibleName('Add Folder Select a local folder');
   const saved = (await nativeCalls(page, 'cmd_add_sync_pair'))[0].args;
   expect(saved).toMatchObject({ localPath: '/synthetic/Library', channelId: 9, previewToken: 'fixture-review-token', isActive: false });
   expect(saved.preferences.adoptMatchingFiles).toBe(true);
 
   // Editing the saved mapping shows the stored choice.
   await page.getByRole('button', { name: 'Edit' }).click();
+  await expect(localFolder).toHaveAccessibleName('/synthetic/Library Select a local folder');
+  await expect(localFolder).toBeDisabled();
   await expect(adopt).toBeChecked();
 });
