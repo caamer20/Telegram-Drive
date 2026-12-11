@@ -12,6 +12,7 @@ const suites = [
   [process.execPath, ['scripts/check-app-security.cjs']],
   [process.execPath, ['scripts/check-android-publication.cjs', '--strict']],
   [process.execPath, ['scripts/e2e/assurance.e2e.cjs']],
+  [process.execPath, ['--test', 'scripts/e2e/release-authorization.e2e.cjs']],
   [process.execPath, ['--test', 'scripts/e2e/multipart-recovery.e2e.cjs']],
   [process.execPath, ['--test', 'scripts/e2e/public-downloads.e2e.cjs']],
   [process.execPath, ['--test', 'scripts/e2e/backup.e2e.cjs']],

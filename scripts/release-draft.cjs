@@ -1,12 +1,23 @@
 #!/usr/bin/env node
 const { tagPolicy } = require('./release-tag-policy.cjs');
+function buildIdentity(context) {
+  const sha = context.sha || process.env.GITHUB_SHA || (context.fixture ? 'f'.repeat(40) : '');
+  const run = String(context.runId || process.env.GITHUB_RUN_ID || (context.fixture ? '1' : ''));
+  const attempt = process.env.GITHUB_RUN_ATTEMPT || (context.fixture ? '1' : '');
+  if (!/^[a-f0-9]{40}$/.test(sha) || !/^\d+$/.test(run) || !/^\d+$/.test(attempt)) throw new Error('Release source and workflow identity are required');
+  return '<!-- telegram-drive-build:' + sha + ':' + run + ':' + attempt + ' -->';
+}
 async function upsertDraft(github, context, tag, body) {
   const policy = tagPolicy(tag), repo = context.repo;
   const releases = await github.paginate(github.rest.repos.listReleases, { ...repo, per_page: 100 });
   const matches = releases.filter(release => release.tag_name === tag);
   if (matches.some(release => !release.draft)) throw new Error('Tag is already published; refusing to turn it back into a draft');
   if (matches.length > 1) throw new Error('Multiple matching drafts require owner reconciliation');
-  const data = { ...repo, body, draft: true, prerelease: policy.prerelease, make_latest: 'false' };
+  const identity = buildIdentity(context);
+  if (matches.length && (!matches[0].body?.includes(identity) || (matches[0].assets || []).length)) {
+    throw new Error('Existing draft belongs to another source/run or contains assets. Owner reconciliation is required before rerun');
+  }
+  const data = { ...repo, body: body.trimEnd() + '\n\n' + identity + '\n', draft: true, prerelease: policy.prerelease, make_latest: 'false' };
   const response = matches.length
     ? await github.rest.repos.updateRelease({ ...data, release_id: matches[0].id })
     : await github.rest.repos.createRelease({ ...data, tag_name: tag, name: `Telegram Drive ${tag}` });
@@ -14,6 +25,9 @@ async function upsertDraft(github, context, tag, body) {
 }
 async function publish(github, context, releaseId, tag) {
   const policy = tagPolicy(tag);
+  const releases = await github.paginate(github.rest.repos.listReleases, { ...context.repo, per_page: 100 });
+  const draft = releases.find(release => Number(release.id) === Number(releaseId));
+  if (!draft || !draft.draft || draft.tag_name !== tag || !draft.body?.includes(buildIdentity(context))) throw new Error('Publication draft does not match this source and workflow attempt');
   return await github.rest.repos.updateRelease({ ...context.repo, release_id: Number(releaseId), draft: false, prerelease: policy.prerelease, make_latest: policy.make_latest });
 }
 // This CLI is deliberately restricted to local fixture APIs. Workflow callers
@@ -36,7 +50,7 @@ if (require.main === module) (async () => {
     createRelease: data => request('POST', `/repos/${owner}/${repo}/releases`, data),
     updateRelease: data => request('PATCH', `/repos/${owner}/${repo}/releases/${data.release_id}`, data) } },
     paginate: async () => { const rows = []; for (let page = 1; page <= 100; page++) { const { data } = await request('GET', `/repos/${owner}/${repo}/releases?page=${page}`); if (!data.length) return rows; rows.push(...data); } throw new Error('Fixture pagination did not terminate'); } };
-  const context = { repo: { owner, repo } }, tag = options['--tag'];
+  const context = { repo: { owner, repo }, fixture: true }, tag = options['--tag'];
   if (options.publish) {
     const releases = await github.paginate(); const draft = releases.find(value => value.tag_name === tag && value.draft); if (!draft) throw new Error('No matching draft');
     await publish(github, context, draft.id, tag); console.log('Published fixture release');

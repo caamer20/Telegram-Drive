@@ -12,6 +12,30 @@ env:
   RUST_TEST_THREADS: "4"
 
 jobs:
+  authorize-release:
+    name: Authorize exact held release source
+    runs-on: ubuntu-latest
+    environment: desktop-release-approval
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_REPOSITORY_PRIVATE: ${{ toJSON(github.event.repository.private) }}
+      RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
+      RELEASE_APPROVED_SHA: ${{ vars.RELEASE_APPROVED_SHA }}
+      RELEASE_APPROVED_TREE: ${{ vars.RELEASE_APPROVED_TREE }}
+      RELEASE_APPROVED_TAG: ${{ vars.RELEASE_APPROVED_TAG }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Verify source and explicit owner release approval before any release writes or signing secrets
+        run: node scripts/authorize-release.cjs
+
   dependency-assurance:
     name: Verify dependency security policy
     uses: ./.github/workflows/dependency-assurance.yml
@@ -19,6 +43,7 @@ jobs:
       contents: read
 
   verify-release:
+    needs: authorize-release
     name: Verify release invariants
     outputs:
       supporter_origin: ${{ steps.supporter.outputs.origin }}
@@ -126,7 +151,7 @@ jobs:
         run: node --test scripts/e2e/supporter-token.e2e.mjs
 
   create-release:
-    needs: [verify-release, dependency-assurance]
+    needs: [authorize-release, verify-release, dependency-assurance]
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.create-release.outputs.result }}
@@ -628,13 +653,21 @@ jobs:
           rm -f release-assets/SHA256SUMS.txt release-assets/telegram-drive-source-sbom.cdx.json release-assets/provenance.sigstore.json release-assets/sbom-attestation.sigstore.json release-assets/arch-sbom-attestation.sigstore.json
           cp release-assurance/telegram-drive-source-sbom.cdx.json release-assets/
 
-      - name: Verify final SignPath installer bytes and complete Windows updater entries
+      - name: Verify final SignPath installer bytes before complete updater assembly
         if: vars.SIGNPATH_ORG_ID != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          node scripts/finalize-windows-updater.cjs release-assets
+          node scripts/finalize-windows-updater.cjs release-assets --verify-only
+
+      - name: Generate the complete updater index from the final verified bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/finalize-release-updater.cjs release-assets
+          node scripts/verify-release-assets.cjs release-assets
           test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
           gh release upload "$GITHUB_REF_NAME" release-assets/latest.json --clobber
 
@@ -697,12 +730,39 @@ jobs:
             --clobber
 
   publish-release:
+    environment: desktop-release-approval
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_REPOSITORY_PRIVATE: ${{ toJSON(github.event.repository.private) }}
+      RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
+      RELEASE_APPROVED_SHA: ${{ vars.RELEASE_APPROVED_SHA }}
+      RELEASE_APPROVED_TREE: ${{ vars.RELEASE_APPROVED_TREE }}
+      RELEASE_APPROVED_TAG: ${{ vars.RELEASE_APPROVED_TAG }}
     needs: [create-release, build-tauri, build-arch, release-assurance]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Recheck approval immediately before publication
+        run: node scripts/authorize-release.cjs
+      - name: Download and independently verify the exact publication subjects
+        run: |
+          set -euo pipefail
+          mkdir -p publication-assets
+          gh release download "$GITHUB_REF_NAME" --dir publication-assets
+          node scripts/verify-release-assets.cjs publication-assets --final
+          while IFS= read -r artifact; do
+            gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" --bundle publication-assets/provenance.sigstore.json --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done < <(find publication-assets -maxdepth 1 -type f ! -name '*sigstore.json' ! -name SHA256SUMS.txt -print | sort)
+          gh attestation verify publication-assets/telegram-drive-source-sbom.cdx.json --repo "$GITHUB_REPOSITORY" --bundle publication-assets/sbom-attestation.sigstore.json --predicate-type https://cyclonedx.org/bom --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          arch_package="$(find publication-assets -maxdepth 1 -name 'telegram-drive-bin-*.pkg.tar.zst' -print)"
+          gh attestation verify "$arch_package" --repo "$GITHUB_REPOSITORY" --bundle publication-assets/arch-sbom-attestation.sigstore.json --predicate-type https://cyclonedx.org/bom --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
       - name: Publish Release
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:

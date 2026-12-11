@@ -42,7 +42,7 @@ async function verifyInstaller(file, publicKey, sidecar, version, nativeName) {
     throw new Error('Unexpected minisign key, key ID or signature format.');
   }
   const fields = /^trusted comment: (timestamp:\d+\tfile:([^\t\r\n]+)\tversion:([^\t\r\n]+))$/.exec(commentLine);
-  if (!fields || fields[3] !== version || ![nativeName, path.basename(file)].includes(fields[2])) {
+  if (!fields || fields[3] !== version || ![...[nativeName].flat(), path.basename(file)].includes(fields[2])) {
     throw new Error('Updater signature does not identify the expected installer and application version.');
   }
   const edKey = crypto.createPublicKey({
@@ -79,7 +79,8 @@ function verifyUnixEntries(platforms, baseUrl) {
 }
 
 async function main() {
-  if (process.argv.length !== 3) throw new Error('Usage: finalize-windows-updater.cjs RELEASE_ASSETS_DIR');
+  if (![3, 4].includes(process.argv.length) || (process.argv[3] && process.argv[3] !== '--verify-only')) throw new Error('Usage: finalize-windows-updater.cjs RELEASE_ASSETS_DIR [--verify-only]');
+  const verifyOnly = process.argv[3] === '--verify-only';
   const release = verify({ tag: process.env.GITHUB_REF_NAME, appRoot: 'app', changelog: 'CHANGELOG.md' });
   const version = release.applicationVersion;
   const repo = process.env.GITHUB_REPOSITORY || '';
@@ -94,7 +95,7 @@ async function main() {
       typeof manifest.platforms !== 'object' || Array.isArray(manifest.platforms)) {
     throw new Error('Updater index version or platform map does not match this release.');
   }
-  verifyUnixEntries(manifest.platforms, baseUrl);
+  if (!verifyOnly) verifyUnixEntries(manifest.platforms, baseUrl);
 
   const config = JSON.parse(fs.readFileSync('app/src-tauri/tauri.conf.json', 'utf8'));
   if (config.productName !== 'Telegram Drive') throw new Error('Unexpected Windows product name.');
@@ -109,6 +110,7 @@ async function main() {
   const sidecar = readSmallFile(installer + '.sig', 8192);
   await verifyInstaller(installer, config.plugins.updater.pubkey, sidecar, version, nativeName);
 
+  if (verifyOnly) { console.log('Verified final Windows installer bytes without changing the updater index.'); return; }
   const entry = { url: baseUrl + filename, signature: sidecar };
   manifest.platforms['windows-x86_64'] = entry;
   manifest.platforms['windows-x86_64-nsis'] = entry;
@@ -122,4 +124,5 @@ async function main() {
   console.log('Verified signed Windows installer and updated both platform entries in latest.json.');
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { verifyInstaller };
