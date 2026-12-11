@@ -93,6 +93,7 @@ jobs:
       - name: Verify release assurance command-line journeys
         run: |
           node scripts/e2e/assurance.e2e.cjs
+          node --test scripts/e2e/multipart-recovery.e2e.cjs
           node --test scripts/e2e/public-downloads.e2e.cjs
           node --test scripts/e2e/backup.e2e.cjs
           node --test scripts/e2e/desktop-packages.e2e.cjs
