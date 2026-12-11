@@ -108,11 +108,14 @@ test('drag feedback disappears immediately on leave', async ({ page }) => {
   await page.evaluate(() => (window as any).__desktopTest.emit('tauri://drag-enter', { paths: ['/fixtures/file.zip'], position: { x: 300, y: 300 } }));
   await expect(page.getByRole('heading', { name: 'Drop to upload to Photos', exact: true })).toBeVisible();
   const removed = await page.evaluate(async () => {
+    const present = () => Array.from(document.querySelectorAll('h3')).some(element => element.textContent === 'Drop to upload to Photos');
+    if (!present()) throw new Error('Missing native drop destination before leaving');
     (window as any).__desktopTest.emit('tauri://drag-leave', {});
+    const onLeave = !present();
     await new Promise(requestAnimationFrame);
-    return !Array.from(document.querySelectorAll('h3')).some(element => element.textContent === 'Drop to upload to Photos');
+    return { onLeave, beforePaint: !present() };
   });
-  expect(removed, 'Stale drop feedback leaves the page immediately').toBe(true);
+  expect(removed, 'Remove the stale destination during drag-leave and keep it removed').toEqual({ onLeave: true, beforePaint: true });
 });
 
 test('unavailable drag upload closes its fallback immediately and opens the normal picker', async ({ page }) => {

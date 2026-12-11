@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useModalFocus } from '../../../hooks/useModalFocus';
 import { Upload } from 'lucide-react';
 import { isTauri } from '@tauri-apps/api/core';
@@ -85,6 +86,13 @@ export function ExternalDropBlocker({
             };
         }
 
+        // Native events arrive outside React's event system. Retire the
+        // destination before returning to the webview or opening a picker.
+        const clearNativeDrop = () => flushSync(() => {
+            setIsDragging(false);
+            setDetectedCount(0);
+        });
+
         let disposed = false;
         let unlisten: (() => void) | undefined;
 
@@ -99,12 +107,10 @@ export function ExternalDropBlocker({
                 case 'over':
                     break;
                 case 'leave':
-                    setIsDragging(false);
-                    setDetectedCount(0);
+                    clearNativeDrop();
                     break;
                 case 'drop': {
-                    setIsDragging(false);
-                    setDetectedCount(0);
+                    clearNativeDrop();
                     const paths = event.payload.paths.filter(path => path.trim().length > 0);
                     if (paths.length === 0) return;
 
