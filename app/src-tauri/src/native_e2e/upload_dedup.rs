@@ -223,11 +223,11 @@ pub(super) async fn run(
                             "filename":request["name"],"protectionMode":"standard","dedupMode":request["mode"],
                             "path":source,"totalBytes":std::fs::metadata(&source).map_err(error)?.len(),
                         })).map_err(error)?) };
-                        let completed = engine.execute_dedup_fixture(input,&account).await?;
+                        let completed = super::on_heap(|| engine.execute_dedup_fixture(input,&account)).await?;
                         job = serde_json::to_value(&completed).map_err(error)?;
                         completed.message_id.map(|id|id.to_string()).unwrap_or_default()
                     } else {
-                        crate::commands::fs::cmd_upload_file(
+                        super::on_heap(|| crate::commands::fs::cmd_upload_file(
                             source.to_string_lossy().into_owned(),
                             None,
                             None,
@@ -244,7 +244,7 @@ pub(super) async fn run(
                             app.state(),
                             Some(owner.to_string()),
                             request["mode"].as_str().map(str::to_owned),
-                        )
+                        ))
                         .await?
                     };
                     REMOTE.with(|remote| {

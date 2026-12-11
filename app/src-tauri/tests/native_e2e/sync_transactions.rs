@@ -34,6 +34,39 @@ fn count(db: &sqlite::Connection, sql: &str) -> i64 {
     q.read(0).unwrap()
 }
 
+// Reproduce the Windows driver startup and sync stack pressure on the Mac
+// development host. Limit only this child, including its first request.
+#[cfg(target_os = "macos")]
+#[test]
+fn low_stack_driver_executes_sync_and_persists_the_result_after_restart() {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", r#"ulimit -s 768 && exec "$@""#, "driver"])
+        .arg(env!("CARGO_BIN_EXE_native-e2e-driver"));
+    let mut app = Backend::start_with(&fixture.0, command);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let pair = app.ok(json!({"command":"sync_seed_pair","folder":"library",
+        "preferences":{"adoptMatchingFiles":true,"propagateDeletions":true}}))["pairId"]
+        .as_i64()
+        .unwrap();
+    fixture.write("library/item.txt", b"unchanged");
+    let files = [telegram_file(1, Some("item.txt"), "", 9)];
+    assert!(planned(&app.ok(plan(pair, &files))).is_empty());
+    assert_eq!(sync_states(&mut app, pair).len(), 1);
+    assert_eq!(planned(&app.ok(plan(pair, &[]))).len(), 1);
+    let results = app.ok(json!({"command":"sync_execute"}));
+    assert_eq!(results[0]["action"], "delete_local");
+    assert_eq!(results[0]["success"], true);
+    app.stop();
+
+    let mut app = Backend::start(&fixture.0);
+    assert!(sync_states(&mut app, pair).is_empty());
+    assert!(!fixture.path("library/item.txt").exists());
+    app.stop();
+}
+
 #[test]
 fn sync_threshold_allows_one_of_one_and_half_but_blocks_every_multi_file_majority() {
     for (total, removed, blocked) in [

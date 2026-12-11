@@ -48,6 +48,14 @@ use tokio::sync::{Mutex, RwLock};
 // Allow bounded source work while lifecycle journeys exercise notifications and retention.
 const INVENTORY_FIXTURE_RECONCILIATION: Duration = Duration::from_secs(30);
 
+// Construct large fixture futures outside the caller's async frame. Calling
+// Box::pin directly in each match arm can still reserve space for every
+// temporary on the same stack in debug builds.
+#[inline(never)]
+fn on_heap<F: std::future::Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(make())
+}
+
 fn error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -1592,7 +1600,7 @@ impl Driver {
             return crate::file_export::fixture::pack(&self.root, &request);
         }
         if command == "offline_export_selection" {
-            return crate::file_export::fixture::run(&self.root, &request).await;
+            return on_heap(|| crate::file_export::fixture::run(&self.root, &request)).await;
         }
         if command == "offline_resume_source" {
             return offline_resume::run(&self.root, &request).await;
@@ -1690,11 +1698,11 @@ impl Driver {
             | "notification_transition"
             | "notification_replay"
             | "notification_deliveries" => self.dispatch_notifications(request).await,
-            "multipart_fixture" => Box::pin(self.multipart_fixture(request)).await,
-            "encrypted_move_fixture" => Box::pin(self.encrypted_move_fixture(request)).await,
-            "remote_upload_fixture" => Box::pin(self.remote_upload_fixture(request)).await,
-            "flood_fixture" => Box::pin(self.flood_fixture(request)).await,
-            "profile_fixture" => Box::pin(self.profile_fixture(request)).await,
+            "multipart_fixture" => on_heap(|| self.multipart_fixture(request)).await,
+            "encrypted_move_fixture" => on_heap(|| self.encrypted_move_fixture(request)).await,
+            "remote_upload_fixture" => on_heap(|| self.remote_upload_fixture(request)).await,
+            "flood_fixture" => on_heap(|| self.flood_fixture(request)).await,
+            "profile_fixture" => on_heap(|| self.profile_fixture(request)).await,
             "workspace_suspend"
             | "workspace_resume"
             | "workspace_seed_files"
@@ -1713,7 +1721,7 @@ impl Driver {
             | "capture_account"
             | "validate_account"
             | "save_collection"
-            | "workspace" => self.dispatch_workspace(request).await,
+            | "workspace" => on_heap(|| self.dispatch_workspace(request)).await,
             "archive_document_reload"
             | "archive_resume_open"
             | "archive_batch_open"
@@ -1791,7 +1799,7 @@ impl Driver {
             | "asset_finish"
             | "asset_cancel"
             | "asset_clear"
-            | "thumbnail_batch" => self.dispatch_assets(request).await,
+            | "thumbnail_batch" => on_heap(|| self.dispatch_assets(request)).await,
             "traffic_clock"
             | "traffic_clock_instant"
             | "traffic_windows_clock"
@@ -1850,7 +1858,7 @@ impl Driver {
             | "integration_file_mutation"
             | "integration_revoke"
             | "start_api"
-            | "start_http" => self.dispatch_servers(request).await,
+            | "start_http" => on_heap(|| self.dispatch_servers(request)).await,
             "peer_queued_clear" | "peer_scan_seed" | "peer_scan_start" | "peer_scan_read"
             | "peer_scan_finish" => self.dispatch_peers(request).await,
             "vault_cleanup_fault"
@@ -1885,7 +1893,7 @@ impl Driver {
                     .await
             }
             "evict_video_cache" => crate::transcode::encoding_fixture::evict(&self.root).await,
-            "renamed_video_preview" => Box::pin(self.renamed_video()).await,
+            "renamed_video_preview" => on_heap(|| self.renamed_video()).await,
             "sync_seed_pair"
             | "sync_set_preferences"
             | "sync_cycle"
@@ -1893,7 +1901,7 @@ impl Driver {
             | "sync_record"
             | "sync_cleanup_seed"
             | "sync_cleanup_run"
-            | "sync_state" => self.dispatch_sync(request).await,
+            | "sync_state" => on_heap(|| self.dispatch_sync(request)).await,
             "video_upload_prepare"
             | "video_upload_start"
             | "video_upload_observe"
@@ -4669,10 +4677,10 @@ impl Driver {
                         persist_settings_concurrently(app, root, data, request).await
                     }
                     "integration_multipart_surface" => {
-                        Box::pin(multipart_surfaces::run(app, &request)).await
+                        on_heap(|| multipart_surfaces::run(app, &request)).await
                     }
                     "integration_content_upload" => {
-                        Box::pin(upload_dedup::run(app, &root, &data, &request)).await
+                        on_heap(|| upload_dedup::run(app, &root, &data, &request)).await
                     }
                     "integration_archive_list" | "integration_video_metadata" => {
                         use grammers_client::types::{Message, PeerMap};
@@ -5689,9 +5697,11 @@ impl Driver {
                 let app = self.sync_app()?.handle().clone();
                 let account = sync_engine::pair_account(&app, &pair)?;
                 let operations = std::mem::take(&mut plan.operations);
-                let results = sync_engine::executor::execute(
-                    &app, &db, &pair, &settings, operations, &account,
-                )
+                let results = on_heap(|| {
+                    sync_engine::executor::execute(
+                        &app, &db, &pair, &settings, operations, &account,
+                    )
+                })
                 .await;
                 let summary = serde_json::to_value(&results).map_err(error)?;
                 sync_engine::record_results(&db, pair_id, &plan, results, &Default::default())
@@ -6520,7 +6530,7 @@ pub async fn run() -> Result<(), String> {
         if request["command"] == "shutdown" {
             break;
         }
-        let response = match driver.dispatch(request).await {
+        let response = match on_heap(|| driver.dispatch(request)).await {
             Ok(value) => json!({"ok":true,"value":value}),
             Err(message) => json!({"ok":false,"error":message}),
         };

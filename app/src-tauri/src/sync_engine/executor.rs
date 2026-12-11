@@ -348,7 +348,9 @@ async fn upload(
 
     let (message_id, publication_proof) =
         crate::upload_publication::capture_proof(with_flood_wait(app, account, || {
-            commands::fs::upload_local_file(
+            // Keep the upload state off the stack of every enclosing future
+            // while preserving the account, retry and publication-proof scopes.
+            Box::pin(commands::fs::upload_local_file(
                 commands::fs::LocalUpload {
                     path: path.clone(),
                     transfer_id: Some(transfer_id.clone()),
@@ -365,7 +367,7 @@ async fn upload(
                 },
                 commands::fs::TransferContext::from_app(app),
                 Some(account.owner.to_string()),
-            )
+            ))
         }))
         .await;
     let message_id = message_id?;

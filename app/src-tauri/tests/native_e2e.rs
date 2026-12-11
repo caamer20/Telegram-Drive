@@ -107,7 +107,10 @@ struct Backend {
 const NATIVE_FIXTURE_STARTUP: Duration = Duration::from_secs(120);
 impl Backend {
     fn start(root: &Path) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_native-e2e-driver"));
+        Self::start_with(root, Command::new(env!("CARGO_BIN_EXE_native-e2e-driver")))
+    }
+
+    fn start_with(root: &Path, mut command: Command) -> Self {
         if root.join(".integration-home").exists() {
             let root = root.canonicalize().unwrap();
             command

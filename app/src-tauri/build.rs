@@ -7,6 +7,14 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         println!("cargo:rustc-link-lib=c++_shared");
     }
+    // The debug-only driver combines hundreds of commands. Keep Tao on
+    // the main thread and give only this test executable an 8 MiB reserve.
+    if std::env::var_os("CARGO_FEATURE_NATIVE_E2E").is_some()
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo:rustc-link-arg-bin=native-e2e-driver=/STACK:8388608");
+    }
     tauri_build::build()
 }
 
