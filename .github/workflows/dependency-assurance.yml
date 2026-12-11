@@ -3,24 +3,8 @@ name: Dependency assurance
 on:
   workflow_call:
   pull_request:
-    paths:
-      - 'app/package.json'
-      - 'app/package-lock.json'
-      - 'supporter-service/package.json'
-      - 'supporter-service/package-lock.json'
-      - 'app/src-tauri/Cargo.toml'
-      - 'app/src-tauri/Cargo.lock'
-      - 'deny.toml'
-      - 'dependency-policy/**'
-      - 'scripts/check-node-licenses.cjs'
-      - 'scripts/check-npm-audit.cjs'
-      - 'scripts/check-baseline-expiry.cjs'
-      - 'scripts/check-rust-advisory-baseline.cjs'
-      - 'scripts/e2e/**'
-      - 'scripts/*smoke*'
-      - '.github/workflows/dependency-assurance.yml'
   push:
-    branches: [main, develop]
+    branches: [main, develop, 'codex/phase2']
   schedule:
     - cron: '23 9 * * 1'
   workflow_dispatch:

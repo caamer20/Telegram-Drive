@@ -2,7 +2,7 @@ name: i18n Validation
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [main, develop, 'codex/phase2']
   pull_request:
 
 permissions:

@@ -2,54 +2,53 @@ name: End-to-end and bundle assurance
 
 on:
   pull_request:
-    paths:
-      - 'app/**'
-      - 'Docs/Telegram-Drive.html'
-      - 'README.md'
-      - 'scripts/check-test-policy.cjs'
-      - 'scripts/check-supporter-release.cjs'
-      - 'SUPPORTER_TERMS.md'
-      - '.github/workflows/release.yml'
-      - 'scripts/check-app-security.cjs'
-      - 'scripts/check-android-publication.cjs'
-      - 'dependency-policy/android-publication-review.json'
-      - 'scripts/e2e/**'
-      - 'scripts/*smoke*'
-      - 'supporter-service/**'
-      - '.github/workflows/desktop-sync-ci.yml'
-      - '.github/workflows/visual-regression.yml'
-      - '.github/workflows/supporter-service.yml'
-      - '.github/workflows/verify-supporter.yml'
-      - '.github/workflows/i18n.yml'
-      - '.github/workflows/quality-assurance.yml'
   push:
-    branches: [main, develop]
-    paths:
-      - 'app/**'
-      - 'Docs/Telegram-Drive.html'
-      - 'README.md'
-      - 'scripts/check-test-policy.cjs'
-      - 'scripts/check-supporter-release.cjs'
-      - 'SUPPORTER_TERMS.md'
-      - '.github/workflows/release.yml'
-      - 'scripts/check-app-security.cjs'
-      - 'scripts/check-android-publication.cjs'
-      - 'dependency-policy/android-publication-review.json'
-      - 'scripts/e2e/**'
-      - 'scripts/*smoke*'
-      - 'supporter-service/**'
-      - '.github/workflows/desktop-sync-ci.yml'
-      - '.github/workflows/visual-regression.yml'
-      - '.github/workflows/supporter-service.yml'
-      - '.github/workflows/verify-supporter.yml'
-      - '.github/workflows/i18n.yml'
-      - '.github/workflows/quality-assurance.yml'
+    branches: [main, develop, 'codex/phase2']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  publication-history:
+    name: Desktop publication history
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Inspect the actual source history with both base and proposed policy
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ || "$GITHUB_REF" == refs/heads/codex/phase2 ]]; then
+            BASE="$(git merge-base origin/main "$TIP")"
+          fi
+          git rev-parse --verify "$BASE^{commit}"
+          git rev-parse --verify "$TIP^{commit}"
+          guard="$RUNNER_TEMP/base-publication.cjs"
+          policy="$RUNNER_TEMP/publication-policy.json"
+          git show "$BASE:scripts/check-android-publication.cjs" > "$guard"
+          # Bootstrap the owner-reviewed TD-025 path classification once.
+          # A different proposed policy must never authorize its own additions.
+          if [[ "$BASE" == 4d2bc55ae43332f29db38e203d3fc89930a42420 ]]; then
+            git show "$TIP:dependency-policy/android-publication-review.json" > "$policy"
+            echo "7b5c24282a5c825659420fc9aafac29cd0daff8b3831c07110cbd2252e7367f8  $policy" | sha256sum -c -
+          else
+            git show "$BASE:dependency-policy/android-publication-review.json" > "$policy"
+          fi
+          node "$guard" --repo . --review-file "$policy" --strict --range "$BASE..$TIP"
+          node scripts/check-android-publication.cjs --strict --range "$BASE..$TIP"
+          node --test scripts/e2e/publication-history.e2e.cjs
+
   supporter-service:
     uses: ./.github/workflows/verify-supporter.yml
     permissions:
