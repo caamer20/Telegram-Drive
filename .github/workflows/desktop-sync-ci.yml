@@ -15,19 +15,7 @@ on:
       - ".github/workflows/desktop-sync-ci.yml"
       - ".github/workflows/release.yml"
   push:
-    branches: [main, develop]
-    paths:
-      - "app/**"
-      - "scripts/check-test-policy.cjs"
-      - "scripts/check-app-security.cjs"
-      - "scripts/check-android-publication.cjs"
-      - "scripts/*smoke*"
-      - "scripts/e2e/packaged-startup.e2e.cjs"
-      - "scripts/e2e/fixtures/startup-smoke-app.cjs"
-      - "scripts/e2e/fixtures/startup-profile-lock.ps1"
-      - "dependency-policy/android-publication-review.json"
-      - ".github/workflows/desktop-sync-ci.yml"
-      - ".github/workflows/release.yml"
+    branches: [main, develop, 'codex/phase2']
   workflow_dispatch:
 
 permissions:
@@ -44,13 +32,17 @@ jobs:
       matrix:
         include:
           - name: Windows
+            package: windows-x64
             os: windows-latest
           - name: Linux
+            package: linux-x64
             os: ubuntu-22.04
           - name: macOS
+            package: macos-arm64
             os: macos-latest
             target: aarch64-apple-darwin
           - name: macOS Intel
+            package: macos-intel
             os: macos-latest
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
@@ -154,6 +146,9 @@ jobs:
         run: node scripts/e2e/packaged-startup.e2e.cjs
 
       - name: Build disposable CI installers with updater archives
+        env:
+          TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: ${{ vars.SUPPORTER_SERVICE_URL }}
+          TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: ${{ vars.SUPPORTER_PUBLIC_KEY }}
         working-directory: app
         run: npm run tauri -- build --ci --no-sign ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
 
@@ -170,3 +165,135 @@ jobs:
       - name: Smoke each packaged macOS or Linux application
         if: runner.os != 'Windows'
         run: bash scripts/smoke-packaged-artifacts.sh "app/src-tauri/target/${{ matrix.target }}/release/bundle"
+
+      - name: Collect smoke-tested installers and SHA-256 checksums
+        if: github.event_name != 'pull_request'
+        run: node scripts/collect-desktop-packages.cjs ${{ matrix.package }} "app/src-tauri/target/${{ matrix.target }}/release/bundle" ci-packages
+
+      - name: Retain unsigned test packages
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-${{ matrix.package }}-${{ github.sha }}
+          path: ci-packages/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  build-arch:
+    name: Build and verify Arch package
+    if: github.event_name != 'pull_request'
+    needs: native-desktop
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    container:
+      image: archlinux:base-devel-20260823.0.578598@sha256:68bfc3b0d277b08a99101dc9b94aaa03e5ae70cf1b4fb965c03b2b87b915760d
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install packaging and smoke-test tools
+        run: |
+          pacman -Syu --noconfirm \
+            cairo \
+            dbus \
+            desktop-file-utils \
+            gdk-pixbuf2 \
+            github-cli \
+            gtk3 \
+            jq \
+            libayatana-appindicator \
+            libarchive \
+            libsoup3 \
+            namcap \
+            pacman-contrib \
+            webkit2gtk-4.1 \
+            xorg-server-xvfb \
+            xorg-xauth
+
+
+      - name: Download the smoke-tested Debian package for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "desktop-linux-x64-$GITHUB_SHA" --dir upstream-linux
+          (cd upstream-linux && sha256sum -c SHA256SUMS.txt)
+          version="$(node -p 'require("./app/package.json").version')"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          bash scripts/render-arch-pkgbuild.sh "upstream-linux/Telegram.Drive_${version}_amd64.deb" "$version" arch-package
+          useradd --create-home --shell /bin/bash arch-builder
+          chown -R arch-builder:arch-builder arch-package
+
+      - name: Build as an unprivileged user
+        run: |
+          set -euo pipefail
+          runuser -u arch-builder -- bash -c 'cd "$1" && makepkg --printsrcinfo > .SRCINFO && makepkg --cleanbuild --clean --noconfirm' _ "$PWD/arch-package"
+          mapfile -t packages < <(find arch-package -maxdepth 1 -type f -name 'telegram-drive-bin-*.pkg.tar.zst' -print)
+          if [[ ${#packages[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one Arch package; found ${#packages[@]}"
+            exit 1
+          fi
+
+      - name: Run package policy and structure checks
+        run: |
+          set -euo pipefail
+          package_path="$(find arch-package -maxdepth 1 -type f -name 'telegram-drive-bin-*.pkg.tar.zst' -print -quit)"
+          namcap arch-package/PKGBUILD "${package_path}" 2>&1 | tee arch-package/namcap.log
+          if grep -Eq '(^|[[:space:]])E:' arch-package/namcap.log; then
+            echo '::error::namcap reported a package error'
+            exit 1
+          fi
+          pacman -Qip "${package_path}"
+          pacman -Qlp "${package_path}"
+          pacman -U --noconfirm "${package_path}"
+          pacman -Qkk telegram-drive-bin
+          bash scripts/verify-arch-package.sh "${package_path}" "$VERSION"
+
+      - name: Verify package reinstall preserves application data
+        run: |
+          set -euo pipefail
+          package_path="$(find arch-package -maxdepth 1 -type f -name 'telegram-drive-bin-*.pkg.tar.zst' -print -quit)"
+          seed_directory='/home/arch-builder/.local/share/com.cameronamer.telegramdrive'
+          install -d -o arch-builder -g arch-builder "${seed_directory}"
+          runuser -u arch-builder -- sh -c 'printf preserved > "$1/arch-package-preservation-test"' _ "${seed_directory}"
+          pacman -U --noconfirm "${package_path}"
+          grep -Fqx 'preserved' "${seed_directory}/arch-package-preservation-test"
+
+      - name: Run native X11 startup smoke test
+        run: |
+          set -euo pipefail
+          smoke_token="$(node -e 'process.stdout.write("0" + require("node:crypto").randomBytes(16).toString("hex").slice(1))')"
+          # Arch repackages the exact Debian executable; retain its runtime type.
+          runuser -u arch-builder -- xvfb-run -a dbus-run-session -- node "$PWD/scripts/packaged-startup-smoke.cjs" --disposable-user --executable /usr/bin/telegram-drive --run-token "$smoke_token" --expected-bundle-type deb > arch-package/startup-smoke.log 2>&1
+          cat arch-package/startup-smoke.log
+
+      - name: Generate resolved Arch runtime SBOM
+        run: |
+          bash scripts/generate-arch-runtime-sbom.sh \
+            "$VERSION" \
+            arch-package/telegram-drive-arch-runtime-sbom.cdx.json
+
+
+      - name: Collect smoke-tested installers and SHA-256 checksums
+        run: node scripts/collect-desktop-packages.cjs arch-x64 arch-package ci-packages
+
+      - name: Retain unsigned test packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-arch-x64-${{ github.sha }}
+          path: ci-packages/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
