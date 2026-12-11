@@ -28,8 +28,7 @@ test('a PDF opens in the built-in viewer and its page is actually drawn', async 
   await expect(page.getByRole('group', { name: 'Fixture report.pdf', exact: true })).toBeVisible();
 });
 
-test('a long PDF renders its final page and releases canvases when the viewer closes', async ({ page }, testInfo) => {
-  const pages = 1000;
+for (const pages of [80, 1000]) test(`a long PDF renders its final page and releases canvases when the viewer closes (${pages} pages)`, async ({ page }, testInfo) => {
   await desktopFixture(page, { pdfBase64: bluePagePdf(pages) });
   await page.goto('/');
   await page.getByRole('button', { name: 'Saved Messages', exact: true }).click();
@@ -38,10 +37,12 @@ test('a long PDF renders its final page and releases canvases when the viewer cl
   const started = Date.now();
   await page.getByRole('button', { name: 'Preview Fixture report.pdf', exact: true }).click();
   const viewer = page.getByRole('dialog', {name:'Fixture report.pdf',exact:true});
-  const first = viewer.getByRole('region', { name: 'Page 1 of 1000', exact: true });
+  const first = viewer.getByRole('region', { name: `Page 1 of ${pages}`, exact: true });
   await expect(first.locator('canvas[width]')).toBeVisible({timeout:30_000});
   const firstMs = Date.now() - started;
-  const last = viewer.getByRole('region', { name: 'Page 1000 of 1000', exact: true });
+  const initialHeight = await first.evaluate(panel => panel.getBoundingClientRect().height);
+  expect(initialHeight).toBeGreaterThan(0);
+  const last = viewer.getByRole('region', { name: `Page ${pages} of ${pages}`, exact: true });
   const jumpStarted = Date.now();
   await last.scrollIntoViewIfNeeded();
   await expect.poll(() => last.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
@@ -53,9 +54,21 @@ test('a long PDF renders its final page and releases canvases when the viewer cl
     mountedCanvases:canvases.length,
     sizedCanvasBytes:canvases.reduce((sum,canvas) => sum + (canvas.hasAttribute('width') ? canvas.width * canvas.height * 4 : 0), 0),
   }));
+  await expect(last).toBeInViewport();
+  await expect(first.locator('canvas')).toHaveCount(0);
+  expect(await first.evaluate(panel => panel.getBoundingClientRect().height)).toBeCloseTo(initialHeight, 0);
+  expect(metrics.mountedCanvases).toBeLessThan(20);
   const output = testInfo.outputPath('long-pdf-measurement.json');
   await writeFile(output, JSON.stringify({ pages, firstMs, finalMs, ...metrics }, null, 2));
   await testInfo.attach('long-pdf-measurement', { contentType: 'application/json', path: output });
+  await last.focus();
+  await page.keyboard.press('Home');
+  await expect(first).toBeFocused();
+  await expect(first.locator('canvas[width]')).toBeVisible();
+  await expect(last.locator('canvas')).toHaveCount(0);
+  await page.keyboard.press('End');
+  await expect(last).toBeFocused();
+  await expect(last.locator('canvas[width]')).toBeInViewport();
   await page.keyboard.press('Escape');
   await expect(viewer).toHaveCount(0);
   await expect(page.locator('canvas')).toHaveCount(0);

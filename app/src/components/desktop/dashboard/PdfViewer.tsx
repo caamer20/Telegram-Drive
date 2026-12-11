@@ -22,6 +22,12 @@ const pdfOptions = { isEvalSupported: false };
 
 const PDF_CACHE_LIMIT_BYTES = 25 * 1024 * 1024;
 const PAGE_PREFETCH_ROOT_MARGIN = '1000px 0px';
+type PageSize = { width: number; height: number };
+
+function pageSize(page: pdfjsLib.PDFPageProxy): PageSize {
+    const { width, height } = page.getViewport({ scale: 1 });
+    return { width, height };
+}
 
 interface StreamInfo {
     token: string;
@@ -47,6 +53,7 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
     useModalFocus(viewerRef, onClose);
     const [pdf, setPdf] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
     const [numPages, setNumPages] = useState<number>(0);
+    const [estimate, setEstimate] = useState<PageSize>({ width: 816, height: 1056 });
     const [scale, setScale] = useState<number>(1.2);
     const [loading, setLoading] = useState<boolean>(true);
     const [error, setError] = useState<string | null>(null);
@@ -83,13 +90,23 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
         setPdf(null);
         setNumPages(0);
 
-        const finishPdfLoad = (pdfDoc: pdfjsLib.PDFDocumentProxy) => {
+        const finishPdfLoad = async (pdfDoc: pdfjsLib.PDFDocumentProxy) => {
+            if (cancelled) return;
+            // Start with this document's geometry. Loading a landscape page
+            // must not shift a jump by hundreds of portrait placeholders.
+            let dimensions = { width: 816, height: 1056 };
+            try {
+                dimensions = pageSize(await pdfDoc.getPage(1));
+            } catch {
+                // Keep later pages readable if only the first page is damaged.
+            }
             if (cancelled) {
                 void pdfDoc.loadingTask.destroy();
                 return;
             }
             if (pdfRef.current) void pdfRef.current.loadingTask.destroy();
             pdfRef.current = pdfDoc;
+            setEstimate(dimensions);
             setPdf(pdfDoc);
             setNumPages(pdfDoc.numPages);
             setLoading(false);
@@ -218,6 +235,17 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
 
             const key = e.key.toLowerCase();
 
+            if ((e.key === 'Home' || e.key === 'End') && numPages > 0) {
+                const targetPage = e.key === 'Home' ? 1 : numPages;
+                const region = containerRef.current?.querySelector<HTMLElement>(`[data-page="${targetPage}"]`);
+                if (region) {
+                    e.preventDefault();
+                    region.focus({ preventScroll: true });
+                    region.scrollIntoView({ block: 'start' });
+                }
+                return;
+            }
+
             if (e.key === 'ArrowRight' || key === 'l') {
                 e.preventDefault();
                 onNext?.();
@@ -249,7 +277,7 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [onClose, onNext, onPrev]);
+    }, [onClose, onNext, onPrev, numPages]);
 
     const handleZoomIn = (e: React.MouseEvent) => {
         e.stopPropagation();
@@ -362,6 +390,8 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
                                 key={`${file.id}_page_${index + 1}`}
                                 pageNumber={index + 1}
                                 pdf={pdf}
+                                estimate={estimate}
+                                scroller={containerRef}
                                 scale={scale}
                             />
                         ))}
@@ -411,7 +441,14 @@ function PdfCounters({ containerRef, currentIndex, totalItems, numPages }: {
 }
 
 // Individual Page Component — lazy-loaded via IntersectionObserver
-function PdfPage({ pageNumber, pdf, scale }: { pageNumber: number; pdf: pdfjsLib.PDFDocumentProxy; scale: number }) {
+function PdfPage({ pageNumber, pdf, scale, estimate, scroller }: {
+    pageNumber: number;
+    pdf: pdfjsLib.PDFDocumentProxy;
+    scale: number;
+    estimate: PageSize;
+    scroller: React.RefObject<HTMLDivElement | null>;
+}) {
+    const [size, setSize] = useState(estimate);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const renderTaskRef = useRef<ReturnType<pdfjsLib.PDFPageProxy['render']> | null>(null);
     const [isVisible, setIsVisible] = useState(false);
@@ -424,34 +461,28 @@ function PdfPage({ pageNumber, pdf, scale }: { pageNumber: number; pdf: pdfjsLib
 
         const observer = new IntersectionObserver(
             (entries) => {
-                setIsVisible(entries[0].isIntersecting);
+                setIsVisible(entries[entries.length - 1].isIntersecting);
             },
-            { rootMargin: PAGE_PREFETCH_ROOT_MARGIN }
+            { root: scroller.current, rootMargin: PAGE_PREFETCH_ROOT_MARGIN }
         );
 
         observer.observe(el);
         return () => observer.disconnect();
-    }, []);
-
-    // Clear/unload canvas and page structure when not visible to release memory
-    useEffect(() => {
-        if (!isVisible) {
-            setPage(null);
-            if (canvasRef.current) {
-                const canvas = canvasRef.current;
-                canvas.width = 0;
-                canvas.height = 0;
-            }
-        }
-    }, [isVisible]);
+    }, [scroller]);
 
     // Fetch the PDF page object when visible
     useEffect(() => {
-        if (!isVisible || !pdf) return;
+        if (!isVisible) {
+            setPage(null);
+            return;
+        }
 
         let cancelled = false;
         pdf.getPage(pageNumber).then(loadedPage => {
             if (!cancelled) {
+                // Keep measured dimensions after releasing the canvas so
+                // earlier pages cannot displace a distant scroll destination.
+                setSize(pageSize(loadedPage));
                 setPage(loadedPage);
             }
         }).catch(err => console.error(`Error loading page ${pageNumber}:`, err));
@@ -511,12 +542,10 @@ function PdfPage({ pageNumber, pdf, scale }: { pageNumber: number; pdf: pdfjsLib
         return () => {
             renderTask.cancel();
             renderTaskRef.current = null;
+            canvas.width = 0;
+            canvas.height = 0;
         };
     }, [page, scale, isVisible, pageNumber]);
-
-    // Estimated dimensions for the placeholder before page loads (US Letter @ 96 DPI)
-    const estimatedHeight = 1056 * scale;
-    const estimatedWidth = 816 * scale;
 
     return (
         <div
@@ -527,12 +556,17 @@ function PdfPage({ pageNumber, pdf, scale }: { pageNumber: number; pdf: pdfjsLib
             tabIndex={0}
             className="relative my-2 flex flex-col items-center overflow-hidden rounded-control bg-white/5 shadow-[0_8px_28px_rgba(0,0,0,0.32)]"
             style={{
-                minHeight: !page ? `${estimatedHeight}px` : undefined,
-                minWidth: !page ? `${estimatedWidth}px` : undefined,
+                width: size.width * scale,
+                height: size.height * scale,
+                flexShrink: 0,
             }}
         >
-            <span className="sr-only">{text}</span>
-            <canvas aria-hidden="true" ref={canvasRef} className="max-w-full h-auto bg-white" />
+            {isVisible && page && (
+                <>
+                    <span className="sr-only">{text}</span>
+                    <canvas aria-hidden="true" ref={canvasRef} className="max-w-full h-auto bg-white" />
+                </>
+            )}
 
             {!page && isVisible && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-white/30">
