@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       deploy:
-        description: 'Deploy after verification'
+        description: 'Production deployment request (requires the reviewed private operator runbook)'
         required: true
         type: boolean
         default: false
@@ -18,16 +18,12 @@ jobs:
     permissions:
       contents: read
 
-  deploy:
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+  staging-package:
+    if: github.event_name == 'workflow_dispatch' && !inputs.deploy
     needs: verify
     runs-on: ubuntu-latest
-    environment: supporter-production
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: supporter-service
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -36,10 +32,22 @@ jobs:
           cache: npm
           cache-dependency-path: supporter-service/package-lock.json
       - run: npm ci
-      - name: Apply D1 migrations
-        run: npx wrangler d1 migrations apply telegram-drive-supporter --remote
-      - name: Deploy Worker
-        run: npx wrangler deploy
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        working-directory: supporter-service
+      - name: Rehearse packaging without deployment credentials
+        working-directory: supporter-service
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: ./node_modules/.bin/wrangler deploy --dry-run
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      # The former plain deploy omitted the verified TD-020 recovery checks.
+      # Never silently substitute a dry run for a requested live deployment.
+      - name: Require separately authorized operator deployment
+        run: |
+          echo '::error::Production deployment is paused in Actions. Follow Docs/SUPPORTER_WORKER_RELEASE.md and SUPPORTER_BACKUP_RECOVERY.md with a reviewed private source, backup, secret-name, migration, traffic and health receipt.'
+          exit 1

@@ -1,6 +1,6 @@
 # Supporter D1 Backup and Recovery
 
-The `Supporter D1 Backup` workflow exports the complete production D1 schema and data every day, compresses the SQL export, creates a SHA-256 sidecar, uploads both objects to a private Cloudflare R2 bucket, and verifies the uploaded archive size. Backup objects use this layout:
+The `Supporter D1 Backup` workflow is designed to export production D1 once daily. It runs `scripts/supporter-backup.cjs`, restores the export into private disposable SQLite, compresses it, uploads a SHA-256 sidecar and downloads both objects again. It verifies the downloaded digest, integrity, foreign keys, migration ledger, complete application schema, webhook columns and matching snapshot row counts before reporting success. Successful scheduled operation and current private archive availability require separate operator evidence. Backup objects use this layout:
 
 ```text
 d1/telegram-drive-supporter/YYYY/MM/DD/telegram-drive-supporter-YYYYMMDDTHHMMSSZ.sql.gz
@@ -21,19 +21,19 @@ Backup health must never become a runtime dependency of the $5 lifetime supporte
 
 Create a private R2 bucket dedicated to backups and give its API token object read/write access only to that bucket. Configure these GitHub Actions repository secrets:
 
-- `CLOUDFLARE_API_TOKEN` — D1 read access to `telegram-drive-supporter`
+- `CLOUDFLARE_BACKUP_API_TOKEN` — a dedicated token with the minimum Cloudflare permissions required to export this D1 database. Wrangler receives it as `CLOUDFLARE_API_TOKEN`. Keep it separate from the production deployment token.
 - `CLOUDFLARE_ACCOUNT_ID`
 - `R2_ACCESS_KEY_ID`
 - `R2_SECRET_ACCESS_KEY`
 - `R2_BACKUP_BUCKET` — the private bucket name
 
-Run the workflow manually once and confirm that the archive and checksum appear in R2. Configure an R2 lifecycle rule appropriate for the project's recovery policy; 90 days is the minimum recommended starting point. Protect or replicate the bucket separately if the threat model includes account-wide Cloudflare loss.
+After the owner authorizes setup, verify the exact workflow on protected `main`, run it manually and confirm the private archive and checksum. Record two consecutive successful scheduled runs and a private restore drill. Enable Actions failure notifications for the operator and alert independently when the latest verified object is older than the agreed recovery interval. A workflow run failure emits a generic annotation. No automated notification proves the last restore date. Verify both backup age and restore-drill age operationally. Configure an R2 lifecycle rule appropriate for the project's recovery policy; 90 days is the minimum recommended starting point. Protect or replicate the bucket separately if the threat model includes account-wide Cloudflare loss.
 
 ## Local recovery rehearsal
 
 From `supporter-service/`, run `node --test tests/e2e/restore-drill.mjs` after installing the locked dependencies. The drill creates synthetic purchases, exports local D1 SQL, checks a gzip archive against its SHA-256 sidecar, stops the source Worker, and imports into a fresh local D1. It compares schema and row contents, then exercises receipt delivery, refresh, device recovery, the three-device limit, pending checkout and refund redelivery. Key material and the database archive occupy separate, private temporary directories that are deleted after the drill.
 
-For an operational recovery, authorized custodians must be able to retrieve the original entitlement signing JWK, recovery lookup key and recovery encryption key from the approved secret store. Record who can restore them and where the access procedure is kept. Verify the signing public key against the one in the candidate, and exercise the restored keys on a dedicated test account. Keep secrets and recovery codes out of evidence and logs. Record the result of the real backup and signed-upgrade exercises separately.
+The owner confirmed the production entitlement signing JWK, recovery lookup key and recovery encryption key exist only in Cloudflare Worker Secrets. No separate offline copies are currently available. D1 exports and Time Travel cannot recover those secrets after full-account loss. The owner accepted this reduced posture. Preserve the current keys and identifiers. Any change to custody requires a separately approved plan. For in-place recovery, an authorized custodian must retain access to the existing Worker secret store. Record who can restore them and where the access procedure is kept. Verify the signing public key against the one in the candidate, and exercise the restored keys on a dedicated test account. Keep secrets and recovery codes out of evidence and logs. Record the result of the real backup and signed-upgrade exercises separately.
 
 ### Rehearsal on 2026-11-19
 
@@ -66,3 +66,21 @@ Recovery changes live payment state and must use a reviewed incident plan.
 6. Retain the damaged database and incident artifacts until the recovery has been reviewed and the retention requirement has passed.
 
 The exports contain payment identifiers, entitlement records, cryptographic device identifiers, and encrypted recovery-code material. Keep the R2 bucket private, scope credentials narrowly, and never publish backup artifacts as GitHub Actions artifacts or commit them to the repository.
+
+## Private process boundaries
+
+Dependency installation runs without Cloudflare or R2 credentials. Only the backup step receives them. The wrapper builds separate child environments so Wrangler never receives R2 credentials and AWS CLI never receives the Cloudflare token. It disables Wrangler metrics, redirects child output into captured memory, limits output and time, and keeps logs, SQL, restored copies and user configuration in a mode-0700 temporary directory with mode-0600 files. Success prints only UTC, digest and generic verification status. Failure prints only the stage. Never enable shell tracing, publish raw child logs, upload backup artifacts to Actions or copy a signed export URL into a ticket. Wrangler may print a one-hour download URL, so suppressing only SQL output is insufficient.
+
+The wrapper restores the same exported snapshot before upload and after download. Counts prove that snapshot survived the object-store round trip. They do not assert that live row counts remained unchanged during export. A deliberate pre-change production backup must compare live evidence during its authorized quiet window and follow the documented retry/abort rule. Scheduled backup status remains independent of Worker deployment and all runtime operations.
+
+The local process suite uses a fake exporter and a filesystem object store. Run `node --test scripts/e2e/backup.e2e.cjs`. It verifies successful recovery, output canaries on both streams, separate credential scopes, cleanup, corruption, truncation, missing objects, schema, migration and foreign-key rejection. This suite does not contact Cloudflare or R2. The existing local workerd restore drill separately exercises entitlement behavior.
+
+## Deployment rehearsal and receipt reconciliation
+
+The manual Supporter Service workflow verifies the Worker and can rehearse local packaging without credentials. A request with `deploy=true` fails explicitly before any live operation and points to the operator runbook. The former unconditional migration and plain deployment path did not enforce the TD-020 safeguards. Re-enable automated production writes only after a reviewed operator-controlled workflow reproduces them and its protected environment is actually configured.
+
+For a separately authorized staging rehearsal, record the current source with `node scripts/verify-supporter-deployment.cjs --source-summary`. Use a dedicated `telegram-drive-supporter-staging` target with synthetic purchase data and independent staging keys. Give the private receipt a `recordedAt` UTC timestamp and reconcile it within one hour. Collect before and after secret names, ordered migration names, sole-traffic version IDs, health responses, the source fingerprint, restore-verified backup digest and counts, schema/webhook verification and a fresh Time Travel bookmark. Keep these records in private storage. Never put secret values in the receipt.
+
+Reconcile the private receipt using `node scripts/verify-supporter-deployment.cjs --receipt PRIVATE_FILE --origin STAGING_HTTPS_ORIGIN --public-key STAGING_PUBLIC_KEY`. The verifier accepts staging targets only. It compares the checked-out source, exact eight-name inventories, contiguous initial ledger and full final ledger, matching archive digests and counts, schema checks, unchanged public contract, `keepVars`, `workersDev` and 100% traffic on the intended before/after version. It validates supplied evidence and makes no service request. The process E2E contains the receipt format and failure cases. Source summary fingerprints include service source, migrations, package manifests, lockfile and configuration. Never equate this receipt check with independently observing a live deployment.
+
+A future authorized production change must still collect its own private backup, integrity and schema evidence, names-only secret inventory and source fingerprint before writing. Apply only the expected migration, deploy with `--keep-vars`, then verify all eight secret names, full ledger/schema, sole traffic and the exact health contract. Abort before mutation on mismatches. On a post-deploy regression, follow the verified previous-Worker traffic rollback and recheck health. Database recovery needs its own reviewed plan because rewinding payment state can discard newer purchases. Scheduled backup health cannot gate this operator path.
