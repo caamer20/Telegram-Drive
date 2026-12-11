@@ -5706,7 +5706,7 @@ impl Driver {
                     serde_json::from_value(request["newFile"].clone()).map_err(error)?;
                 let old_tree = sync_engine::uploaded_tree(
                     &[("replace.txt".into(), old.message_id)],
-                    &[old.clone()],
+                    std::slice::from_ref(&old),
                 );
                 let proof = crate::upload_publication::PublicationProof {
                     message_id: new.message_id,

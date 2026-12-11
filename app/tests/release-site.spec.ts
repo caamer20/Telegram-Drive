@@ -65,7 +65,8 @@ for (const unavailable of [true, false]) {
   test(`a ${unavailable ? 'missing' : 'malformed'} update manifest keeps the static download links`, async ({ page }) => {
     const { errors, remote, updateRequests } = await visit(page, unavailable ? null : { ...manifest, version: '../invalid' });
     expect(remote).toEqual([]);
-    await expect.poll(() => updateRequests.length).toBe(1);
+    await expect(page.locator('#releaseDate')).toHaveText('GitHub release details are temporarily unavailable');
+    expect(updateRequests).toEqual([site + 'updates/latest.json']);
     await expect(page.locator('#releaseTag')).toHaveText('Latest stable desktop release');
     for (const platform of ['windows', 'macos', 'linux']) {
       const fallback = page.locator(`[data-platform="${platform}"] a`);
