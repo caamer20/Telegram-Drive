@@ -15,6 +15,7 @@ const suites = [
   [process.execPath, ['scripts/e2e/packaged-startup.e2e.cjs']],
   [npm, ['run', 'test:e2e', '--prefix', 'app']],
   [npm, ['run', 'test:e2e', '--prefix', 'supporter-service']],
+  ['cargo', ['test', '--locked', '--manifest-path', 'cli/Cargo.toml', '--test', 'cli_e2e']],
   nativeSuite,
   // Worker and application together: needs both suites' toolchains.
   [process.execPath, ['--test', 'scripts/e2e/supporter-token.e2e.mjs']],

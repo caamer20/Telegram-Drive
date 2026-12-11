@@ -108,6 +108,10 @@ function sourceSbomFixture(t) {
   write('app/src-tauri/Cargo.toml', '[package]\nedition = "2021"\n' + metadata);
   write('app/src-tauri/Cargo.lock', 'version = 3\n\n[[package]]\n' + metadata);
   write('app/src-tauri/src/lib.rs', '');
+  const cli = metadata.replace('native-fixture', 'cli-fixture');
+  write('cli/Cargo.toml', '[package]\nedition = "2021"\n' + cli);
+  write('cli/Cargo.lock', 'version = 3\n\n[[package]]\n' + cli);
+  write('cli/src/main.rs', 'fn main() {}');
   const generate = () => {
     const result = spawnSync(process.execPath, ['scripts/generate-sboms.cjs', directory], {
       cwd: root, encoding: 'utf8', timeout: 15_000,
@@ -127,10 +131,10 @@ test('release artifacts pass through SBOM generation and an independently verifi
   assert.equal(sbom.specVersion, '1.5');
   assert.equal(sbom.metadata.component.version, '1.2.3');
   assert.deepEqual(sbom.components.map(component => component.purl).sort(), [
-    'pkg:cargo/native-fixture@0.1.0', 'pkg:npm/app-fixture@2.3.4', 'pkg:npm/supporter-service-fixture@2.3.4',
+    'pkg:cargo/cli-fixture@0.1.0', 'pkg:cargo/native-fixture@0.1.0', 'pkg:npm/app-fixture@2.3.4', 'pkg:npm/supporter-service-fixture@2.3.4',
   ]);
   const digest = crypto.createHash('sha256');
-  for (const file of ['app/package-lock.json', 'supporter-service/package-lock.json', 'app/src-tauri/Cargo.lock']) {
+  for (const file of ['app/package-lock.json', 'supporter-service/package-lock.json', 'app/src-tauri/Cargo.lock', 'cli/Cargo.lock']) {
     digest.update(fs.readFileSync(path.join(root, file)));
   }
   const property = sbom.metadata.properties.find(item => item.name === 'telegram-drive:source-lock-digest');
@@ -157,7 +161,7 @@ test('release artifacts pass through SBOM generation and an independently verifi
 });
 
 test('missing lockfiles and unresolved native metadata fail without publishing an SBOM', t => {
-  for (const file of ['app/package-lock.json', 'supporter-service/package-lock.json', 'app/src-tauri/Cargo.lock']) {
+  for (const file of ['app/package-lock.json', 'supporter-service/package-lock.json', 'app/src-tauri/Cargo.lock', 'cli/Cargo.lock']) {
     const { root, sbomPath, generate } = sourceSbomFixture(t);
     fs.unlinkSync(path.join(root, file));
     const result = generate();
@@ -170,6 +174,15 @@ test('missing lockfiles and unresolved native metadata fail without publishing a
   const unresolved = generate();
   assert.equal(unresolved.status, 1, unresolved.stderr);
   assert.match(unresolved.stderr, /missing-fixture/);
+  assert.equal(fs.existsSync(sbomPath), false);
+});
+
+test('a CLI-only unresolved dependency prevents publishing the source inventory', t => {
+  const { root, sbomPath, generate } = sourceSbomFixture(t);
+  fs.appendFileSync(path.join(root, 'cli/Cargo.toml'), '\n[dependencies]\nmissing-cli = { path = "../missing-cli" }\n');
+  const result = generate();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /missing-cli/);
   assert.equal(fs.existsSync(sbomPath), false);
 });
 
