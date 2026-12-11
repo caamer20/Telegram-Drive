@@ -87,7 +87,13 @@ const privateCode = /cmd_android_|android_library|android_video_upload|android-o
 // exact lib.rs transition (both full Git blob IDs), paired with deletion
 // of the cache. No other additions or later edits get this exception.
 const cacheRemoval = 'index 7222fabe67a18d0cbf0afce1b650d348c27a076f..d4a7146cbf0e57ab824ca83353670b88c6be8196 100644';
-function inspectDelta(diff, origin) {
+// A reviewed no-ff merge also shows the public base to final aggregate edge.
+// Its IDs alone never authorize it. The original transition must be in this
+// same outgoing ancestry, and the merge may introduce no tree changes.
+const aggregateRemoval = 'index a4ccd92b00ab48e29e21d594ec1d16ddd05b5f2f..d4a7146cbf0e57ab824ca83353670b88c6be8196 100644';
+function inspectDelta(diff, origin, proveMerge = () => false) {
+  let paired = false;
+  let originalEdge = false;
   const options = [...diff, '--no-renames', '--diff-filter=ACMT'];
   inspectPaths(paths(...options, '--name-only', '-z', '--'), origin, true);
   const patch = output(...options, '--no-ext-diff', '--no-textconv', '--full-index', '--unified=0', '--',
@@ -100,7 +106,8 @@ function inspectDelta(diff, origin) {
       file = '';
       inHunk = false;
       removingCache = false;
-    } else if (!inHunk && line === cacheRemoval) {
+    } else if (!inHunk && (line === cacheRemoval || (line === aggregateRemoval && proveMerge()))) {
+      originalEdge = line === cacheRemoval;
       removingCache = paths(...diff, '--no-renames', '--diff-filter=D', '--name-only', '-z',
         '--', 'app/src-tauri/src/jni_cache.rs').includes('app/src-tauri/src/jni_cache.rs');
     } else if (!inHunk && line.startsWith('+++ ')) {
@@ -108,10 +115,14 @@ function inspectDelta(diff, origin) {
     } else if (line.startsWith('@@ ')) {
       inHunk = true;
     } else if (file && line.startsWith('+') && privateCode.test(line)) {
-      if (removingCache && file === 'app/src-tauri/src/lib.rs' && line === '+#[cfg(target_os = "android")]') continue;
+      if (removingCache && file === 'app/src-tauri/src/lib.rs' && line === '+#[cfg(target_os = "android")]') {
+        paired = originalEdge;
+        continue;
+      }
       problems.add(`${file}: added Android implementation in ${origin}`);
     }
   }
+  return paired;
 }
 
 function commitId(ref) {
@@ -119,13 +130,22 @@ function commitId(ref) {
 }
 const inspected = new Set();
 function inspectCommits(revisions) {
-  const commits = output('rev-list', ...revisions, '--').trim().split(/\s+/).filter(Boolean);
-  for (const commit of commits) {
-    if (inspected.has(commit)) continue;
+  const commits = output('rev-list', '--reverse', '--topo-order', '--parents', ...revisions, '--').trim().split('\n').filter(Boolean);
+  const removals = new Set();
+  for (const row of commits) {
+    const [commit, ...parents] = row.split(' ');
     inspected.add(commit);
-    // Compare merge resolutions against each parent, including changes that a
-    // combined diff or a final-tree-only check would omit.
-    inspectDelta(['diff-tree', '--no-commit-id', '--root', '-r', '-m', commit], commit.slice(0, 12));
+    const origin = commit.slice(0, 12);
+    // Never combine parents. A deletion on another edge proves nothing.
+    if (!parents.length) inspectDelta(['diff-tree', '--no-commit-id', '--root', '-r', commit], origin);
+    for (const parent of parents) {
+      const proveMerge = () => parents.length === 2 && parent === parents[0]
+        && git('merge-base', '--is-ancestor', parent, parents[1]).status === 0
+        && output('rev-parse', commit + '^{tree}') === output('rev-parse', parents[1] + '^{tree}')
+        && output('rev-list', parent + '..' + parents[1], '--').split('\n').some(id => removals.has(id));
+      const paired = inspectDelta(['diff-tree', '--no-commit-id', '-r', parent, commit], origin, proveMerge);
+      if (paired && parents.length === 1) removals.add(commit);
+    }
   }
 }
 
