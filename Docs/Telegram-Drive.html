@@ -355,7 +355,7 @@
     @media (max-width: 960px) {
       .nav-actions { order: 2; margin-left: auto; }
       .nav-links { display: none; position: fixed; inset: 72px 0 auto; padding: 1.5rem; border-bottom: 1px solid var(--line); background: #0d1016; }
-      .nav-links.open { display: grid; gap: 1.2rem; }
+      .nav-links.open { display: grid; max-height: calc(100dvh - 72px); overflow-y: auto; gap: 1.2rem; }
       .menu-toggle { display: block; order: 3; margin-left: 0; }
       .nav-actions .github-link { display: none; }
       .proof-row, .feature-grid, .steps, .download-grid { grid-template-columns: repeat(2, 1fr); }
@@ -475,7 +475,7 @@
         <h1>Your Telegram files, <span>organized.</span></h1>
         <p class="hero-copy">Telegram-Drive is a free, open-source Telegram file manager for Saved Messages and your channels, with uploads, previews, desktop folder sync, streaming, search, and sharing.</p>
         <div class="hero-actions">
-          <a class="button primary" id="heroDownload" href="https://github.com/caamer20/Telegram-Drive/releases" target="_blank" rel="noopener noreferrer">Download latest release</a>
+          <a class="button primary" id="heroDownload" href="https://github.com/caamer20/Telegram-Drive/releases/latest" target="_blank" rel="noopener noreferrer">Latest stable desktop release</a>
           <a class="button" href="https://github.com/caamer20/Telegram-Drive" target="_blank" rel="noopener noreferrer">Explore the source <span aria-hidden="true">↗</span></a>
           <a class="button" href="https://www.cameronamer.com" target="_blank" rel="noopener noreferrer">Cameron Amer’s portfolio</a>
         </div>
@@ -608,13 +608,13 @@
           <div>
             <p class="eyebrow">Trust model</p>
             <h2>A local app, not another cloud account.</h2>
-            <p class="section-lede">Telegram-Drive does not operate a file relay or hosted file database. Transfers happen between the app on your device and Telegram.</p>
+            <p class="section-lede">Telegram-Drive does not operate a file relay or hosted file database. File transfers use your Telegram account. Sponsor requests, optional crash reports and supporter payments have separate data flows. See the <a class="text-link" href="https://github.com/caamer20/Telegram-Drive/blob/main/PRIVACY.md">privacy policy</a>.</p>
           </div>
           <div class="trust-list">
-            <div class="trust-item"><strong>Local credentials</strong><span>Telegram credentials, vault keys, and connection settings stay on the device unless you explicitly use encrypted settings sync.</span></div>
+            <div class="trust-item"><strong>Local credentials</strong><span>Telegram credentials and vault keys stay on your device. Optional encrypted settings backups exclude credentials, proxy details and supporter activation.</span></div>
             <div class="trust-item"><strong>Local services are opt-in</strong><span>REST and WebDAV are off by default. When enabled, they listen only on this device (127.0.0.1) and require credentials.</span></div>
             <div class="trust-item"><strong>Encryption is explicit</strong><span>Protection is optional and recovery is your responsibility. Keep independent backups of important files and recovery material.</span></div>
-            <div class="trust-item"><strong>Source available for review</strong><span>Application code, build configuration, and release history are public on GitHub.</span></div>
+            <div class="trust-item"><strong>Source available for review</strong><span>Desktop source and release history are public on GitHub. Android is distributed as a signed APK.</span></div>
           </div>
         </div>
       </div>
@@ -671,12 +671,12 @@
           <h2>Choose your platform.</h2>
           <p class="section-lede">Desktop installers and signed Android sideload packages come from GitHub Releases.</p>
         </div>
-        <div class="release-summary" aria-live="polite"><strong id="releaseTag">Latest release</strong><span id="releaseDate"></span></div>
+        <div class="release-summary" aria-live="polite"><strong id="releaseTag">Latest stable desktop release</strong><span id="releaseDate"></span></div>
         <p class="fine-print">Before installing, compare your desktop download’s SHA-256 checksum with its entry in <a class="text-link" id="checksums" href="https://github.com/caamer20/Telegram-Drive/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a> from the same release. Install only if they match. For an unsigned desktop build, also verify its GitHub build attestation with <code>gh attestation verify ./ARTIFACT --repo caamer20/Telegram-Drive</code>, replacing <code>ARTIFACT</code> with the downloaded filename. Stop if verification fails.</p>
         <div class="download-grid" id="downloadGrid">
-          <article class="download-card" data-platform="windows"><span class="download-label">Desktop</span><h3>Windows</h3><p>Windows 10 or 11 · x64</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases" target="_blank" rel="noopener noreferrer">View Windows download</a></div></article>
-          <article class="download-card" data-platform="macos"><span class="download-label">Desktop</span><h3>macOS</h3><p>Apple silicon and Intel</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases" target="_blank" rel="noopener noreferrer">View macOS downloads</a></div></article>
-          <article class="download-card" data-platform="linux"><span class="download-label">Desktop</span><h3>Linux</h3><p>AppImage, Debian, RPM, and Arch</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases" target="_blank" rel="noopener noreferrer">View Linux downloads</a></div></article>
+          <article class="download-card" data-platform="windows"><span class="download-label">Desktop</span><h3>Windows</h3><p>Windows 10 or 11 · x64</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases/latest" target="_blank" rel="noopener noreferrer">View stable Windows download</a></div></article>
+          <article class="download-card" data-platform="macos"><span class="download-label">Desktop</span><h3>macOS</h3><p>Apple silicon and Intel</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases/latest" target="_blank" rel="noopener noreferrer">View stable macOS downloads</a></div></article>
+          <article class="download-card" data-platform="linux"><span class="download-label">Desktop</span><h3>Linux</h3><p>AppImage, Debian, RPM, and Arch</p><div class="download-links"><a class="button primary" href="https://github.com/caamer20/Telegram-Drive/releases/latest" target="_blank" rel="noopener noreferrer">View stable Linux downloads</a></div></article>
           <article class="download-card" data-platform="android"><span class="download-label">Sideload</span><h3>Android + Google TV</h3><p>Android 7.0+ · signed universal APK</p><div class="download-links"><a class="button" href="https://github.com/caamer20/Telegram-Drive/releases/tag/Androidv4.1.3" target="_blank" rel="noopener noreferrer">View Android 4.1.3</a></div></article>
         </div>
       </div>
@@ -687,11 +687,12 @@
         <div class="section-head center"><p class="eyebrow">Questions</p><h2>Before you install.</h2></div>
         <div class="faq">
           <details><summary>Where are my files stored?</summary><p>In your own Telegram account. Saved Messages acts as the home location and channels act as folders. Telegram-Drive does not operate a separate file-storage service.</p></details>
-          <details><summary>Is the storage unlimited?</summary><p>Telegram provides unlimited cloud storage with no fixed total storage quota. Its account, service, and rate limits still apply. Telegram Drive caps each stored object at 2 GB, including encryption overhead. Larger desktop file uploads are automatically split into TDMP1 parts. Keep a separate backup of important files.</p></details>
+          <details><summary>Is the storage unlimited?</summary><p>Telegram provides unlimited cloud storage with no fixed total storage quota. Its account, service, and rate limits still apply. Telegram Drive caps each stored object at 2 GB, including encryption overhead. Desktop 4.6.0 introduces TDMP1 splitting for larger manual uploads. Earlier builds and Folder Sync keep the per-file limit. Keep a separate backup of important files.</p></details>
           <details><summary>Does Folder Sync start automatically?</summary><p>No. Folder Sync is off by default and must be enabled explicitly in Settings. On Windows, macOS, and Linux, you can then map a local folder to a Telegram channel and choose how to resolve any conflicts.</p></details>
           <details><summary>Does the $5 license unlock features?</summary><p>No. Every feature is available in the free version. The lifetime supporter license only removes sponsor placements on activated supported Windows, macOS, Linux, or Android devices and helps fund development.</p></details>
           <details><summary>Do normal updates require reactivation?</summary><p>No. A verified device keeps its secure entitlement through normal application updates. Keep the recovery code for reinstalls or another eligible device; the license supports up to three supported Windows, macOS, Linux, or Android devices in total.</p></details>
           <details><summary>Are WebDAV and the REST API public?</summary><p>No. Both services are off by default. They listen only on loopback, and the app never exposes them to the local network or the internet. REST uses an API key at 127.0.0.1:8550. WebDAV uses a private URL at 127.0.0.1:8551 and starts in read-only mode. You can change the ports in Settings.</p></details>
+          <details><summary>Can a WebDAV client read encrypted files?</summary><p>Desktop 4.6.0 adds an opt-in setting for protected reads. It defaults to off. While the vault is unlocked, trusted local clients can read eligible single-document files, including names and decrypted content. Locking or switching accounts revokes access, but the client may keep copies. Protected writes and multipart reads remain blocked.</p></details>
           <details><summary>Is Telegram-Drive affiliated with Telegram?</summary><p>No. Telegram-Drive is an independent open-source project that uses Telegram’s client API. Review the <a href="https://github.com/caamer20/Telegram-Drive" target="_blank" rel="noopener noreferrer">source and documentation on GitHub</a>.</p></details>
         </div>
       </div>
@@ -872,8 +873,39 @@
       document.body.classList.toggle('nav-open', open);
     };
 
-    menuButton.addEventListener('click', () => setMenu(!navLinks.classList.contains('open')));
-    navLinks.addEventListener('click', event => { if (event.target.closest('a')) setMenu(false); });
+    const compactNav = window.matchMedia('(max-width: 960px)');
+    const firstLink = navLinks.querySelector('a');
+    menuButton.addEventListener('click', () => {
+      const open = !navLinks.classList.contains('open');
+      setMenu(open);
+      (open ? firstLink : menuButton).focus({ preventScroll: true });
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !navLinks.classList.contains('open')) return;
+      event.preventDefault();
+      setMenu(false);
+      menuButton.focus({ preventScroll: true });
+    });
+    // CSS can hide the focused control before the breakpoint listener runs.
+    let navigationFocused = false;
+    document.addEventListener('focusin', event => {
+      navigationFocused = navLinks.contains(event.target) || event.target === menuButton;
+      if (!navigationFocused && navLinks.classList.contains('open')) setMenu(false);
+    });
+    navLinks.addEventListener('click', event => {
+      const link = event.target.closest('a');
+      if (!link || !navLinks.classList.contains('open')) return;
+      setMenu(false);
+      const destination = document.getElementById(link.hash.slice(1));
+      if (destination) {
+        destination.tabIndex = -1;
+        destination.focus({ preventScroll: true });
+      } else menuButton.focus({ preventScroll: true });
+    });
+    compactNav.addEventListener('change', event => {
+      setMenu(false);
+      if (navigationFocused) (event.matches ? menuButton : firstLink).focus({ preventScroll: true });
+    });
     window.addEventListener('scroll', () => header.classList.toggle('scrolled', window.scrollY > 10), { passive: true });
 
     const platformForAsset = asset => {

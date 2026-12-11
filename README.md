@@ -16,7 +16,7 @@ Organize, transfer, preview, stream, sync, and share the files you keep in Saved
 [![oosmetrics](https://api.oosmetrics.com/api/v1/badge/achievement/029fb97b-a54a-4566-a1eb-aa1a5039065d.svg)](https://oosmetrics.com/repo/caamer20/Telegram-Drive)
 [![oosmetrics](https://api.oosmetrics.com/api/v1/badge/achievement/2aa6f3f9-fd8a-4523-bd73-6625ee6a948a.svg)](https://oosmetrics.com/repo/caamer20/Telegram-Drive)
 
-[Download for desktop](https://github.com/caamer20/Telegram-Drive/releases/latest) · [Download Android 4.1.3](https://github.com/caamer20/Telegram-Drive/releases/tag/Androidv4.1.3) · [Product website](https://telegram-drive.com/) · [Cameron Amer](https://www.cameronamer.com) · [Changelog](CHANGELOG.md) · [Code Signing Policy](Docs/CODE_SIGNING.md)
+[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) · [Download Android 4.1.3](https://github.com/caamer20/Telegram-Drive/releases/tag/Androidv4.1.3) · [Product website](https://telegram-drive.com/) · [Cameron Amer](https://www.cameronamer.com) · [Changelog](CHANGELOG.md) · [Code Signing Policy](Docs/CODE_SIGNING.md)
 
 </div>
 
@@ -25,7 +25,7 @@ Organize, transfer, preview, stream, sync, and share the files you keep in Saved
 Telegram Drive turns Telegram's familiar file storage into a focused, desktop-style workspace. The app connects directly to Telegram with credentials you provide; it does not run a separate file-storage or relay service. Every application feature is available without payment.
 
 > [!IMPORTANT]
-> Telegram Drive is an independent project and is not affiliated with Telegram FZ-LLC. Telegram provides unlimited cloud storage with no fixed total storage quota, subject to Telegram’s account, service, and rate limits. Telegram Drive caps each stored object at 2 GB. For larger desktop file uploads, it automatically splits the file into TDMP1 parts. Keep an independent backup of important files.
+> Telegram Drive is an independent project and is not affiliated with Telegram FZ-LLC. Telegram provides unlimited cloud storage with no fixed total storage quota, subject to Telegram’s account, service, and rate limits. Telegram Drive caps each stored object at 2 GB. Desktop 4.6.0 introduces [TDMP1 splitting](Docs/TDMP1_FORMAT.md) for larger manual uploads. Earlier builds and Folder Sync retain the per-file limit. Keep an independent backup of important files.
 
 ## Contents
 
@@ -55,14 +55,14 @@ Telegram Drive turns Telegram's familiar file storage into a focused, desktop-st
 
 ## Download and install
 
-Desktop **4.6.0** and Android / Google TV **4.1.3** use separate version lines. The desktop release does not update or include Android or Google TV. Downloads are listed below.
+[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. The source tree can include features still in development for desktop 4.6.0. Android / Google TV **4.1.3** ships separately.
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| **Windows x64** | [Installer](https://github.com/caamer20/Telegram-Drive/releases/download/v4.6.0/Telegram.Drive_4.6.0_x64-setup.exe) | Includes the required Microsoft Visual C++ runtime setup |
-| **macOS — Apple Silicon** | [DMG](https://github.com/caamer20/Telegram-Drive/releases/download/v4.6.0/Telegram.Drive_4.6.0_aarch64.dmg) | For M-series Macs |
-| **macOS — Intel** | [DMG](https://github.com/caamer20/Telegram-Drive/releases/download/v4.6.0/Telegram.Drive_4.6.0_x64.dmg) | For Intel-based Macs |
-| **Linux x64** | [AppImage](https://github.com/caamer20/Telegram-Drive/releases/download/v4.6.0/Telegram.Drive_4.6.0_amd64.AppImage) · [Debian](https://github.com/caamer20/Telegram-Drive/releases/download/v4.6.0/Telegram.Drive_4.6.0_amd64.deb) · [RPM](https://github.com/caamer20/Telegram-Drive/releases/download/v4.6.0/Telegram.Drive-4.6.0-1.x86_64.rpm) · [Arch](https://github.com/caamer20/Telegram-Drive/releases/download/v4.6.0/telegram-drive-bin-4.6.0-1-x86_64.pkg.tar.zst) | Choose your distribution; Arch updates remain managed by pacman |
+| **Windows x64** | Windows installer (`_x64-setup.exe`) | Includes the required Microsoft Visual C++ runtime setup |
+| **macOS — Apple Silicon** | Apple Silicon disk image (`_aarch64.dmg`) | For M-series Macs |
+| **macOS — Intel** | Intel disk image (`_x64.dmg`) | For Intel-based Macs |
+| **Linux x64** | AppImage, Debian (`.deb`), RPM (`.rpm`) or Arch (`.pkg.tar.zst`) | Choose your distribution. Arch updates remain managed by pacman. |
 | **Android phones and tablets** | [Signed universal APK](https://github.com/caamer20/Telegram-Drive/releases/download/Androidv4.1.3/Telegram-Drive-v4.1.3-android-universal.apk) | Android 7.0 or newer; supports ARM64, ARMv7, x86, and x86_64 |
 | **Android TV / Google TV** | [Signed TV-compatible APK](https://github.com/caamer20/Telegram-Drive/releases/download/Androidv4.1.3/Telegram-Drive-v4.1.3-android-universal.apk) | The same universal package includes the TV launcher and remote navigation |
 
@@ -218,10 +218,12 @@ The following operations fail closed for encrypted objects while retaining their
 
 - In-app encrypted image and archive previews.
 - Encrypted thumbnails, HLS/fMP4 remuxing, and transcoding.
-- Local plaintext share links and REST/local-server plaintext access.
-- WebDAV read, overwrite, rename, move, copy, and delete operations.
+- Local plaintext share links and REST plaintext access.
+- WebDAV overwrite, rename, move, copy, delete and multipart reads.
 - Remote rename of encrypted Telegram media.
 - Plaintext-to-encrypted migration, decrypt-in-place migration, rekey/slot-management UI, and full format migration.
+
+In desktop 4.6.0, [WebDAV protected reads](WEBDAV_GUIDE.md#reading-protected-files) are off by default. If you enable **Read protected files while unlocked**, a local client with the private link can read names and plaintext for single-document files the active vault can authenticate. Locking the vault or switching accounts revokes open reads. Your client may keep copies it already received. Use the desktop app for multipart files.
 
 TDENC2-protected audio, video, and PDF content can stream in supported in-app viewers while the vault is unlocked. The session-scoped credential is revoked when the vault locks, and the app does not publish a persistent plaintext copy. Download and authenticate other encrypted files before opening them in another application.
 
@@ -236,6 +238,7 @@ TDENC2-protected audio, video, and PDF content can stream in supported in-app vi
 - The REST API stores only a hash of its generated key; the plaintext key is shown once.
 - WebDAV capability links are shown once and can be revoked by regeneration.
 - Proxy credentials use the operating system's secure credential manager.
+- Free builds can contact the sponsor provider. See the [sponsor disclosure](PRIVACY.md) for network and browser information it may receive.
 - Optional supporter verification receives no Telegram credentials or file activity and does not create a purchaser email profile.
 
 Read the complete [Privacy Policy](PRIVACY.md), [WebDAV guide](WEBDAV_GUIDE.md), and [REST API reference](REST_API_Documentation.md).
@@ -317,6 +320,7 @@ Do not expose these ports to a LAN or the internet. See the [REST API endpoint r
 | [Security Policy](SECURITY.md) | Private vulnerability reporting, redaction guidance, and responsible testing boundaries |
 | [Folder Sync guide](SYNC_GUIDE.md) | Sync safety model, limits, conflict resolution, and integration behavior |
 | [WebDAV guide](WEBDAV_GUIDE.md) | Setup instructions for macOS, Windows, and Linux clients |
+| [Desktop command line](cli/README.md) | Build the optional `td` client and connect it to the desktop REST API |
 | [REST API reference](REST_API_Documentation.md) | Authentication, endpoints, request examples, and error responses |
 | [Linux packaging guide](Docs/LINUX_PACKAGING.md) | Linux formats, Arch installation, rendering safe mode, diagnostics, and release safeguards |
 | [Linux/Arch implementation plan](Docs/LINUX_ARCH_IMPLEMENTATION_PLAN.md) | Design decisions, compatibility rules, release gates, acceptance matrix, and rollback |

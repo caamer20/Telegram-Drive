@@ -12,7 +12,7 @@ The repository maintainer, Cameron Amer, owns incident coordination, release dec
 
 ## Maintainer’s release checklist
 
-- [ ] Before each release, the repository maintainer checks the [Rust exception baseline](../dependency-policy/rust-advisory-baseline.json). The current exceptions expire **2026-12-30**. Complete the review before that deadline. Run `node scripts/check-rust-advisory-baseline.cjs` and the locked candidate’s [Rust dependency assurance job](../.github/workflows/dependency-assurance.yml). Review each advisory and yanked crate against its dependency path and available compatible fixes. Record the reviewer, date, disposition and supporting job in the release record. Remove resolved exceptions from the baseline and `deny.toml`. Any retained exception needs a rationale and a reviewed expiry.
+- [ ] Before each release, the repository maintainer checks the [Rust exception baseline](../dependency-policy/rust-advisory-baseline.json). Check the current deadlines in that file and the [npm allowlist](../dependency-policy/npm-audit-allowlist.json) with `node scripts/check-baseline-expiry.cjs --warn-days 30`. Start review at least 30 days before the earlier expiry. Run `node scripts/check-rust-advisory-baseline.cjs` and the locked candidate’s [Rust dependency assurance job](../.github/workflows/dependency-assurance.yml). Review each advisory and yanked crate against its dependency path and available compatible fixes. Record the reviewer, date, disposition and supporting job in the release record. Remove resolved exceptions from the baseline and `deny.toml`. Any retained exception needs a rationale and a reviewed expiry.
 - [ ] For a supporter-service release, match the candidate to the [Worker release record](SUPPORTER_WORKER_RELEASE.md), then attach the deployment and schema evidence there after authorized rollout.
 
 ## First response
@@ -29,7 +29,7 @@ The release operator identifies the exact tag, commit, candidate platform, draft
 
 Hold a failed draft. Rehearse installation and update on disposable profiles using the previous signed release, existing files and an authorized activated test profile when available. Check vault access, resumed queues, account identity and ad-free startup after an offline relaunch. Only a compatible binary/data pairing can roll back. If an updated schema or persisted state cannot be safely read by the older binary, prepare a higher-version forward fix, preserve the installed profile and keep the rollout on hold. For an already-published bad release, the maintainer authorizes containment of further delivery and a replacement through the usual signed channel. Preserve the original tag and evidence. Verify the actual update path from both affected and last-good versions. [Release acceptance](../TESTING.md)
 
-Record platform-specific signoff in the [desktop release acceptance matrix](RELEASE_ACCEPTANCE.md). Use the [encryption recovery drill](ENCRYPTION_RECOVERY_DRILL.md) for independent verification of encrypted data.
+Record platform-specific signoff in the [desktop release acceptance matrix](RELEASE_ACCEPTANCE_4.6.0.md). Use the [encryption recovery drill](ENCRYPTION_RECOVERY_DRILL.md) for independent verification of encrypted data.
 
 ### Account isolation, shared links or local services
 

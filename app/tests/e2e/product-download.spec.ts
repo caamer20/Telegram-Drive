@@ -26,3 +26,40 @@ test('Android visitors can find the signed APK release when desktop release meta
     expect(row, `README signed APK for ${platform}`).toContain(`(${assetUrl.href})`);
   }
 });
+
+for (const width of [390, 820]) {
+  test(`keyboard navigation at ${width}px restores focus, scrolling and wide navigation`, async ({page}) => {
+    const html = await readFile(new URL('../../../Docs/Telegram-Drive.html', import.meta.url), 'utf8');
+    await page.route('**/*', route => route.request().resourceType() === 'document'
+      ? route.fulfill({ contentType: 'text/html', body: html }) : route.abort());
+    await page.setViewportSize({width, height: 844});
+    await page.goto('http://product-page.test/');
+    const toggle = page.locator('#menuToggle');
+    const nav = page.getByRole('navigation', {name: 'Primary navigation'});
+    const first = nav.getByRole('link', {name: 'Product'});
+    const last = nav.getByRole('link', {name: 'FAQ'});
+    await toggle.press('Enter');
+    await expect(first).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(nav.getByRole('link', {name: 'Folder Sync'})).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('body')).not.toHaveCSS('overflow', 'hidden');
+    await toggle.press('Enter');
+    await last.press('Enter');
+    await expect(page).toHaveURL(/#faq$/);
+    await expect(page.locator('#faq')).toBeFocused();
+    await expect(nav).toBeHidden();
+    await expect(page.locator('body')).not.toHaveCSS('overflow', 'hidden');
+    await toggle.press('Enter');
+    await page.setViewportSize({width: 1280, height: 800});
+    await expect(toggle).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(first).toBeFocused();
+    await expect(page.locator('body')).not.toHaveCSS('overflow', 'hidden');
+    await page.setViewportSize({width, height: 844});
+    await expect(toggle).toBeFocused();
+    await expect(nav).toBeHidden();
+  });
+}

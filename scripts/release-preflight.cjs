@@ -36,12 +36,12 @@ async function main() {
   if (json('app/package-lock.json').version !== version || json('app/package-lock.json').packages[''].version !== version) throw new Error('npm lockfile version disagrees');
   const heading = read('CHANGELOG.md').match(/^## \[([^\]]+)\]/m)?.[1];
   if (heading !== version && !(options.unreleased && heading === 'Unreleased')) throw new Error(`First changelog heading must be ${version}; use --allow-unreleased only for local readiness`);
-  const links = [...read('README.md').matchAll(/releases\/download\/v([^/]+)\//g)].map(match => match[1]);
-  if (!links.length || links.some(value => value !== version)) throw new Error('README desktop download links disagree with application version');
+  const { checkReadme, checkPublishedDownloads } = require('./public-downloads.cjs');
+  const android = checkReadme(read('README.md'));
   for (const name of ['.cargo/config.toml', 'app/package-lock.json', 'app/src-tauri/Cargo.lock', 'app/src-tauri/build.rs', 'app/src-tauri/build/search-support.rs', 'app/src-tauri/tauri.windows.release.conf.json']) {
     if (!fs.statSync(path.join(root, name)).isFile()) throw new Error(`Missing release build input ${name}`);
   }
-  console.log(`[preflight] Version ${version}, changelog, README and build inputs agree${heading === 'Unreleased' ? ' (local readiness; owner must finalize changelog before tag)' : ''}.`);
+  console.log(`[preflight] Version ${version}, changelog and build inputs agree. README uses the stable channel${heading === 'Unreleased' ? ' (local readiness; owner must finalize changelog before tag)' : ''}.`);
   for (const [script, args] of [['check-baseline-expiry.cjs', ['--warn-days', '30']], ['check-test-policy.cjs', []], ['check-app-security.cjs', []], ['check-android-publication.cjs', ['--tracked-only', '--strict']]]) {
     processCheck(process.execPath, [path.join(root, 'scripts', script), ...args]);
   }
@@ -52,10 +52,11 @@ async function main() {
     console.log('[preflight] Artifact attestation verified.');
   } else console.log('[preflight] Artifact attestation UNRUN: supply --verify-attestation FILE --attestation-repo OWNER/REPO after artifact generation.');
   if (options.skip) {
-    console.log('[preflight] SKIPPED supporter /health; INCOMPLETE, release readiness is not passed.');
+    console.log('[preflight] SKIPPED GitHub release assets and supporter /health; INCOMPLETE, release readiness is not passed.');
     process.exitCode = 2; return;
   }
   if (!options.service) throw new Error('Provide --service-url or SUPPORTER_SERVICE_URL; use --skip-network for explicit incomplete local checks');
+  await checkPublishedDownloads(android);
   const url = new URL(options.service);
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (!(options.unreleased && loopback && url.protocol === 'http:')) {

@@ -657,7 +657,8 @@ test('release preflight checks local inputs and exactly one read-only health req
   // inputs. No clock override, replacement validator or release-policy edit.
   const fixtureArgs = path.join(policies, 'policy-directory.cjs');
   fs.writeFileSync(fixtureArgs, `if (process.argv[1] === ${JSON.stringify(path.join(scripts, 'check-baseline-expiry.cjs'))}) process.argv.push(__dirname);\n`);
-  const nodeOptions = [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(fixtureArgs)].filter(Boolean).join(' ');
+  const github = await require('./public-download-fixture.cjs').githubFixture(t, policies);
+  const nodeOptions = [process.env.NODE_OPTIONS, github.nodeOption, '--require=' + JSON.stringify(fixtureArgs)].filter(Boolean).join(' ');
   let extraEnv = {};
   const invoke = (...args) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(scripts, 'release-preflight.cjs'), '--allow-unreleased', ...args], { cwd: policies, env: { ...process.env, NODE_OPTIONS: nodeOptions, SUPPORTER_SERVICE_URL: '', TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: '', SUPPORTER_PUBLIC_KEY: '', TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: '', ...extraEnv } });
