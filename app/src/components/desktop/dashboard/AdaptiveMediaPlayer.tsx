@@ -1,3 +1,4 @@
+import { useModalFocus } from '../../../hooks/useModalFocus';
 import { sanitizeDisplayName } from '../../../utils/displayName';
 import {useTranslation} from 'react-i18next';
 import { lazy, useEffect, useRef, useState, useCallback, useMemo } from 'react';
@@ -894,6 +895,8 @@ export function AdaptiveMediaPlayer({
         };
     }, []);
 
+    useModalFocus(containerRef, () => isFullscreenRef.current ? toggleFullscreen() : onClose());
+
     // ── Keyboard shortcuts ───────────────────────────────────────────
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -901,15 +904,6 @@ export function AdaptiveMediaPlayer({
             const key = e.key.toLowerCase();
             if (e.key === 'ArrowRight' || key === 'l') { e.preventDefault(); onNext?.(); }
             else if (e.key === 'ArrowLeft' || key === 'j') { e.preventDefault(); onPrev?.(); }
-            else if (e.key === 'Escape') {
-                e.preventDefault();
-                // Exit fullscreen first, then close
-                if (isFullscreenRef.current) {
-                    toggleFullscreen();
-                } else {
-                    onClose();
-                }
-            }
             else if (key === 'f') { e.preventDefault(); toggleFullscreen(); }
             else if (key === 'm') { e.preventDefault(); toggleMute(); }
             else if (key === 'd') { e.preventDefault(); toggleDebugOverlay(); }
@@ -923,7 +917,7 @@ export function AdaptiveMediaPlayer({
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [getActiveVideo, onClose, onNext, onPrev, toggleFullscreen, toggleMute, toggleDebugOverlay]);
+    }, [getActiveVideo, onNext, onPrev, toggleFullscreen, toggleMute, toggleDebugOverlay]);
 
     // ── Determine current display state ──────────────────────────────
     const isHlsMode = playbackMode === 'hls';
@@ -964,7 +958,7 @@ export function AdaptiveMediaPlayer({
             className={`viewer-overlay fixed inset-0 z-[200] animate-in fade-in duration-150 ${isFullscreen ? 'p-0' : 'flex items-center justify-center p-4'}`}
             onClick={onClose}
         >
-            <div ref={containerRef} className={`relative ${isFullscreen ? 'fixed inset-0 w-screen h-screen max-w-none' : 'media-viewer-shell w-full max-w-6xl flex flex-col items-center'}`} onClick={e => e.stopPropagation()}>
+            <div ref={containerRef} role="dialog" aria-modal="true" aria-label={sanitizeDisplayName(file.name)} tabIndex={-1} className={`relative ${isFullscreen ? 'fixed inset-0 w-screen h-screen max-w-none' : 'media-viewer-shell w-full max-w-6xl flex flex-col items-center'}`} onClick={e => e.stopPropagation()}>
                 {/* Nav buttons */}
                 <button onClick={onPrev} className={`viewer-navigation absolute start-2 top-1/2 z-10 -translate-y-1/2 ${isFullscreen ? 'start-4' : ''}`} title={i18n.t('viewer.previous_shortcut')} aria-label={i18n.t('viewer.previous_file')}>
                     <ChevronLeft className="h-5 w-5 rtl:rotate-180" />
@@ -982,6 +976,7 @@ export function AdaptiveMediaPlayer({
                         {isFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
                     </button>
                     <button
+                        data-modal-autofocus
                         onClick={onClose}
                         className="viewer-control"
                         title={i18n.t('viewer.close_shortcut')}

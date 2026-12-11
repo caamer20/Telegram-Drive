@@ -1,3 +1,4 @@
+import { useModalFocus } from '../../../hooks/useModalFocus';
 import { sanitizeDisplayName } from '../../../utils/displayName';
 import {useTranslation} from 'react-i18next';
 import { lazy, Suspense, type RefObject, useEffect, useState, useRef, useCallback } from 'react';
@@ -44,6 +45,8 @@ export function MediaPlayer(props: MediaPlayerProps) {
     const { file, activeFolderId, ownerId, restart, onPlayFile, localPath } = props;
     useTranslation();
     const [streamInfo, setStreamInfo] = useState<StreamInfo | null>(null);
+    const [streamFailed, setStreamFailed] = useState(false);
+    const [attempt, setAttempt] = useState(0);
     const containerRef = useRef<HTMLDivElement>(null);
     const [isFullscreen, setIsFullscreen] = useState(false);
     const sourceFolder = file.folder_id === undefined ? activeFolderId : file.folder_id;
@@ -92,12 +95,22 @@ export function MediaPlayer(props: MediaPlayerProps) {
     useEffect(() => {
         let cancelled = false;
         setStreamInfo(null);
+        setStreamFailed(false);
         if (localPath) return;
-        invoke<StreamInfo>('cmd_get_stream_info').then(info => {
-            if (!cancelled) setStreamInfo(info);
-        }).catch(() => {});
+        // Skip a mount that was already revoked or replaced in this commit.
+        queueMicrotask(async () => {
+            if (cancelled) return;
+            try {
+                const info = await invoke<StreamInfo>('cmd_get_stream_info');
+                if (cancelled) return;
+                if (info?.base_url && info.token) setStreamInfo(info);
+                else setStreamFailed(true);
+            } catch {
+                if (!cancelled) setStreamFailed(true);
+            }
+        });
         return () => { cancelled = true; };
-    }, [localPath]);
+    }, [localPath, attempt, file.id, sourceFolder, ownerId]);
 
     const folderIdParam = sourceFolder !== null ? sourceFolder.toString() : 'home';
     const streamCredential = streamInfo?.operation_token
@@ -116,6 +129,8 @@ export function MediaPlayer(props: MediaPlayerProps) {
         <NativeMediaPlayer
             {...props}
             streamUrl={adaptiveUrl ? null : streamUrl}
+            streamFailed={streamFailed}
+            retry={() => setAttempt(previous => previous + 1)}
             playback={playback}
             containerRef={containerRef}
             isFullscreen={isFullscreen}
@@ -142,6 +157,8 @@ export function MediaPlayer(props: MediaPlayerProps) {
 
 interface NativeMediaPlayerProps extends MediaPlayerProps {
     streamUrl: string | null;
+    streamFailed: boolean;
+    retry: () => void;
     playback: DesktopPlayback;
     containerRef: RefObject<HTMLDivElement | null>;
     isFullscreen: boolean;
@@ -150,8 +167,10 @@ interface NativeMediaPlayerProps extends MediaPlayerProps {
 
 function NativeMediaPlayer({
     file, onClose, onNext, onPrev, currentIndex, totalItems, localPath,
-    streamUrl, playback, containerRef, isFullscreen, toggleFullscreen,
+    streamUrl, streamFailed, retry, playback, containerRef, isFullscreen, toggleFullscreen,
 }: NativeMediaPlayerProps) {
+    const closeRef = useRef<HTMLButtonElement>(null);
+    useModalFocus(containerRef, () => isFullscreen || document.fullscreenElement ? toggleFullscreen() : onClose());
     const isVideo = isVideoFile(file.name);
     const isAudio = isAudioFile(file.name);
 
@@ -172,11 +191,6 @@ function NativeMediaPlayer({
                 e.preventDefault();
                 onPrev?.();
                 return;
-            }
-
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                onClose();
             }
 
             if (key === 'f') {
@@ -203,11 +217,11 @@ function NativeMediaPlayer({
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [containerRef, onClose, onNext, onPrev, toggleFullscreen]);
+    }, [containerRef, onNext, onPrev, toggleFullscreen]);
 
     return (
         <div className={`viewer-overlay fixed inset-0 z-[200] animate-in fade-in duration-150 ${isFullscreen ? 'p-0' : 'flex items-center justify-center p-4'}`} onClick={onClose}>
-            <div ref={containerRef} className={`relative ${isFullscreen ? 'w-full h-full' : 'media-viewer-shell w-full max-w-6xl flex flex-col items-center'}`} onClick={e => e.stopPropagation()}>
+            <div ref={containerRef} role="dialog" aria-modal="true" aria-label={sanitizeDisplayName(file.name)} tabIndex={-1} className={`relative ${isFullscreen ? 'w-full h-full' : 'media-viewer-shell w-full max-w-6xl flex flex-col items-center'}`} onClick={e => e.stopPropagation()}>
                 <div className={`viewer-toolbar z-30 ${isFullscreen ? 'absolute end-4 top-4' : 'relative mb-2 self-end shrink-0'}`}>
                     <button
                         onClick={toggleFullscreen}
@@ -218,6 +232,8 @@ function NativeMediaPlayer({
                         {isFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
                     </button>
                     <button
+                        ref={closeRef}
+                        data-modal-autofocus
                         onClick={onClose}
                         className="viewer-control"
                         title={i18n.t('viewer.close_shortcut')}
@@ -245,7 +261,15 @@ function NativeMediaPlayer({
                 </button>
 
                 <div className={`flex items-center justify-center overflow-hidden bg-black ${isFullscreen ? 'h-full w-full rounded-none shadow-none' : 'viewer-panel media-viewer-stage aspect-video w-full'}`}>
-                    {!streamUrl ? (
+                    {streamFailed ? (
+                        <div className="flex flex-col items-center gap-4 text-white">
+                            <p role="alert">{i18n.t('viewer.stream_failed')}</p>
+                            <button type="button" className="quiet-control" onClick={() => {
+                                closeRef.current?.focus();
+                                retry();
+                            }}>{i18n.t('common.retry')}</button>
+                        </div>
+                    ) : !streamUrl ? (
                         <div className="flex flex-col items-center gap-4 text-white">
                             <div className="w-10 h-10 border-4 border-telegram-primary border-t-transparent rounded-full animate-spin"></div>
                             <p>{i18n.t('viewer.preparing_stream')}</p>

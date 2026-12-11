@@ -71,3 +71,87 @@ test('an unavailable PDF stream ends loading and offers keyboard-accessible reco
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
 });
+
+// One second of synthetic blue frames. FFmpeg color=blue:s=16x16:d=1:r=3,
+// libvpx-vp9 in a faststart MP4, so no OS codecs or live Telegram are needed.
+const clip = Buffer.from('AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAx9tb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAD6AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACSXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAD6AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAEAAAABAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAA+gAAAAAAAEAAAAAAcFtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAADAAAAAwAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAFsbWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABLHN0YmwAAACoc3RzZAAAAAAAAAABAAAAmHZwMDkAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAEAAQAEgAAABIAAAAAAAAAAEYTGF2YzYyLjI4LjEwMiBsaWJ2cHgtdnA5AAAAAAAAAAAY//8AAAAUdnBjQwEAAAAACoICAgIAAAAAAApmaWVsAQAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAACKAAAAAAAAAAYc3R0cwAAAAAAAAABAAAAAwAAEAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAwAAAAEAAAAgc3RzegAAAAAAAAAAAAAAAwAAACcAAAAPAAAADwAAABRzdGNvAAAAAAAAAAEAAANLAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2Mi4xMi4xMDIAAAAIZnJlZQAAAE1tZGF0gkmDQgAA8AD2ADgkHBhKAAAwYAAAEL///BCx/////yKs///+f8AAhgBAkpwAUAAAAyAAAEJAhgBAkpwATuAAAyAAAEJA', 'base64');
+
+for (const multipart of [false, true]) {
+  test(`${multipart ? 'direct multipart' : 'adaptive'} video recovers startup, traps focus and restores its opener`, async ({page}) => {
+    await desktopFixture(page, {video: true, multipart, rejectFirstStream: true, settings: {viewMode: 'grid'}});
+    const requests: string[] = [];
+    await page.route('http://localhost:14201/stream/**', route => {
+      const start = Number(route.request().headers().range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
+      requests.push(route.request().resourceType());
+      return route.fulfill({status: 206, contentType: 'video/mp4', headers: {
+        'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Content-Range',
+        'Content-Range': `bytes ${start}-${clip.length - 1}/${clip.length}`,
+      }, body: clip.subarray(start)});
+    });
+    await page.goto('/');
+    await page.getByRole('button', {name:'Saved Messages', exact:true}).click();
+    const name = 'Holiday saved video.mp4';
+    await page.getByRole('group', {name, exact:true}).hover();
+    const opener = page.getByRole('button', {name: 'Preview ' + name, exact:true});
+    await opener.press('Enter');
+    const dialog = page.getByRole('dialog', {name, exact:true});
+    await expect(dialog.getByRole('alert')).toContainText('Failed to initialize stream');
+    await expect(dialog).toHaveAttribute('aria-modal', 'true');
+    await expect(dialog.getByText('Preparing stream...')).toHaveCount(0);
+    await expect(dialog.getByRole('button', {name:'Close media player'})).toBeVisible();
+    expect(requests).toHaveLength(0);
+    await dialog.getByRole('button', {name:'Retry', exact:true}).press('Enter');
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await expect.poll(async () => (await nativeCalls(page, 'cmd_get_stream_info')).length).toBe(2);
+    await expect.poll(() => dialog.locator('video').first().evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(16);
+    expect(requests).toContain(multipart ? 'media' : 'fetch');
+    if (multipart) expect(requests).not.toContain('fetch');
+    for (const key of ['Shift+Tab', ...Array(16).fill('Tab')]) {
+      await page.keyboard.press(key);
+      expect(await dialog.evaluate(el => el.contains(document.activeElement))).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  });
+}
+
+for (const action of ['close', 'navigation', 'vault lock', 'profile switch']) {
+  test(`late stream info cannot start video after ${action}`, async ({page}) => {
+    await desktopFixture(page, {video:true, holdStream:true, extraPhoto:true, multipleProfiles:action === 'profile switch',
+      protectedVideo:action === 'vault lock', vaultState:'unlocked', encryptionReady:true, settings:{viewMode:'grid'}});
+    const streams: string[] = [];
+    page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/stream/')) streams.push(request.resourceType()); });
+    await page.goto('/');
+    await page.getByRole('button', {name:'Saved Messages', exact:true}).click();
+    const name = 'Holiday saved video.mp4';
+    await page.getByRole('group', {name, exact:true}).hover();
+    await page.getByRole('button', {name:'Preview ' + name, exact:true}).press('Enter');
+    const player = page.getByRole('dialog', {name, exact:true});
+    await expect(player.getByText('Preparing stream...')).toBeVisible();
+    await expect.poll(async () => (await nativeCalls(page, 'cmd_get_stream_info')).length).toBe(1);
+    if (action === 'close') await player.getByRole('button', {name:'Close media player'}).click();
+    if (action === 'navigation') {
+      await page.keyboard.press('ArrowRight');
+      await expect(page.getByRole('dialog', {name:'Holiday second photo.jpg'})).toBeVisible();
+    }
+    if (action === 'vault lock') await page.evaluate(() => {
+      const fixture = (window as any).__desktopTest;
+      fixture.vaultLocked = true;
+      fixture.emit('vault-locked', 'manual');
+    });
+    if (action === 'profile switch') {
+      await page.evaluate(() => (window as any).__desktopTest.accountControl.select(202));
+      await expect(page.getByRole('button', {name:'Accounts · Bob @bob'})).toBeVisible();
+      await expect(page.getByRole('group', {name:'work-b.pdf'})).toBeVisible();
+    }
+    await expect(player).toHaveCount(0);
+    await page.evaluate(async () => {
+      const fixture = (window as any).__desktopTest;
+      fixture.releaseStream();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await expect(page.locator('video')).toHaveCount(0);
+    expect(streams).toHaveLength(0);
+  });
+}

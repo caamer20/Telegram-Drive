@@ -36,6 +36,10 @@ export async function desktopFixture(page: Page, options: {
   heicJpegBase64?: string;
   heicDecoderMissing?: boolean;
   video?: boolean;
+  multipart?: boolean;
+  rejectFirstStream?: boolean;
+  holdStream?: boolean;
+  protectedVideo?: boolean;
   extraPhoto?: boolean;
   holdThumbnails?: boolean;
   encryptionReady?: boolean;
@@ -64,6 +68,9 @@ export async function desktopFixture(page: Page, options: {
     const callbacks = new Map<number, (value: any) => void>();
     const listeners = new Map<number, { event: string; handler: number }>();
     let nextId = 1;
+    let releaseStream: (() => void) | undefined;
+    const streamGate = new Promise<void>(resolve => { releaseStream = resolve; });
+    let streamAttempts = 0;
     let releaseFiles: (() => void) | undefined;
     let releaseSupporter: (() => void) | undefined;
     const fileGate = new Promise<void>(resolve => { releaseFiles = resolve; });
@@ -75,7 +82,7 @@ export async function desktopFixture(page: Page, options: {
     const startupHealthGate=new Promise<void>(resolve=>{releaseStartupHealth=resolve;});
     const savedTransfers = options.persistTransfersAcrossReload ? JSON.parse(sessionStorage.getItem('desktop-e2e-native-transfers') || 'null') : null;
     const state = {
-      folderServiceOnline: false,
+      folderServiceOnline: false, releaseStream,
       vaultExists:options.vaultState !== undefined && options.vaultState !== 'none',
       jobs: savedTransfers?.jobs ?? (options.transfers ?? (options.populatedTransfers ? [
         {id:'upload-active',direction:'upload',kind:'local_upload',status:'uploading',filename:'Fixture upload.bin',path:'/fixture/Fixture upload.bin'},
@@ -147,7 +154,8 @@ export async function desktopFixture(page: Page, options: {
     const file = (id: number, folder: number | null, owner = state.owner) => ({
       id, folder_id: folder, ownerId: owner, name: `${owner === '101' ? 'Holiday' : 'Work'} ${folder === null ? 'saved' : 'folder'} ${options.heicBase64 ? 'photo.HEIC' : options.video ? 'video.mp4' : 'photo.jpg'}`,
       size: 1024, mime_type: options.heicBase64 ? 'image/heic' : options.video ? 'video/mp4' : 'image/jpeg', file_ext: options.heicBase64 ? 'heic' : options.video ? 'mp4' : 'jpg', created_at: '2026-09-07T12:00:00Z', folderName: folder === null ? 'Saved Messages' : 'Photos',
-      encryption_state: 'plain', is_favorite: false, type: 'image',
+      encryption_state: options.protectedVideo && !state.vaultLocked ? 'encrypted_unlocked' : 'plain',
+      is_multipart: options.multipart, is_favorite: false, type: 'image',
     });
     Object.assign(state, {
       completeTransfer: (id: string, messageId: number) => {
@@ -353,10 +361,13 @@ export async function desktopFixture(page: Page, options: {
             return `data:image/jpeg;base64,${options.heicJpegBase64}`;
           }
           if (command === 'cmd_get_preview' && options.heicBase64) return `data:image/heic;base64,${options.heicBase64}`;
-          if (command === 'cmd_get_stream_info' && options.rejectPdfStream) throw new Error('Fixture stream unavailable');
+          if (command === 'cmd_get_stream_info') {
+            if (options.rejectPdfStream || (options.rejectFirstStream && streamAttempts++ === 0)) throw new Error('Fixture stream unavailable');
+            if (options.holdStream) await streamGate;
+            return { token: 'browser-fixture-token', base_url: `http://localhost:${options.streamingPort ?? 14201}`, operation_token: null };
+          }
           if (command === 'cmd_get_preview' && args.messageId === 78 && options.rejectPdfStream) return '/fixture/external.pdf';
           if (command === 'cmd_get_preview' && args.messageId === 77 && options.pdfBase64) return `data:application/pdf;base64,${options.pdfBase64}`;
-          if (command === 'cmd_get_stream_info') return { token: 'browser-fixture-token', base_url: `http://localhost:${options.streamingPort ?? 14201}`, operation_token: null };
           if (command === 'cmd_get_thumbnail' && options.video) {
             const owner = state.owner;
             const color = owner === '101' ? state.thumbnailVersion === 0 ? '#284b63' : '#bb8844' : '#994488';
