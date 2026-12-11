@@ -161,6 +161,8 @@ pub struct PendingCleanup {
     pub new_message_id: i32,
     #[serde(default)]
     pub old_remote_hash: Option<String>,
+    #[serde(default)]
+    pub new_document_identity: Option<String>,
 }
 
 pub async fn load_pending_cleanup(

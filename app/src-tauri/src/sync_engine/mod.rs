@@ -1524,94 +1524,105 @@ enum CleanupAction {
     PreserveOld,
 }
 
-fn cleanup_action(old_exists: bool, new_exists: bool, old_unchanged: bool) -> CleanupAction {
-    match (old_exists, new_exists, old_unchanged) {
-        (false, _, _) => CleanupAction::AlreadyGone,
-        (true, true, true) => CleanupAction::DeleteOld,
-        (true, _, _) => CleanupAction::PreserveOld,
+fn cleanup_action(item: &config::PendingCleanup, files: &[RemoteFile]) -> CleanupAction {
+    let old = files
+        .iter()
+        .find(|file| file.message_id == item.old_message_id);
+    let Some(old) = old else {
+        return CleanupAction::AlreadyGone;
+    };
+    let old_unchanged = item.old_remote_hash.as_ref().is_some_and(|expected| {
+        &remote_tree_entry(old, item.relative_path.clone()).hash == expected
+    });
+    let replacement_verified = files
+        .iter()
+        .find(|file| file.message_id == item.new_message_id)
+        .filter(|file| !is_multipart(file))
+        .and_then(|file| remote_tree_entry(file, item.relative_path.clone()).publication_identity)
+        .zip(item.new_document_identity.as_ref())
+        .is_some_and(|(actual, expected)| actual == *expected);
+    if old_unchanged && replacement_verified {
+        CleanupAction::DeleteOld
+    } else {
+        CleanupAction::PreserveOld
     }
 }
 
-/// Retry publication cleanup before scanning a channel, so a temporary error
-/// cannot turn the application's own superseded versions into a permanent
-/// duplicate-path failure. The journal is persisted before deleting anything.
+/// Retry cleanup only while the original and the published replacement still
+/// match their durable proofs. Legacy records preserve both copies for review.
 async fn retry_pending_cleanup(
     app: &tauri::AppHandle,
     db: &DbConnection,
     pair: &SyncPair,
     account: &crate::workspace::AccountGuard,
 ) -> Result<(), String> {
-    replay_pending_cleanup(db, pair.id, |item| async move {
+    cleanup_with(
+        db,
+        pair.id,
+        account,
+        |item| async move {
+            let telegram = app.state::<TelegramState>();
+            let client = telegram
+                .client
+                .lock()
+                .await
+                .clone()
+                .ok_or("Telegram is offline; replacement cleanup will retry when connected")?;
+            let peer = resolve_peer(&client, Some(pair.channel_id), &telegram.peer_cache).await?;
+            let messages = client
+                .get_messages_by_id(&peer, &[item.old_message_id, item.new_message_id])
+                .await
+                .map_err(|error| {
+                    format!("Uploaded replacement is preserved; cleanup will retry: {error}")
+                })?;
+            Ok(messages
+                .iter()
+                .flatten()
+                .filter_map(remote_file_from_message)
+                .collect())
+        },
+        |id| executor::delete_remote(app, pair.channel_id, id, account),
+    )
+    .await
+}
+
+/// The Telegram transport is supplied by the caller. The durable decisions
+/// and writes are the same for production and process-based controlled journeys.
+pub(crate) async fn cleanup_with<Inspect, InspectFuture, Delete, DeleteFuture>(
+    db: &DbConnection,
+    pair_id: i64,
+    account: &crate::workspace::AccountGuard,
+    mut inspect: Inspect,
+    mut delete: Delete,
+) -> Result<(), String>
+where
+    Inspect: FnMut(config::PendingCleanup) -> InspectFuture,
+    InspectFuture: std::future::Future<Output = Result<Vec<RemoteFile>, String>>,
+    Delete: FnMut(i32) -> DeleteFuture,
+    DeleteFuture: std::future::Future<Output = Result<(), String>>,
+{
+    let mut pending = config::load_pending_cleanup(db.clone(), pair_id).await?;
+    while let Some(item) = pending.first().cloned() {
         account.validate()?;
-        let telegram = app.state::<TelegramState>();
-        let client = telegram
-            .client
-            .lock()
-            .await
-            .clone()
-            .ok_or("Telegram is offline; replacement cleanup will retry when connected")?;
-        let peer = resolve_peer(&client, Some(pair.channel_id), &telegram.peer_cache).await?;
-        let messages = client
-            .get_messages_by_id(&peer, &[item.old_message_id, item.new_message_id])
-            .await
-            .map_err(|error| {
-                format!("Uploaded replacement is preserved; cleanup will retry: {error}")
-            })?;
-        let old_exists = messages
-            .iter()
-            .flatten()
-            .any(|message| message.id() == item.old_message_id);
-        let new_exists = messages
-            .iter()
-            .flatten()
-            .any(|message| {
-                message.id() == item.new_message_id
-                    && message.media().is_some()
-                    && crate::multipart::kind(message) == crate::multipart::Kind::Ordinary
-            });
-        let old_unchanged = messages.iter().flatten().find(|message| message.id() == item.old_message_id)
-            .and_then(|message| message_fingerprint(message).ok()).zip(item.old_remote_hash.as_ref())
-            .is_some_and(|(actual, expected)| actual == *expected);
-        let action = cleanup_action(old_exists, new_exists, old_unchanged);
-        let preserve_old = action == CleanupAction::PreserveOld;
+        let files = inspect(item.clone()).await?;
+        account.validate()?;
+        let action = cleanup_action(&item, &files);
         match action {
-            CleanupAction::DeleteOld => {
-                account.validate()?;
-                executor::delete_remote(app, pair.channel_id, item.old_message_id, account)
-                    .await
-                    .map_err(|error| {
-                        format!("Uploaded replacement is preserved; cleanup will retry: {error}")
-                    })?;
-            }
+            CleanupAction::DeleteOld => delete(item.old_message_id).await?,
             CleanupAction::PreserveOld => {
-                let mut state=StateBatch::new(pair.id);
-                state.status(&item.relative_path,"conflict");
+                let mut state = StateBatch::new(pair_id);
+                state.status(&item.relative_path, "conflict");
                 state.commit(db).await?;
-                log_sync(db.clone(), Some(pair.id), "conflict".into(), Some(item.relative_path.clone()), Some("The previous remote file changed or its replacement disappeared before cleanup; the previous copy was preserved".into())).await;
+                log_sync(db.clone(), Some(pair_id), "conflict".into(), Some(item.relative_path.clone()),
+                    Some("A remote replacement could not be verified before cleanup; both available copies were preserved".into())).await;
             }
             CleanupAction::AlreadyGone => {}
         }
         account.validate()?;
-        Ok(preserve_old)
-    }).await
-}
-
-async fn replay_pending_cleanup<F, Fut>(
-    db: &DbConnection,
-    pair_id: i64,
-    mut perform: F,
-) -> Result<(), String>
-where
-    F: FnMut(config::PendingCleanup) -> Fut,
-    Fut: std::future::Future<Output = Result<bool, String>>,
-{
-    let mut pending = config::load_pending_cleanup(db.clone(), pair_id).await?;
-    while let Some(item) = pending.first().cloned() {
-        let preserve_old = perform(item).await?;
         pending.remove(0);
         config::save_pending_cleanup(db.clone(), pair_id, &pending).await?;
-        if preserve_old {
-            return Err("A previous remote file changed or its replacement disappeared before cleanup. Both available copies were preserved; review the conflict".into());
+        if action == CleanupAction::PreserveOld {
+            return Err("A remote replacement could not be verified before cleanup. Both available copies were preserved; review the conflict".into());
         }
     }
     Ok(())
@@ -2080,6 +2091,11 @@ async fn reconcile_pair(
                     relative_path: result.relative_path.clone(),
                     old_message_id,
                     new_message_id,
+                    new_document_identity: result
+                        .publication_proof
+                        .as_ref()
+                        .filter(|proof| proof.message_id == new_message_id)
+                        .and_then(|proof| proof.identity()),
                     old_remote_hash: prepared
                         .remote
                         .get(&result.relative_path)

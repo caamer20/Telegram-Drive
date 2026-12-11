@@ -1549,6 +1549,7 @@ impl Driver {
                         relative_path: "replacement.txt".into(),
                         old_message_id: 41,
                         new_message_id: 42,
+                        new_document_identity: None,
                         old_remote_hash: Some("preserve-the-existing-remote-version".into()),
                     }],
                 )
@@ -1890,6 +1891,8 @@ impl Driver {
             | "sync_cycle"
             | "sync_execute"
             | "sync_record"
+            | "sync_cleanup_seed"
+            | "sync_cleanup_run"
             | "sync_state" => self.dispatch_sync(request).await,
             "video_upload_prepare"
             | "video_upload_start"
@@ -5694,6 +5697,65 @@ impl Driver {
                 sync_engine::record_results(&db, pair_id, &plan, results, &Default::default())
                     .await?;
                 Ok(summary)
+            }
+            "sync_cleanup_seed" => {
+                let pair = request["pairId"].as_i64().ok_or("Missing pairId")?;
+                let old: sync_engine::RemoteFile =
+                    serde_json::from_value(request["oldFile"].clone()).map_err(error)?;
+                let new: sync_engine::RemoteFile =
+                    serde_json::from_value(request["newFile"].clone()).map_err(error)?;
+                let old_tree = sync_engine::uploaded_tree(
+                    &[("replace.txt".into(), old.message_id)],
+                    &[old.clone()],
+                );
+                let proof = crate::upload_publication::PublicationProof {
+                    message_id: new.message_id,
+                    document_id: new.media_id,
+                    stored_size: new.file_size,
+                };
+                let db = crate::db::init_db_at(&self.root)?;
+                sync_config::save_pending_cleanup(
+                    db,
+                    pair,
+                    &[sync_config::PendingCleanup {
+                        relative_path: "replace.txt".into(),
+                        old_message_id: old.message_id,
+                        new_message_id: new.message_id,
+                        old_remote_hash: old_tree
+                            .get("replace.txt")
+                            .map(|entry| entry.hash.clone()),
+                        new_document_identity: if request["legacy"] == true {
+                            None
+                        } else {
+                            proof.identity()
+                        },
+                    }],
+                )
+                .await?;
+                Ok(json!(true))
+            }
+            "sync_cleanup_run" => {
+                let pair = request["pairId"].as_i64().ok_or("Missing pairId")?;
+                let files: Vec<sync_engine::RemoteFile> =
+                    serde_json::from_value(request["remoteFiles"].clone()).map_err(error)?;
+                let db = crate::db::init_db_at(&self.root)?;
+                let account = AccountGuard::open(&self.root, None)?;
+                let deleted = std::sync::Mutex::new(Vec::new());
+                let result = sync_engine::cleanup_with(
+                    &db,
+                    pair,
+                    &account,
+                    |_| std::future::ready(Ok(files.clone())),
+                    |id| {
+                        deleted
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .push(id);
+                        std::future::ready(Ok(()))
+                    },
+                )
+                .await;
+                Ok(json!({"deleted":deleted.into_inner().map_err(error)?,"error":result.err()}))
             }
             "sync_record" => {
                 // Persist the outcome of the planned cycle. The executor's

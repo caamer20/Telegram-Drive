@@ -1768,6 +1768,61 @@ fn sync_restart_refuses_replaced_and_unproven_upload_receipts_without_touching_e
 }
 
 #[test]
+fn sync_cleanup_after_restart_requires_the_original_replacement_document_before_deleting_old() {
+    for case in ["valid", "replaced", "missing", "legacy", "old_changed"] {
+        let fixture = Fixture::new();
+        let folder = sync_folder(&fixture);
+        std::fs::write(folder.join("replace.txt"), b"local source").unwrap();
+        let mut app = Backend::start(&fixture.0);
+        app.ok(json!({"command":"database"}));
+        app.ok(json!({"command":"seed_account","owner":101}));
+        let pair = app.ok(json!({"command":"sync_seed_pair","folder":"library"}))["pairId"]
+            .as_i64()
+            .unwrap();
+        app.ok(json!({"command":"sync_cycle","pairId":pair,"remoteFiles":[]}));
+        app.ok(json!({"command":"sync_record","results":[{
+            "relativePath":"replace.txt","action":"upload","success":true,"messageId":42,
+            "publicationProof":{"messageId":42,"documentId":9042,"storedSize":12}
+        }]}));
+        app.stop();
+        let old = telegram_file(41, Some("replace.txt"), "replace.txt", 12);
+        let original = telegram_file(42, Some("replace.txt"), "replace.txt", 12);
+        let mut app = Backend::start(&fixture.0);
+        let seeded = app.ok(json!({"command":"sync_cleanup_seed","pairId":pair,"oldFile":old,"newFile":original,"legacy":case=="legacy"}));
+        assert_eq!(seeded, true);
+        app.stop();
+        let mut remote = vec![old, original];
+        if case == "replaced" {
+            remote[1]["mediaId"] = json!(900_042);
+        }
+        if case == "missing" {
+            remote.pop();
+        }
+        if case == "old_changed" {
+            remote[0]["mediaId"] = json!(900_041);
+        }
+        let mut app = Backend::start(&fixture.0);
+        let result =
+            app.ok(json!({"command":"sync_cleanup_run","pairId":pair,"remoteFiles":remote}));
+        if case == "valid" {
+            assert_eq!(result["deleted"], json!([41]));
+            assert!(result["error"].is_null());
+        } else {
+            assert_eq!(result["deleted"], json!([]));
+            assert!(result["error"].as_str().unwrap().contains("preserved"));
+            assert!(
+                sync_states(&mut app, pair).contains(&("replace.txt".into(), "conflict".into()))
+            );
+        }
+        assert_eq!(
+            std::fs::read(folder.join("replace.txt")).unwrap(),
+            b"local source"
+        );
+        app.stop();
+    }
+}
+
+#[test]
 fn incremental_sync_scanning_reuses_recorded_hashes_and_still_sees_real_changes() {
     let fixture = Fixture::new();
     let folder = sync_folder(&fixture);
@@ -1889,7 +1944,10 @@ fn sync_refuses_a_mass_deletion_and_never_plans_from_it() {
     let results: Vec<Value> = names
         .iter()
         .enumerate()
-        .map(|(index, name)| json!({"relativePath":name,"action":"upload","success":true,"messageId":61 + index as i32,"publicationProof":{"messageId":61 + index as i32,"documentId":9061 + index as i64,"storedSize":5}}))
+        .map(|(index, name)| json!({
+            "relativePath":name,"action":"upload","success":true,"messageId":61 + index as i32,
+            "publicationProof":{"messageId":61 + index as i32,"documentId":9061 + index as i64,"storedSize":5}
+        }))
         .collect();
     app.ok(json!({"command":"sync_record","results":results,"uploadedFiles":remote}));
 
