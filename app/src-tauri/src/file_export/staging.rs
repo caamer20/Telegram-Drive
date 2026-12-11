@@ -95,7 +95,42 @@ fn name_hash(name: &std::ffi::OsStr) -> String {
     format!("{:x}", Sha256::digest(name.as_encoded_bytes()))
 }
 
-fn append<T: Serialize>(file: &File, record: &T) -> Result<()> {
+// Windows append-only handles cannot truncate. Under the destination lock,
+// reopen just for repair and require the same regular file and validated bytes.
+// Keep the original append-only handle for the subsequent durable record.
+#[cfg(windows)]
+fn repair_handle(receipt: &Path, writer: &File, previous: &[u8]) -> Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let mut repair = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(receipt)
+        .map_err(io_error)?;
+    let metadata = repair.metadata().map_err(io_error)?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.len() != previous.len() as u64
+        || opened_stable_id(&repair)? != opened_stable_id(writer)?
+    {
+        return Err("EXPORT_OUTPUT_CHANGED".into());
+    }
+    let mut current = Vec::new();
+    Read::by_ref(&mut repair)
+        .take(JOURNAL_LIMIT as u64 + 1)
+        .read_to_end(&mut current)
+        .map_err(io_error)?;
+    if current != previous {
+        return Err("EXPORT_OUTPUT_CHANGED".into());
+    }
+    Ok(repair)
+}
+
+fn append<T: Serialize>(file: &File, _receipt: &Path, record: &T) -> Result<()> {
     use std::io::{Seek, SeekFrom};
     let mut bytes = serde_json::to_vec(record).map_err(|_| "EXPORT_JOURNAL_FAILED")?;
     bytes.push(b'\n');
@@ -125,8 +160,12 @@ fn append<T: Serialize>(file: &File, record: &T) -> Result<()> {
                 .rposition(|b| *b == b'\n')
                 .map(|n| n as u64 + 1)
                 .ok_or("EXPORT_JOURNAL_INCOMPLETE")?;
-            io.set_len(length).map_err(io_error)?;
-            io.sync_data().map_err(io_error)?;
+            #[cfg(windows)]
+            let repair = repair_handle(_receipt, &io, &previous)?;
+            #[cfg(not(windows))]
+            let repair = &io;
+            repair.set_len(length).map_err(io_error)?;
+            repair.sync_data().map_err(io_error)?;
         }
     }
     if length + bytes.len() as u64 > JOURNAL_LIMIT as u64 {
@@ -145,7 +184,7 @@ fn receipt_append(receipt: &Path, record: &impl Serialize) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    append(&options.open(receipt).map_err(io_error)?, record)
+    append(&options.open(receipt).map_err(io_error)?, receipt, record)
 }
 
 fn complete_receipt(receipt: &Path) -> Result<()> {
@@ -763,7 +802,7 @@ impl Journal {
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         let writer = options.open(&receipt).map_err(io_error)?;
-        append(&writer, &header)?;
+        append(&writer, &receipt, &header)?;
         #[cfg(unix)]
         open_directory(&folder)?.sync_all().map_err(io_error)?;
         #[cfg(feature = "native-e2e")]
@@ -794,6 +833,7 @@ impl Journal {
         let writer = self.writer.as_ref().ok_or("EXPORT_JOURNAL_CLOSED")?;
         append(
             writer,
+            &self.receipt,
             &Created {
                 name_hash: hash.clone(),
                 identity: None,
@@ -817,6 +857,7 @@ impl Journal {
         let registered = opened_stable_id(&file).and_then(|id| {
             append(
                 writer,
+                &self.receipt,
                 &Created {
                     name_hash: hash,
                     identity: Some(id),

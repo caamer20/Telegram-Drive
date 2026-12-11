@@ -278,7 +278,7 @@ fn journal_legacy_torn_tail_further_recovery_and_receipt_io_failure_retry() {
             legacy_wire.extend(serde_json::to_vec(&row).unwrap());
             legacy_wire.push(b'\n');
         }
-        std::fs::write(&receipt, legacy_wire).unwrap();
+        std::fs::write(&receipt, &legacy_wire).unwrap();
         std::fs::OpenOptions::new()
             .append(true)
             .open(&receipt)
@@ -288,8 +288,33 @@ fn journal_legacy_torn_tail_further_recovery_and_receipt_io_failure_retry() {
         drop(app);
         std::fs::write(root.join("fail-export-receipt-unlink"), b"fail").unwrap();
         let mut fresh = restart(&root);
-        assert!(fresh.failure(request(true)).contains("LOCAL_IO"));
-        assert!(receipt.exists());
+        // A permissions failure while repairing the torn record must not
+        // masquerade as the deliberate failure at the final unlink.
+        let error = fresh.failure(request(true));
+        assert!(
+            error.contains("PermissionDenied (receipt fixture)"),
+            "{error}"
+        );
+        let repaired = std::fs::read(&receipt).unwrap();
+        assert!(repaired.starts_with(&legacy_wire));
+        assert!(repaired.ends_with(b"\n"));
+        let suffix: Vec<Value> = repaired[legacy_wire.len()..]
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        let expected = if published {
+            "published"
+        } else {
+            "rolled_back"
+        };
+        assert_eq!(
+            suffix
+                .iter()
+                .filter_map(|row| row["terminal"].as_str())
+                .collect::<Vec<_>>(),
+            [expected]
+        );
         drop(fresh);
         std::fs::remove_file(root.join("fail-export-receipt-unlink")).unwrap();
         let mut fresh = restart(&root);
