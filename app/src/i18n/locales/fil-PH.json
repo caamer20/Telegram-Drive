@@ -564,7 +564,7 @@
     "donate": "Mag-donate",
     "getting_started": "Pagsisimula",
     "close_help": "Isara ang tulong",
-    "privacy_note": "Ang iyong mga kredensyal ay lokal na nakaimbak sa iyong device at hindi kailanman ipapadala sa anumang mga third-party na server. Direktang napupunta ang lahat ng data sa pagitan mo at ng Telegram.",
+    "privacy_note": "Ang iyong mga kredensyal ay lokal na nakaimbak sa iyong device at hindi kailanman ipapadala sa anumang mga third-party na server.",
     "code_sent_telegram_app": "Telegram ay nagpadala ng login code sa na-verify na Telegram chat sa isa sa iyong mga naka-sign in na device.",
     "code_sent_sms": "Telegram ay nagpadala ng login code sa pamamagitan ng SMS.\nTatawagan ka ng",
     "code_sent_call": "Telegram at babasahin nang malakas ang login code.",

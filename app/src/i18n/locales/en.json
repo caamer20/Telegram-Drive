@@ -564,7 +564,7 @@
     "donate": "Donate",
     "getting_started": "Getting Started",
     "close_help": "Close help",
-    "privacy_note": "Your credentials are stored locally on your device and are never sent to any third-party servers. All data goes directly between you and Telegram.",
+    "privacy_note": "Your Telegram credentials are stored on this device. Telegram Drive uses them to connect to Telegram.",
     "code_sent_telegram_app": "Telegram sent the login code to the verified Telegram chat on one of your signed-in devices.",
     "code_sent_sms": "Telegram sent the login code by SMS.",
     "code_sent_call": "Telegram will call you and read the login code aloud.",

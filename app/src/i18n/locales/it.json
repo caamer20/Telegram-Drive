@@ -568,7 +568,7 @@
     "donate": "Dona",
     "getting_started": "Per iniziare",
     "close_help": "Chiudi guida",
-    "privacy_note": "Le tue credenziali sono archiviate localmente sul dispositivo e non vengono mai inviate a server di terze parti. Tutti i dati passano direttamente tra te e Telegram.",
+    "privacy_note": "Le tue credenziali sono archiviate localmente sul dispositivo e non vengono mai inviate a server di terze parti.",
     "code_sent_telegram_app": "Telegram ha inviato il codice di accesso alla chat verificata di Telegram su uno dei tuoi dispositivi connessi.",
     "code_sent_sms": "Telegram ha inviato il codice di accesso tramite SMS.",
     "code_sent_call": "Telegram ti chiamerà e leggerà ad alta voce il codice di accesso.",

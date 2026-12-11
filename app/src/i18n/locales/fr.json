@@ -568,7 +568,7 @@
     "donate": "Faire un don",
     "getting_started": "Premiers pas",
     "close_help": "Fermer l’aide",
-    "privacy_note": "Vos identifiants sont stockés localement sur votre appareil et ne sont jamais envoyés à des serveurs tiers. Toutes les données circulent directement entre vous et Telegram.",
+    "privacy_note": "Vos identifiants sont stockés localement sur votre appareil et ne sont jamais envoyés à des serveurs tiers.",
     "code_sent_telegram_app": "Telegram a envoyé le code de connexion dans la conversation Telegram vérifiée sur l'un de vos appareils connectés.",
     "code_sent_sms": "Telegram a envoyé le code de connexion par SMS.",
     "code_sent_call": "Telegram va vous appeler et lire le code de connexion à voix haute.",

@@ -568,7 +568,7 @@
     "donate": "Doar",
     "getting_started": "Primeiros passos",
     "close_help": "Fechar ajuda",
-    "privacy_note": "Suas credenciais ficam armazenadas localmente no seu dispositivo e nunca são enviadas a servidores de terceiros. Todos os dados são transferidos diretamente entre você e o Telegram.",
+    "privacy_note": "Suas credenciais ficam armazenadas localmente no seu dispositivo e nunca são enviadas a servidores de terceiros.",
     "code_sent_telegram_app": "O Telegram enviou o código de acesso para a conversa verificada do Telegram em um dos seus dispositivos conectados.",
     "code_sent_sms": "O Telegram enviou o código de acesso por SMS.",
     "code_sent_call": "O Telegram ligará para você e lerá o código de acesso.",

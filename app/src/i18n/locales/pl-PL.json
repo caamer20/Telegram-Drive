@@ -572,7 +572,7 @@
     "donate": "Wesprzyj projekt",
     "getting_started": "Pierwsze kroki",
     "close_help": "Zamknij pomoc",
-    "privacy_note": "Twoje dane uwierzytelniające są przechowywane lokalnie na Twoim urządzeniu i nigdy nie są wysyłane na serwery stron trzecich. Wszystkie dane przesyłane są bezpośrednio między Tobą a Telegramem.",
+    "privacy_note": "Twoje dane uwierzytelniające są przechowywane lokalnie na Twoim urządzeniu i nigdy nie są wysyłane na serwery stron trzecich.",
     "code_sent_telegram_app": "Telegram wysłał kod logowania do zweryfikowanego czatu Telegram na jednym z zalogowanych urządzeń.",
     "code_sent_sms": "Telegram wysłał kod do logowania SMS-em.",
     "code_sent_call": "Telegram zadzwoni do Ciebie i odczyta na głos kod logowania.",

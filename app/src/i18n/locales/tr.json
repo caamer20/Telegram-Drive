@@ -564,7 +564,7 @@
     "donate": "Bağış yap",
     "getting_started": "Başlarken",
     "close_help": "Yardımı kapat",
-    "privacy_note": "Kimlik bilgileriniz cihazınızda yerel olarak saklanır ve hiçbir zaman üçüncü taraf sunuculara gönderilmez. Tüm veriler doğrudan sizinle Telegram arasında aktarılır.",
+    "privacy_note": "Kimlik bilgileriniz cihazınızda yerel olarak saklanır ve hiçbir zaman üçüncü taraf sunuculara gönderilmez.",
     "code_sent_telegram_app": "Telegram, giriş kodunu oturum açık cihazlarınızdan birindeki doğrulanmış Telegram sohbetine gönderdi.",
     "code_sent_sms": "Telegram giriş kodunu SMS ile gönderdi.",
     "code_sent_call": "Telegram sizi arayacak ve giriş kodunu sesli olarak okuyacak.",

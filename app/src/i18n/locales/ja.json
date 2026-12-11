@@ -564,7 +564,7 @@
     "donate": "寄付",
     "getting_started": "はじめに",
     "close_help": "ヘルプを閉じる",
-    "privacy_note": "認証情報はこのデバイス内に保存され、第三者のサーバーへ送信されることはありません。すべてのデータはユーザーと Telegram の間で直接送受信されます。",
+    "privacy_note": "認証情報はこのデバイス内に保存され、第三者のサーバーへ送信されることはありません。",
     "code_sent_telegram_app": "Telegramは、ログイン済みデバイスの認証済みTelegramチャットにログインコードを送信しました。",
     "code_sent_sms": "TelegramはログインコードをSMSで送信しました。",
     "code_sent_call": "Telegramから電話があり、ログインコードが読み上げられます。",

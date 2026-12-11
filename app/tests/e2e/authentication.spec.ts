@@ -62,3 +62,15 @@ for (const [reason, outcome] of interruptedRestores) {
     await expect(page.getByRole('button', { name: 'Phone Number', exact: true })).toBeVisible();
   });
 }
+
+test('credential help scopes privacy to Telegram sign-in and offers the full privacy policy', async ({page}) => {
+  await desktopFixture(page, {signedOut: true});
+  await page.goto('/');
+  await page.getByRole('button', {name: 'How do I get my API credentials?'}).click();
+  await expect(page.getByText(/Your Telegram credentials are stored/)).toBeVisible();
+  await expect(page.getByText(/All data goes directly/)).toHaveCount(0);
+  await page.getByRole('button', {name: 'Privacy', exact: true}).click();
+  await expect.poll(() => nativeCalls(page, 'plugin:shell|open')).toContainEqual(expect.objectContaining({
+    args: expect.objectContaining({path: 'https://github.com/caamer20/Telegram-Drive/blob/main/PRIVACY.md'}),
+  }));
+});

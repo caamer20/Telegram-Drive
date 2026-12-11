@@ -564,7 +564,7 @@
     "donate": "Spenden",
     "getting_started": "Erste Schritte",
     "close_help": "Hilfe schließen",
-    "privacy_note": "Deine Zugangsdaten bleiben lokal auf deinem Gerät und werden nie an Drittanbieter-Server gesendet. Alle Daten werden direkt zwischen dir und Telegram übertragen.",
+    "privacy_note": "Deine Zugangsdaten bleiben lokal auf deinem Gerät und werden nie an Drittanbieter-Server gesendet.",
     "code_sent_telegram_app": "Telegram hat den Anmeldecode an den verifizierten Telegram-Chat auf einem deiner angemeldeten Geräte gesendet.",
     "code_sent_sms": "Telegram hat den Anmeldecode per SMS gesendet.",
     "code_sent_call": "Telegram ruft dich an und liest den Anmeldecode vor.",

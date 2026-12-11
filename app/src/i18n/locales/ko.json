@@ -564,7 +564,7 @@
     "donate": "기부",
     "getting_started": "시작하기",
     "close_help": "도움말 닫기",
-    "privacy_note": "자격 증명은 기기에 로컬로 저장되며 타사 서버로 전송되지 않습니다. 모든 데이터는 사용자와 Telegram 사이에서 직접 전송됩니다.",
+    "privacy_note": "자격 증명은 기기에 로컬로 저장되며 타사 서버로 전송되지 않습니다.",
     "code_sent_telegram_app": "Telegram이 로그인된 기기의 인증된 Telegram 채팅으로 로그인 코드를 보냈습니다.",
     "code_sent_sms": "Telegram이 SMS로 로그인 코드를 보냈습니다.",
     "code_sent_call": "Telegram이 전화로 로그인 코드를 읽어 줍니다.",

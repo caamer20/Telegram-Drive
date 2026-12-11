@@ -564,7 +564,7 @@
     "donate": "捐赠",
     "getting_started": "入门",
     "close_help": "关闭帮助",
-    "privacy_note": "凭据保存在你的设备本地，绝不会发送到第三方服务器。所有数据都直接在你与 Telegram 之间传输。",
+    "privacy_note": "凭据保存在你的设备本地，绝不会发送到第三方服务器。",
     "code_sent_telegram_app": "Telegram 已将登录验证码发送到您某台已登录设备上的已验证 Telegram 对话中。",
     "code_sent_sms": "Telegram 已通过短信发送登录验证码。",
     "code_sent_call": "Telegram 将致电并语音播报登录验证码。",

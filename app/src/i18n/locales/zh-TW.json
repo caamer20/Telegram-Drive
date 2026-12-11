@@ -564,7 +564,7 @@
     "donate": "捐贈",
     "getting_started": "開始使用",
     "close_help": "關閉幫助",
-    "privacy_note": "您的憑證是本機儲存在您的裝置上，絕不會傳送到任何第三方伺服器。所有資料都直接在您和 Telegram 之間傳輸。",
+    "privacy_note": "您的憑證是本機儲存在您的裝置上，絕不會傳送到任何第三方伺服器。",
     "code_sent_telegram_app": "Telegram 將登入代碼傳送至您已登入的裝置之一上經過驗證的 Telegram 聊天室。",
     "code_sent_sms": "Telegram 透過簡訊傳送了登入代碼。",
     "code_sent_call": "Telegram 會打電話給您並大聲朗讀登入代碼。",

@@ -564,7 +564,7 @@
     "donate": "Donasi",
     "getting_started": "Memulai",
     "close_help": "Tutup bantuan",
-    "privacy_note": "Kredensial Anda disimpan secara lokal di perangkat Anda dan tidak pernah dikirim ke server pihak ketiga. Semua data dikirim langsung antara Anda dan Telegram.",
+    "privacy_note": "Kredensial Anda disimpan secara lokal di perangkat Anda dan tidak pernah dikirim ke server pihak ketiga.",
     "code_sent_telegram_app": "Telegram mengirim kode masuk ke obrolan Telegram terverifikasi di salah satu perangkat Anda yang sudah masuk.",
     "code_sent_sms": "Telegram mengirim kode masuk melalui SMS.",
     "code_sent_call": "Telegram akan menelepon dan membacakan kode masuk.",

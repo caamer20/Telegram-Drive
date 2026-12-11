@@ -564,7 +564,7 @@
     "donate": "Ủng hộ",
     "getting_started": "Bắt đầu",
     "close_help": "Đóng trợ giúp",
-    "privacy_note": "Thông tin xác thực của bạn được lưu cục bộ trên thiết bị và không bao giờ được gửi đến máy chủ bên thứ ba. Mọi dữ liệu được truyền trực tiếp giữa bạn và Telegram.",
+    "privacy_note": "Thông tin xác thực của bạn được lưu cục bộ trên thiết bị và không bao giờ được gửi đến máy chủ bên thứ ba.",
     "code_sent_telegram_app": "Telegram đã gửi mã đăng nhập đến cuộc trò chuyện Telegram đã xác minh trên một thiết bị đang đăng nhập của bạn.",
     "code_sent_sms": "Telegram đã gửi mã đăng nhập qua SMS.",
     "code_sent_call": "Telegram sẽ gọi và đọc mã đăng nhập cho bạn.",
