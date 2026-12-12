@@ -1,44 +1,43 @@
-## [4.6.0] - Local candidate
+## [4.6.0] - 2026-12-11
 
-- Export selected files or a ready offline pack to a directory you own. Each copied file has a size and SHA-256 digest. Open the manifest from the sign-in screen to check and read local copies.
-- Recover a protected file from its original encrypted bytes with the appropriate passphrase or separate recovery bundle. Interrupted downloads resume from a verified prefix.
-- Desktop uploads automatically split local files into resumable TDMP1 parts when their stored size exceeds 2 GB (2,000,000,000 bytes). The library shows one file. Seek across parts in supported media and download a copy verified against its full SHA-256 digest.
-- Use **Add account** to sign in to another Telegram account. The account switcher keeps each account’s library, vault and transfer queue separate. Switching locks the outgoing vault.
-- Under **Duplicate uploads**, choose to skip an identical unencrypted file or **Copy on Telegram** to add it to another folder. Both options use a SHA-256 match within the current account.
-- Move encrypted files between folders and give a vault-unlocked file a private display name on this device. Enable **Read protected files while unlocked** to let trusted WebDAV clients read compatible protected files stored as a single Telegram document. The app decrypts them in memory. Locking the vault revokes those reads.
-- Use the standalone `td` CLI to list, search, upload and download ordinary files through the desktop app’s local REST API.
-- Restrict transfer staging to a private directory, authenticate the local proxy bridge, and tighten loopback origin checks and archive extraction limits. Encrypted uploads verify the full source before resuming.
-- The supporter service can retry interrupted payment notifications and reconcile refunds or reversals that arrive before the purchase is recorded. The one-time $5.00 USD lifetime ad-free license includes recovery by code and supports up to three active devices.
-- The project uses `GPL-3.0-only`. This version removes the UnRAR library. Download RAR archives to open them externally. ZIP and 7z archives support in-app extraction.
+Telegram Drive 4.6.0 adds multiple accounts, resumable uploads for files larger than 2 GB, and offline exports you can verify without signing in. This desktop update includes the changes since [v4.2.1](https://github.com/caamer20/Telegram-Drive/releases/tag/v4.2.1).
 
-## [4.5.0] - Local candidate
+### Before you update
 
-- Search large libraries one page at a time and review the exact files affected by a bulk action. Changing accounts or locking the vault discards pending results.
-- Record first-visible latency and verified result counts for local search, REST and WebDAV.
+- Keep a separate copy of important files and your vault recovery material. If you have an upload left over from v4.2.0 or earlier, check the destination in Telegram before you retry it.
+- **RAR preview and extraction have been removed.** Download RAR files and open them with an external archive tool. ZIP and 7z extraction remain available in the app.
+- Existing supporters keep their lifetime ad-free entitlement. **No new payment is required.** The optional one-time $5.00 USD purchase covers up to three active devices and includes recovery by code. All features remain available for free.
 
-## [4.4.0] - Local candidate
+### Accounts, search and organization
 
-- Save an encrypted copy of collections, searches, tags, favorites and file references. Preview the backup and choose how to resolve conflicts before import.
-- Undo a completed import where local values still match, and retain changes made afterward. File contents stay in place.
+- Use **Add account** to switch Telegram accounts. Each account has its own library, vault and transfer queue. Switching accounts locks the outgoing vault and clears its previews and search results.
+- Search large libraries a page at a time and review which files a bulk action will affect. Search Settings using translated control names and jump to the matching control.
+- Back up collections, tags, favorites, saved searches and file references in an encrypted file. Preview conflicts before importing and undo the import without discarding later edits. This backup contains organization data only. Use an offline export to copy file contents.
 
-## [4.3.0] - Local candidate
+### Transfers, sync and recovery
 
-- Preview a transfer support report with app and OS versions, the number of transfers included, and any missing history. Copy it locally or open the transfer troubleshooting guide. Privacy settings also explain the fallback when a sponsor provider is blocked.
-- A dismissible guide walks a new account through uploading, downloading and opening its first file. It remembers progress separately for each signed-in account.
-- Settings searches translated control names and takes keyboard focus to the selected control. File shortcuts respect the focused form, menu or toolbar action.
-- The privacy panel explains which requests a sponsor provider receives. A locally previewed support report omits private file names, paths and account identifiers.
-- The catalog packer distributes all 24 translations within the existing bundle limits. Native-language, installed-device and volunteer pilot checks remain open.
+- Desktop uploads split files whose stored size exceeds 2,000,000,000 bytes into resumable parts. The library shows a single file. Seek across parts in supported media and verify the complete download with SHA-256. **Folder Sync skips multipart files.**
+- Under **Duplicate uploads**, skip identical unencrypted content or choose **Copy on Telegram** to add it to another folder in the same account.
+- Retrying an interrupted upload preserves the original publication and corrects bandwidth accounting when the last checkpoint fails. Saved API settings remain available after an offline restart.
+- Folder Sync checks the replacement document before removing an older copy. If an interrupted upload cannot be verified, it reports a conflict. Sync also pauses before deleting more than half of a multi-file folder.
+- Export selected files or a ready offline pack to a folder you control. Open the export manifest from the sign-in screen to verify file sizes and SHA-256 checksums. Windows can now recover a partially written export receipt after an interruption.
+- Recover an individual protected file in the app using its original encrypted data and either the file passphrase or a recovery bundle with its passphrase. The [standalone multipart tool](https://github.com/caamer20/Telegram-Drive/blob/v4.6.0/scripts/recover-multipart.py) handles unencrypted exports only.
 
-## [4.2.2] - 2026-12-01
+### Viewing and integrations
 
-### Desktop release candidate
+- Long PDFs keep your scroll position as offscreen canvases are released. Press **Home** or **End** to reach the first or last page. Video previews offer a retry if playback cannot start.
+- Move encrypted files between folders and assign private display names on this device. WebDAV access to protected files is off by default. You can allow read-only access to eligible single-document files while the vault is unlocked. Locking the vault stops further reads.
+- Build the optional [`td` command-line client](https://github.com/caamer20/Telegram-Drive/tree/v4.6.0/cli) from source to list, search, upload and download ordinary files through the desktop app. Recursive uploads stay tied to one account session, and `--sha256` checks downloads before saving them.
+- A first-run guide walks you through uploading, downloading and opening a file. The app remembers progress for each account and ships with 24 translations.
+- Review a transfer report locally before sharing it. Reports omit private filenames, paths and account identifiers. The app also tightens archive extraction limits and local proxy authentication.
 
-- Correct local bandwidth accounting when a newly queued upload has already been charged and its final recovery checkpoint cannot be saved. Recovery identifies the original publication across retries and restarts. Older interrupted uploads retain their existing destination-check guidance.
-- Keep saved API setup available after an offline restart or an unsuccessful session check. The sign-in screen restores the saved API ID and hash while requiring a valid Telegram session to open the library.
-- Update the 7z reader to address RUSTSEC-2026-0624. Selected members of solid archives still use bounded, account-scoped extraction. Desktop builds now use Rust 1.93.1.
-- Updated the local Worker emulator dependency ws to 8.23.0. The Worker service and payment flow are unchanged.
-- Follow the APK SHA-256 in the separate Android release notes when verifying a sideload. The Android release still carries one signed universal APK.
-- The Windows 10 live-channel disconnect trial in issue #251 remains open. This candidate preserves the one-time USD 5.00 lifetime supporter entitlement, recovery and three-device allowance. Candidate publication and installed upgrade acceptance are pending.
+### Downloads and verification
+
+Choose the Windows x64 installer, the Intel or Apple silicon Mac disk image, or a Linux x64 AppImage, DEB, RPM or Arch package. Use your package manager to update an Arch installation. Android remains on its [separate release channel](https://github.com/caamer20/Telegram-Drive/releases/tag/Androidv4.1.3).
+
+The project now uses GPL-3.0-only. The Windows installer has no Authenticode publisher signature, and the Mac disk images are not Apple-notarized. Check the [signing policy](https://github.com/caamer20/Telegram-Drive/blob/v4.6.0/Docs/CODE_SIGNING.md) and verify downloads before installing.
+
+**Hands-on checks still open.** Installed upgrades from 4.2.1, live Telegram transfers (including the [Windows disconnect case](https://github.com/caamer20/Telegram-Drive/issues/251)) and activation checks with an existing supporter account were not run for this release. See the [acceptance checklist](https://github.com/caamer20/Telegram-Drive/blob/v4.6.0/Docs/RELEASE_ACCEPTANCE_4.6.0.md) for platform coverage.
 
 ## [4.2.1] - 2026-11-29
 
