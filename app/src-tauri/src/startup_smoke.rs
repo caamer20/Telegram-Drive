@@ -80,6 +80,15 @@ mod desktop {
         }
         Ok(())
     }
+    pub(crate) fn needs_folder_probe<R: tauri::Runtime>(
+        app: &tauri::AppHandle<R>,
+    ) -> Result<bool, String> {
+        if requested()?.is_none() {
+            return Ok(false);
+        }
+        validate_profile(app)?;
+        Ok(true)
+    }
     pub(crate) fn mark_ready<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
         let Some(smoke) = requested()? else {
             return Ok(());
@@ -89,6 +98,7 @@ mod desktop {
             "process_id": std::process::id(), "run_token": smoke.token, "profile_identifier": smoke.identifier,
             "version": app.package_info().version.to_string(), "database_ready": true,
             "app_data_ready": true, "streaming_runtime_ready": true,
+            "folder_ipc_ready": true,
             "bundle_type": tauri::utils::platform::bundle_type().map(|kind| kind.to_string()),
             "app_data_dir": app.path().app_data_dir().map_err(|e| e.to_string())?,
             "app_cache_dir": app.path().app_cache_dir().map_err(|e| e.to_string())?,
@@ -105,6 +115,8 @@ mod desktop {
             .map_err(|e| e.to_string())
     }
 }
+#[cfg(desktop)]
+pub(crate) use desktop::needs_folder_probe;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use desktop::{configure, mark_ready, validate_profile};
 #[cfg(any(target_os = "android", target_os = "ios"))]

@@ -115,7 +115,13 @@ function AppContent() {
     const checkSession = async () => {
       try {
         setStartupProgress({ stage: "local", percent: 18 });
-        await invoke("cmd_get_startup_health");
+        const health = await invoke<{ folder_ipc_required?: boolean } | null>("cmd_get_startup_health");
+        if (cancelled) return;
+        if (health?.folder_ipc_required) {
+          const { checkFolderDispatch } = await import("./services/packagedFolderCheck");
+          if (!cancelled) await checkFolderDispatch();
+          return;
+        }
         setStartupProgress({ stage: "session", percent: 38 });
         const store = await load("config.json");
         const saved = await invoke<ProfileStore>("cmd_list_profiles").catch(error => {
