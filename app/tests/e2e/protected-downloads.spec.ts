@@ -13,10 +13,12 @@ type Access = {
   protection_mode: 'vault' | 'passphrase' | 'vault_and_passphrase';
 };
 
-async function startDownload(page: Page, bulk: boolean, access: Access = { state: 'encrypted_key_missing', protection_mode: dualMode }) {
+async function startDownload(page: Page, bulk: boolean, access: Access = { state: 'encrypted_key_missing', protection_mode: dualMode }, replacedWithPlain = false) {
   await desktopFixture(page, {
     encryptionReady: true, vaultState: access.protection_mode === 'passphrase' ? 'none' : 'unlocked',
-    recoveryState: access.state, fileAccess: access, extraPhoto: bulk,
+    // The listing still shows the selected protected file. A subsequent lookup
+    // returns the fixture's plain document if the message changed in the picker.
+    recoveryState: access.state, fileAccess: replacedWithPlain ? undefined : access, extraPhoto: bulk,
   });
   await page.goto('/');
   await page.getByRole('group', { name: 'Photos', exact: true }).click();
@@ -48,6 +50,16 @@ async function startDownload(page: Page, bulk: boolean, access: Access = { state
 
 for (const bulk of [false, true]) {
   const label = bulk ? 'bulk' : 'single-file';
+  test(label + ' download refuses a protected selection replaced with plaintext in the picker', async ({ page }) => {
+    const prompt = await startDownload(page, bulk, { state: 'encrypted_unlocked', protection_mode: 'vault' }, true);
+    await expect.poll(async () => (await nativeCalls(page, 'cmd_get_file_encryption_info')).length).toBe(bulk ? 2 : 1);
+    await expect(page.getByText('File verification failed', { exact: true }).first()).toBeVisible();
+    await expect(prompt).toHaveCount(0);
+    for (const command of ['cmd_transfer_enqueue_many', 'cmd_download_file', 'cmd_stage_file_passphrase']) {
+      expect(await nativeCalls(page, command)).toHaveLength(0);
+    }
+  });
+
   test(label + ' download uses file-passphrase fallback with a different open vault and distinct opaque handles', async ({ page }) => {
     const prompt = await startDownload(page, bulk);
     await prompt.locator('input[type=password]').fill(phrase);

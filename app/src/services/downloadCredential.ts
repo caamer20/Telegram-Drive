@@ -12,12 +12,18 @@ export async function downloadCredential(
     requireCurrent: () => void,
     batch?: { passphrase?: string; declined?: boolean },
     expectedMode?: string,
+    selectedState?: FileEncryptionInfo['state'],
 ) {
     requireCurrent();
     const info = await invoke<FileEncryptionInfo>('cmd_get_file_encryption_info', identity);
     requireCurrent();
     const protectionMode = info.protection_mode;
     const expectedIdentity = info.document_identity;
+    // The save dialog can outlive the document displayed in the file list.
+    // A plain replacement must never inherit a protected selection.
+    if (info.state === 'plain' && selectedState && selectedState !== 'plain') {
+        throw new Error('[DOCUMENT_CHANGED]');
+    }
     if (expectedMode && expectedMode !== 'standard' && expectedMode !== protectionMode) {
         throw new Error('[WRONG_KEY_OR_CORRUPT]');
     }

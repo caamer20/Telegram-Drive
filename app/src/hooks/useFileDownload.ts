@@ -372,15 +372,18 @@ export function useFileDownload(
     const prepareDesktopCredential = async (
         messageId: number,
         folderId: number | null,
-        batch?: { passphrase?: string; declined?: boolean },
-        expectedMode?: string,
-        valid = credentialScope(),
+        { batch, expectedMode, valid = credentialScope(), selectedState }: {
+            batch?: { passphrase?: string; declined?: boolean };
+            expectedMode?: string;
+            valid?: () => boolean;
+            selectedState?: TelegramFile['encryption_state'];
+        },
     ) => {
         try {
             return await downloadCredential({ messageId, folderId, ownerId }, promptSecret, () => {
                 requireCurrent();
                 if (!valid()) throw new Error('[VAULT_LOCKED]');
-            }, batch, expectedMode);
+            }, batch, expectedMode, selectedState);
         } catch (error) {
             if (!isCurrent() || !valid()) return null;
             toast.warning(userFacingError(error, t));
@@ -589,7 +592,10 @@ export function useFileDownload(
         }
     };
 
-    const queueDownload = async (messageId: number, filename: string, folderId: number | null, fileSize?: number) => {
+    const queueDownload = async (
+        messageId: number, filename: string, folderId: number | null,
+        fileSize?: number, selectedState?: TelegramFile['encryption_state'],
+    ) => {
         requireCurrent();
         const actionOwnerId = ownerId;
         const cleanName = sanitizeFilename(filename);
@@ -608,7 +614,7 @@ export function useFileDownload(
         if (!isAndroidPlatform && !savePath) {
             const selected = await pickWithFallback(
                 () => save({ defaultPath: cleanName }),
-                () => queueDownload(messageId, filename, folderId, fileSize),
+                () => queueDownload(messageId, filename, folderId, fileSize, selectedState),
                 { errorTitle: 'Save dialog failed' },
             );
             if (!selected) return;
@@ -627,7 +633,7 @@ export function useFileDownload(
         if (!collisionPolicy) return;
         if (!isCurrent() || ownerRef.current !== actionOwnerId) throw new Error("ACCOUNT_CHANGED");
         const credential = !isAndroidPlatform
-            ? await prepareDesktopCredential(messageId, folderId)
+            ? await prepareDesktopCredential(messageId, folderId, { selectedState })
             : undefined;
         if (!isAndroidPlatform && !credential) return;
         const newItem: DownloadItem = {
@@ -689,9 +695,12 @@ export function useFileDownload(
             const prepared: DownloadItem[] = [];
             const valid = credentialScope();
             const batch: { passphrase?: string; declined?: boolean } = {};
-            for (const item of newItems) {
+            for (const [index, item] of newItems.entries()) {
                 if (!isCurrent() || ownerRef.current !== actionOwnerId) throw new Error("ACCOUNT_CHANGED");
-                const credential = await prepareDesktopCredential(item.messageId, item.folderId, batch, undefined, valid);
+                const file = files[index];
+                const credential = await prepareDesktopCredential(item.messageId, item.folderId, {
+                    batch, valid, selectedState: file.encryption_state ?? file.encryption?.state,
+                });
                 if (!valid()) return;
                 requireCurrent();
                 if (credential) prepared.push({
@@ -839,7 +848,7 @@ export function useFileDownload(
             const item = downloadQueue.find(candidate => ownsItem(candidate) && candidate.id === id);
             if (!item) return;
             if (item.status === 'waiting_for_unlock' || item.protectionMode) {
-                const credential = await prepareDesktopCredential(item.messageId, item.folderId, undefined, item.protectionMode);
+                const credential = await prepareDesktopCredential(item.messageId, item.folderId, { expectedMode: item.protectionMode });
                 requireCurrent();
                 if (!credential) return;
                 if (credential.promptToken) {

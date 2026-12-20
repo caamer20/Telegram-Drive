@@ -1149,7 +1149,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                     activeFolderId={activeFolderId}
                     onFileClick={handleFileClick}
                     onDelete={handleDelete}
-                    onDownload={(file) => queueDownload(file.id, file.name, sourceFolder(file, activeFolderId), file.size)}
+                    onDownload={(file) => queueDownload(file.id, file.name, sourceFolder(file, activeFolderId), file.size, file.encryption_state ?? file.encryption?.state)}
                     onPreview={handlePreview}
                     onManualUpload={handleManualUpload}
                     onFolderUpload={handleFolderUpload}
@@ -1178,7 +1178,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 <LazyFeatureBoundary key={`preview:${previewFileKey(previewFile)}`}>
                     <LazyPreviewModal
                         file={previewFile}
-                        onDownload={() => queueDownload(previewFile.id, previewFile.name, sourceFolder(previewFile, activeFolderId), previewFile.size)}
+                        onDownload={() => queueDownload(previewFile.id, previewFile.name, sourceFolder(previewFile, activeFolderId), previewFile.size, previewFile.encryption_state ?? previewFile.encryption?.state)}
                         activeFolderId={sourceFolder(previewFile, activeFolderId)}
                         localPath={localPreview?.key === previewFileKey(previewFile) ? localPreview.path : undefined}
                         onClose={() => setPreviewFile(null)}

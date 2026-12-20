@@ -10,6 +10,7 @@ const SAFE_ERROR_KEYS: Record<string, string> = {
   ENCRYPTED_METADATA_INVALID: 'recovery263.metadata',
   ENCRYPTED_HEADER_PENDING: 'recovery263.pending',
   ENCRYPTED_HEADER_INVALID: 'activity.category_integrity',
+  DOCUMENT_CHANGED: 'activity.category_integrity',
   ENCRYPTED_UNSUPPORTED_VERSION: 'protection_labels.newer_version',
 };
 
