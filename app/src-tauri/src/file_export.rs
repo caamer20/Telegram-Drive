@@ -1179,7 +1179,8 @@ async fn export_selection(
         )?);
     }
     let mut entries = Vec::with_capacity(inputs.len());
-    let stage = async {
+    // The revocation watcher and the command must not each embed the full staging future.
+    let stage = Box::pin(async {
         for (index, input) in inputs.iter().enumerate() {
             let ordinal = index + 1;
             job.check(&account)?;
@@ -1233,7 +1234,7 @@ async fn export_selection(
             entries.push(entry);
         }
         Ok::<(), String>(())
-    };
+    });
     // A protected item can already be staged while a later ordinary item
     // stalls. Keep the whole selection revocable until publication.
     #[cfg(desktop)]

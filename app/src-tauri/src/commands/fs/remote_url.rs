@@ -238,7 +238,7 @@ pub async fn cmd_upload_from_url(
     let limiter = state.inner();
     let result = crate::workspace::with_operation_account(
         &account,
-        cmd_upload_from_url_owned(
+        Box::pin(cmd_upload_from_url_owned(
             RemoteUpload {
                 url,
                 transfer_id,
@@ -260,7 +260,7 @@ pub async fn cmd_upload_from_url(
                 crypto_state,
                 db_pool,
             },
-        ),
+        )),
     )
     .await;
     limiter

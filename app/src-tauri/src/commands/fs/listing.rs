@@ -676,7 +676,9 @@ pub async fn cmd_get_files(
         .await
         .insert(registration_key.clone(), request_id.clone());
 
-    let result = async {
+    // Keep the nested listing future out of the WebView dispatcher stack.
+    // Await it in this task so cancellation and request cleanup stay coupled.
+    let result = Box::pin(async {
         let client_opt = { state.client.lock().await.clone() };
         workspace_account.validate()?;
         let client = match client_opt {
@@ -872,7 +874,7 @@ pub async fn cmd_get_files(
         );
 
         Ok(response)
-    }
+    })
     .await;
     // Every exit (including a persistence error) retires only this request.
     let mut active = active_file_loads.write().await;
@@ -910,6 +912,15 @@ pub async fn cmd_search_global(
 
 #[tauri::command]
 pub async fn cmd_scan_folders(
+    app: tauri::AppHandle,
+    owner_id: Option<String>,
+    state: State<'_, TelegramState>,
+    db_pool: State<'_, DbConnection>,
+) -> Result<Vec<FolderMetadata>, String> {
+    Box::pin(scan_folders(app, owner_id, state, db_pool)).await
+}
+
+async fn scan_folders(
     app: tauri::AppHandle,
     owner_id: Option<String>,
     state: State<'_, TelegramState>,

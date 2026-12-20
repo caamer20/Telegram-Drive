@@ -255,7 +255,7 @@ pub async fn cmd_download_file(
     let limiter = state.inner();
     let result = crate::workspace::with_operation_account(
         &account,
-        cmd_download_file_owned(
+        Box::pin(cmd_download_file_owned(
             req,
             TransferContext {
                 app_handle,
@@ -265,7 +265,7 @@ pub async fn cmd_download_file(
                 crypto_state,
                 db_pool,
             },
-        ),
+        )),
     )
     .await;
     limiter
