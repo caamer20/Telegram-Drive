@@ -26,9 +26,13 @@ if (mode === 'descendant') {
   } else if (mode === 'deadline') {
     setInterval(() => {}, 100);
   } else {
-    const directory = path.join(root, identifier); fs.mkdirSync(directory);
+    // Known-folder APIs can resolve a profile outside the smoke launcher root.
+    const directory = path.join(mode.startsWith('folder-') ? path.dirname(evidence) : root, identifier);
+    fs.mkdirSync(directory);
     const record = { process_id: process.pid, run_token: token, profile_identifier: identifier, version: '4.0.0',
       database_ready: true, app_data_ready: true, streaming_runtime_ready: true, bundle_type: mode === 'wrong-kind' ? 'rpm' : 'nsis' };
+    if (mode !== 'folder-missing') record.folder_ipc_ready = mode !== 'folder-failed';
+    if (mode === 'folder-string') record.folder_ipc_ready = 'true';
     for (const name of ['app_data_dir', 'app_cache_dir', 'app_config_dir', 'app_local_data_dir']) record[name] = directory;
     const publish = () => {
       fs.writeFileSync(path.join(root, 'startup-ready.partial'), JSON.stringify(record));

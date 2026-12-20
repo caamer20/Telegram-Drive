@@ -74,7 +74,10 @@ async function main() {
         for (const name of ['app_data_dir', 'app_cache_dir', 'app_config_dir', 'app_local_data_dir']) {
           if (typeof value[name] !== 'string' || path.basename(value[name]) !== identifier) throw new Error(`Readiness ${name} is not the isolated Tauri profile`);
         }
+        // Preserve the authenticated profile paths for cleanup even if a
+        // legacy app reports healthy local services before testing folder IPC.
         ready = value;
+        if (value.folder_ipc_ready !== true) throw new Error('Packaged application did not confirm folder IPC readiness');
         if (options.bundleType && value.bundle_type !== options.bundleType) throw new Error(`Runtime bundle type ${value.bundle_type ?? 'unknown'} does not match ${options.bundleType}`);
         break;
       }
@@ -100,6 +103,10 @@ async function main() {
           const outcome = JSON.parse(fs.readFileSync(`${launchRecord}.reaped`, 'utf8'));
           if (typeof outcome.natural_exit !== 'boolean' || !Number.isInteger(outcome.exit_code)) throw new Error('Invalid Windows smoke job outcome');
           naturalExit = outcome.natural_exit;
+          if (naturalExit) {
+            const code = (outcome.exit_code >>> 0).toString(16).padStart(8, '0');
+            console.error(`[packaged-smoke] Windows application exit code 0x${code}`);
+          }
         } else { try { process.kill(-child.pid, 'SIGTERM'); } catch {} }
       }
       await boundedWait(completion, 2_000);

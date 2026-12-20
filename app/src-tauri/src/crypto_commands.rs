@@ -540,6 +540,25 @@ pub async fn cmd_get_file_encryption_info(
     state: State<'_, crate::TelegramState>,
     crypto_state: State<'_, CryptoState>,
 ) -> Result<FileEncryptionInfo, String> {
+    Box::pin(file_encryption_info(
+        app,
+        message_id,
+        folder_id,
+        owner_id,
+        state,
+        crypto_state,
+    ))
+    .await
+}
+
+async fn file_encryption_info(
+    app: tauri::AppHandle,
+    message_id: i32,
+    folder_id: Option<i64>,
+    owner_id: Option<String>,
+    state: State<'_, crate::TelegramState>,
+    crypto_state: State<'_, CryptoState>,
+) -> Result<FileEncryptionInfo, String> {
     let account = crate::workspace::AccountGuard::open(
         &app.path().app_data_dir().map_err(|e| e.to_string())?,
         owner_id.as_deref(),

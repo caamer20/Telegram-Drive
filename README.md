@@ -55,7 +55,7 @@ Telegram Drive turns Telegram's familiar file storage into a focused, desktop-st
 
 ## Download and install
 
-[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. This source tree targets desktop **4.7.0** and may be ahead of the published installers. Android / Google TV **4.1.3** ships separately.
+[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. This source tree targets desktop **4.7.1** and may be ahead of the published installers. Android / Google TV **4.1.3** ships separately.
 
 | Platform | Download | Notes |
 | --- | --- | --- |

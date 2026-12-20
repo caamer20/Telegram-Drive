@@ -1,3 +1,18 @@
+## [4.7.1] - 2026-12-20
+
+Telegram Drive 4.7.1 fixes a Windows crash that could close the app while a folder was still loading. Thanks to the reporter of [issue #263](https://github.com/caamer20/Telegram-Drive/issues/263) for showing where the window disappeared.
+
+### What changed
+
+- Opening a folder, scanning for folders and checking protected files now use less stack space. Uploads, downloads and exports get the same protection. Windows also reserves more stack space for the app's main thread.
+- The packaged app check now sends seven file and folder requests through the real desktop window and verifies that the app still responds. It runs in an empty, signed-out test profile.
+
+### Updating safely
+
+- Update in place and reopen the same folder. Keep your existing profile, vault, recovery material and an independent copy of important files. A new vault with the same password has different keys. See [protected file recovery](https://github.com/caamer20/Telegram-Drive/blob/v4.7.1/Docs/TRANSFER_AND_VAULT_TROUBLESHOOTING.md) if a file stays locked.
+- Telegram wait times still apply. Avoid downgrading with pending waits or unresolved downloads. Existing supporters keep lifetime ad-free access without another payment. All features remain free.
+- See the [download verification guide](https://github.com/caamer20/Telegram-Drive/blob/v4.7.1/Docs/CODE_SIGNING.md) and [installed upgrade checklist](https://github.com/caamer20/Telegram-Drive/blob/v4.7.1/Docs/RELEASE_ACCEPTANCE_4.7.1.md). Windows Authenticode and macOS Developer ID signing and notarization are not configured for this release.
+
 ## [4.7.0] - 2026-12-19
 
 Telegram Drive 4.7.0 makes it easier to tell which protected files you can open and when a transfer can resume. It addresses the access and retry problems investigated in [issue #263](https://github.com/caamer20/Telegram-Drive/issues/263).

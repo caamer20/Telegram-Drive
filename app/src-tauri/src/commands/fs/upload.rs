@@ -243,9 +243,11 @@ pub(crate) async fn upload_local_file(
     .await?;
     let operation = crate::commands::flood::Operation::Upload(request.options.folder_id);
     let state = context.state.inner();
-    let result =
-        crate::workspace::with_operation_account(&account, cmd_upload_file_owned(request, context))
-            .await;
+    let result = crate::workspace::with_operation_account(
+        &account,
+        Box::pin(cmd_upload_file_owned(request, context)),
+    )
+    .await;
     state.finish_operation(&account, operation, result).await
 }
 

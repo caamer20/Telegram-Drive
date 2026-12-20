@@ -22,6 +22,16 @@ test('smoke CLI accepts numeric-leading nonce with a valid isolated identity and
   assert.equal(record.identifier, `com.cameronamer.telegramdrive.smoke.r${token}`);
   assert.equal(fs.existsSync(record.root), false);
 });
+for (const mode of ['folder-missing', 'folder-failed', 'folder-string']) {
+  test(`smoke CLI rejects startup without confirmed folder IPC (${mode}) and removes the isolated profile`, t => {
+    const { result, record, evidence } = journey(t, mode);
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /folder IPC/i);
+    assert.doesNotMatch(result.stdout, /Startup readiness passed/);
+    assert.equal(fs.existsSync(path.join(path.dirname(evidence), record.identifier)), false);
+    assert.equal(fs.existsSync(record.root), false);
+  });
+}
 test('smoke CLI rejects incorrect runtime package metadata', t => {
   const { result, record } = journey(t, 'wrong-kind', ['--expected-bundle-type', 'nsis']);
   assert.notEqual(result.status, 0);
@@ -35,6 +45,7 @@ test('early exit keeps the startup failure and reaps surviving descendants befor
   const pid = Number(fs.readFileSync(`${evidence}.child`, 'utf8'));
   assert.ok(Number.isSafeInteger(pid) && pid > 1, 'Descendant must report a valid PID');
   if (process.platform === 'win32') {
+    assert.match(result.stderr, /Windows application exit code 0x00000007/);
     const check = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' });
     assert.equal(check.status, 0, check.stderr); assert.ok(!check.stdout.includes(`"${pid}"`), check.stdout);
   } else {
