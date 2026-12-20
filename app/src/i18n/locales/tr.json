@@ -1715,5 +1715,30 @@
     "remove_secondary": "Bu kayıtlı oturum, yerel veritabanları ve kasa kalıcı olarak silinsin mi? Önce kurtarma paketinizi yedekleyin.",
     "remove_primary": "Bu kayıtlı oturum kaldırılsın mı? Veritabanları ve kasa bu cihazda kalır.",
     "sign_out": "Bu hesaptan çıkış yapılsın mı? Veritabanları ve kasa bu cihazda kalır."
+  },
+  "transferLimits": {
+    "used": "Bu hafta kullanılan",
+    "reserved": "Ayrılan",
+    "available": "Kullanılabilir",
+    "reset": "{{date}} tarihinde sıfırlanır",
+    "quota": "Haftalık kota aşıldı",
+    "accounting": "Veri kullanım kaydını kontrol edin",
+    "media_wait": "Telegram medya aktarımını sınırladı",
+    "slow_mode": "Bu sohbette yavaş mod açık"
+  },
+  "recovery263": {
+    "newVault": "Yeni kasa yeni bir anahtar kullanır. Eski parolayı yeniden kullanmak önceki kasanın dosyalarını açmaz.",
+    "found": "Şifreli dosyalar bulundu. Önce asıl kasayı geri yükleyin.",
+    "credentialHelp": "Kasa parolası kendi kasasını açar. Çevrimdışı kurtarma için dosya parolasını veya asıl kurtarma paketiyle birlikte paketin kurtarma parolasını kullanın.",
+    "vaultMismatch": "Bu kasa dosyayı doğrulayamadı.",
+    "metadata": "Dosya üst verileri okunamıyor",
+    "pending": "Klasörü yenileyip tekrar deneyin.",
+    "invalidCredential": "Dosya parolasını veya kurtarma paketini kontrol edin.",
+    "removeGroup": "Yalnızca grubu kaldır",
+    "removeGroupMessage": "“{{name}}” kaldırılsın mı? Klasörler ve dosyalar Telegram’da kalacak.",
+    "deleteChannel": "Telegram kanalını sil",
+    "deleteChannelMessage": "“{{name}}” kanalı ile tüm mesajları ve dosyaları Telegram’dan kalıcı olarak silinsin mi?",
+    "missingChannel": "“{{name}}” Telegram’da bulunamadı. Yerel kayıt kaldırılsın mı?",
+    "deleted": "“{{name}}” kaldırıldı."
   }
 }

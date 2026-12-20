@@ -3,7 +3,10 @@
 use super::{journal, Object, Part, Scope, TdmpManifest};
 use crate::{
     bandwidth::{BandwidthManager, BandwidthReservation},
-    commands::fs,
+    commands::{
+        flood::{Operation, Wait, DEFERRED},
+        fs,
+    },
     crypto::{
         policy,
         secret::{SecretBytes, SecretKey},
@@ -133,6 +136,10 @@ struct Receipt {
     remote_sha256: String,
     object: Option<Object>,
     proof: Proof,
+    // A definite refusal permits retry with the original publication ID.
+    // Missing (including legacy rows) means reconcile before any new send.
+    #[serde(default)]
+    refused: bool,
 }
 #[derive(Serialize, Deserialize)]
 enum Proof {
@@ -201,23 +208,33 @@ impl<R: AsyncRead + Unpin> AsyncRead for HashReader<'_, R> {
     }
 }
 
+type Prepared = (Transmission, BandwidthReservation);
+
+async fn ready(scope: &Scope<'_>, app: &AppHandle) -> Result<(), String> {
+    app.state::<crate::TelegramState>()
+        .wait_for_operation(scope.account, Operation::Upload(scope.folder), "", false)
+        .await
+}
+
 async fn transmit<R: AsyncRead + Unpin + Send>(
     scope: &Scope<'_>,
     writer: &Writer<'_>,
     input: &mut R,
     size: u64,
     name: &str,
-) -> Result<(Transmission, Receipt), String> {
+    prior_token: Option<NonZeroI64>,
+) -> Result<(Prepared, Receipt), String> {
     use crate::traffic::{Direction, Reader, Traffic};
     if size == 0 || size > super::PART_SIZE {
         return Err("Multipart object exceeds the stored-size limit".into());
     }
     writer.validate(scope.account)?;
-    let token = random_id();
+    ready(scope, writer.app).await?;
+    let token = prior_token.unwrap_or_else(random_id);
     let quota = writer.app.state::<Arc<BandwidthManager>>().inner().clone();
     // Slice reservations must not inherit the queue's attempt counter.
     // Skipping committed slices on retry would otherwise reuse earlier indices.
-    let mut hold = upload_publication::with_upload_id(scope.account.owner, token, false, async {
+    let hold = upload_publication::with_upload_id(scope.account.owner, token, false, async {
         BandwidthReservation::upload(quota.clone(), size)
     })
     .await?;
@@ -230,7 +247,9 @@ async fn transmit<R: AsyncRead + Unpin + Send>(
         account: scope.account.clone(),
         direction: Direction::Upload,
     };
-    let mut reader = HashReader::new(Reader::new(input, traffic), None);
+    let input = Reader::new(input, traffic)
+        .for_upload(&writer.app.state::<crate::TelegramState>(), scope.folder);
+    let mut reader = HashReader::new(input, None);
     let transmit = async {
         #[cfg(feature = "native-e2e")]
         if crate::native_e2e::multipart::installed() {
@@ -244,25 +263,28 @@ async fn transmit<R: AsyncRead + Unpin + Send>(
                 .map_err(|e| e.to_string())?;
             return Ok(Transmission::Fixture(bytes));
         }
-        scope
-            .client
-            .upload_stream(
-                &mut reader,
-                usize::try_from(size).map_err(|e| e.to_string())?,
-                name.to_string(),
-            )
-            .await
-            .map(Transmission::Telegram)
-            .map_err(crate::commands::utils::map_error)
+        crate::resumable_upload::TelegramSink {
+            client: scope.client,
+            state: &writer.app.state::<crate::TelegramState>(),
+            account: scope.account,
+            folder: scope.folder,
+        }
+        .upload_stream(
+            &mut reader,
+            usize::try_from(size).map_err(|e| e.to_string())?,
+            name.to_string(),
+        )
+        .await
+        .map(Transmission::Telegram)
+        .map_err(crate::commands::utils::map_error)
     }
     .await?;
     let remote_sha256 = reader.digest(size)?;
-    hold.commit();
-    quota.finalized_upload(&scope.account.owner.to_string(), token);
     writer.validate(scope.account)?;
     Ok((
-        transmit,
+        (transmit, hold),
         Receipt {
+            refused: false,
             name: name.into(),
             size,
             token,
@@ -291,16 +313,19 @@ impl Receipt {
         };
         match data {
             #[cfg(feature = "native-e2e")]
-            Transmission::Fixture(bytes) => crate::native_e2e::multipart::publish(
-                scope.client,
-                scope.peer,
-                self.name.clone(),
-                caption.into(),
-                mime.into(),
-                self.token.get(),
-                bytes,
-            )
-            .and_then(|m| Ok((m.id(), Some(self.check(scope, &m)?)))),
+            Transmission::Fixture(bytes) => {
+                let message = crate::native_e2e::multipart::publish(
+                    scope.client,
+                    scope.peer,
+                    self.name.clone(),
+                    caption.into(),
+                    mime.into(),
+                    self.token.get(),
+                    bytes,
+                )?;
+                crate::native_e2e::multipart::after_acceptance().await;
+                Ok((message.id(), Some(self.check(scope, &message)?)))
+            }
             Transmission::Telegram(file) => {
                 let mut media = upload_publication::document(file, None);
                 media.mime_type = mime.into();
@@ -409,19 +434,51 @@ impl Receipt {
         scope: &Scope<'_>,
         writer: &Writer<'_>,
         id: &str,
-        data: Option<Transmission>,
+        data: Option<Prepared>,
     ) -> Result<Object, String> {
         writer.validate(scope.account)?;
         if let Some(saved) = &self.object {
             scope.verify(std::slice::from_ref(saved)).await?;
             return Ok(saved.clone());
         }
-        let message = if let Some(data) = data {
+        let message = if let Some((data, mut hold)) = data {
+            ready(scope, writer.app).await?;
             // An interruption after this commit must reconcile, not repeat
             // the send based on a guessed message ID or opaque filename.
             journal::put(scope, id, self).await?;
             writer.validate(scope.account)?;
+            let quota = writer.app.state::<Arc<BandwidthManager>>();
+            let charge = match hold.commit_before_send() {
+                Ok(charge) => charge,
+                Err(error) => {
+                    // No send has taken place, so there is nothing to reconcile.
+                    self.refused = true;
+                    journal::put(scope, id, self).await?;
+                    return Err(error);
+                }
+            };
             let reply = self.send(scope, data).await;
+            if let Err(error) = &reply {
+                if let Some(wait) = Wait::parse(error) {
+                    // No Telegram object was accepted. Save the deadline and
+                    // allow only this known rejection to be transmitted again.
+                    // Release this exact charge before another async operation.
+                    let released = charge.refused(&quota);
+                    let saved = writer
+                        .app
+                        .state::<crate::TelegramState>()
+                        .record_wait(scope.account, Operation::Upload(scope.folder), wait)
+                        .await;
+                    self.refused = true;
+                    journal::put(scope, id, self).await?;
+                    saved?;
+                    released?;
+                    return Err(DEFERRED.into());
+                }
+            }
+            // Preserve the conservative charge on an uncertain outcome.
+            // Such a receipt can only be reconciled, never blindly replayed.
+            quota.finalized_upload(&scope.account.owner.to_string(), self.token);
             crate::file_inventory::changed(scope.account, scope.folder, &[])?;
             let (sent, bound) = reply?;
             if let Some(object) = bound {
@@ -447,7 +504,14 @@ impl Receipt {
             }
             message
         } else {
-            self.recover(scope, writer.app).await?
+            let message = self.recover(scope, writer.app).await?;
+            // The previous process could have stopped after committing the
+            // charge but before receiving the acknowledgement.
+            writer
+                .app
+                .state::<Arc<BandwidthManager>>()
+                .finalized_upload(&scope.account.owner.to_string(), self.token);
+            message
         };
         let object = self.check(scope, &message)?;
         writer.validate(scope.account)?;
@@ -490,7 +554,21 @@ pub(crate) async fn publish_manifest(
         {
             return Err("Manifest inputs changed while publication was pending".into());
         }
-        (receipt, None)
+        if receipt.refused {
+            let (data, mut retry) = transmit(
+                scope,
+                writer,
+                &mut bytes.as_slice(),
+                bytes.len() as u64,
+                &name,
+                Some(receipt.token),
+            )
+            .await?;
+            retry.proof = receipt.proof;
+            (retry, Some(data))
+        } else {
+            (receipt, None)
+        }
     } else {
         let bytes = writer.encode(&body).await?;
         let (data, mut receipt) = transmit(
@@ -499,6 +577,7 @@ pub(crate) async fn publish_manifest(
             &mut bytes.as_slice(),
             bytes.len() as u64,
             &name,
+            None,
         )
         .await?;
         receipt.proof = Proof::Manifest(bytes);

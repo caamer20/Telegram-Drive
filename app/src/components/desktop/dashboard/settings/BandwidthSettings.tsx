@@ -15,6 +15,7 @@ export function BandwidthSettings() {
   const [quota, setQuota] = useState('');
   const [savedQuota, setSavedQuota] = useState('');
   const [saving, setSaving] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!isLoaded) return;
@@ -22,8 +23,8 @@ export function BandwidthSettings() {
     void invoke<{ limit_bytes: number }>('cmd_get_bandwidth').then(stats => {
       if (cancelled) return;
       const value = String(stats.limit_bytes / 1024 ** 3);
-      setQuota(value); setSavedQuota(value); setFailed(false);
-    }, () => { if (!cancelled) setFailed(true); });
+      setQuota(value); setSavedQuota(value); setFailed(false); setUnavailable(false);
+    }, () => { if (!cancelled) setUnavailable(true); });
     return () => { cancelled = true; };
   }, [isLoaded]);
   const save = async () => {
@@ -33,7 +34,7 @@ export function BandwidthSettings() {
     try {
       const stats = await invoke<{ limit_bytes: number }>('cmd_set_weekly_quota', { limitBytes: bytes });
       const value = String(stats.limit_bytes / 1024 ** 3);
-      setQuota(value); setSavedQuota(value); setFailed(false);
+      setQuota(value); setSavedQuota(value); setFailed(false); setUnavailable(false);
     } catch { setFailed(true); } finally { setSaving(false); }
   };
   const windows = settings.bandwidthWindows;
@@ -45,9 +46,10 @@ export function BandwidthSettings() {
   return <section className="rounded-lg bg-telegram-hover/50 p-3 space-y-3" aria-label={t('settings.bandwidth_throttle')}>
     <label className="flex items-center justify-between gap-2 text-sm text-telegram-text">
       <span>{t('settings.weekly_quota')}</span>
-      <input type="number" min="0" step="any" value={quota} disabled={saving} onChange={event => setQuota(event.target.value)} className="w-24 rounded border border-telegram-border bg-telegram-bg p-1" />
-      <button type="button" onClick={() => void save()} disabled={saving || quota === '' || quota === savedQuota} className="rounded border border-telegram-border px-2 py-1 disabled:opacity-40">{t('common.save')}</button>
+      <input type="number" min="0" step="any" value={quota} disabled={unavailable || saving} onChange={event => setQuota(event.target.value)} className="w-24 rounded border border-telegram-border bg-telegram-bg p-1" />
+      <button type="button" onClick={() => void save()} disabled={unavailable || saving || quota === '' || quota === savedQuota} className="rounded border border-telegram-border px-2 py-1 disabled:opacity-40">{t('common.save')}</button>
     </label>
+    {unavailable && <p role="alert" className="text-xs text-red-400">{t('transferLimits.accounting')}</p>}
     {failed && <p role="alert" className="text-xs text-red-400">{t('common.operation_failed')}</p>}
     {rate(t('settings.download_limit'), settings.bandwidthLimitDownKBs, value => updateSetting('bandwidthLimitDownKBs', value))}
     <div className="flex items-center justify-between gap-2 text-sm text-telegram-text">

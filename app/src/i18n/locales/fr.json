@@ -1722,5 +1722,30 @@
     "remove_secondary": "Supprimer définitivement cette session enregistrée, les bases de données locales et le coffre ? Sauvegardez d’abord le paquet de récupération.",
     "remove_primary": "Supprimer cette session enregistrée ? Les bases de données et le coffre restent sur cet appareil.",
     "sign_out": "Se déconnecter de ce compte ? Les bases de données et le coffre restent sur cet appareil."
+  },
+  "transferLimits": {
+    "used": "Consommé cette semaine",
+    "reserved": "Réservé",
+    "available": "Disponible",
+    "reset": "Réinitialisation le {{date}}",
+    "quota": "Quota hebdomadaire dépassé",
+    "accounting": "Vérifiez le suivi de la consommation",
+    "media_wait": "Telegram limite les transferts multimédias",
+    "slow_mode": "Mode lent dans cette discussion"
+  },
+  "recovery263": {
+    "newVault": "Un nouveau coffre utilise une nouvelle clé. Réutiliser l’ancienne phrase secrète ne déverrouillera pas les fichiers de l’ancien coffre.",
+    "found": "Fichiers chiffrés détectés. Restaurez d’abord le coffre d’origine.",
+    "credentialHelp": "La phrase secrète du coffre ouvre ce coffre. Hors ligne, utilisez la phrase secrète du fichier ou le kit de récupération d’origine avec sa phrase secrète de récupération.",
+    "vaultMismatch": "Ce coffre n’a pas pu vérifier ce fichier.",
+    "metadata": "Métadonnées du fichier illisibles",
+    "pending": "Actualisez le dossier et réessayez.",
+    "invalidCredential": "Vérifiez la phrase secrète du fichier ou le kit de récupération.",
+    "removeGroup": "Retirer uniquement le groupe",
+    "removeGroupMessage": "Retirer « {{name}} » ? Les dossiers et fichiers restent dans Telegram.",
+    "deleteChannel": "Supprimer le canal Telegram",
+    "deleteChannelMessage": "Supprimer définitivement « {{name}} » ainsi que tous ses messages et fichiers sur Telegram ?",
+    "missingChannel": "« {{name}} » est introuvable sur Telegram. Retirer l’entrée locale ?",
+    "deleted": "« {{name}} » a été retiré."
   }
 }

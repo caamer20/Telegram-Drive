@@ -192,20 +192,38 @@ pub(crate) trait Transport: Sync {
 pub(crate) struct TelegramTransport<'a> {
     pub(crate) client: &'a grammers_client::Client,
     pub(crate) peer: &'a grammers_client::types::Peer,
+    pub(crate) state: &'a crate::TelegramState,
+    pub(crate) account: &'a crate::workspace::AccountGuard,
+    pub(crate) folder: Option<i64>,
+}
+impl TelegramTransport<'_> {
+    async fn ready(&self) -> Result<(), String> {
+        self.state
+            .wait_for_operation(
+                self.account,
+                crate::commands::flood::Operation::Upload(self.folder),
+                "",
+                false,
+            )
+            .await
+    }
 }
 impl Transport for TelegramTransport<'_> {
     type Receipt = i32;
     async fn upload_thumbnail(
         &self,
-        mut reader: ThumbnailReader,
+        reader: ThumbnailReader,
         len: usize,
     ) -> Result<grammers_client::types::media::Uploaded, String> {
+        self.ready().await?;
+        let mut reader = reader.for_upload(self.state, self.folder);
         self.client
             .upload_stream(&mut reader, len, "video-preview.jpg".into())
             .await
             .map_err(crate::commands::utils::map_error)
     }
     async fn publish(&self, payload: Publication) -> Result<Self::Receipt, String> {
+        self.ready().await?;
         crate::upload_publication::send(self.client, self.peer, payload.media, payload.caption)
             .await
     }

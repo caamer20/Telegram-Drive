@@ -44,10 +44,12 @@ interface GroupTabProps {
 }
 
 function GroupTab({ id, groupId, label, colorHex, active, onClick, onEdit, isSortable = true }: GroupTabProps) {
+    const { t } = useTranslation();
     const {
         attributes,
         listeners,
         setNodeRef,
+        setActivatorNodeRef,
         transform,
         transition,
         isDragging,
@@ -67,29 +69,34 @@ function GroupTab({ id, groupId, label, colorHex, active, onClick, onEdit, isSor
         <div
             ref={setNodeRef}
             style={style}
-            {...attributes}
-            {...listeners}
-            onClick={onClick}
-            className={`quiet-control flex h-7 flex-shrink-0 cursor-pointer select-none items-center gap-1.5 border px-2 text-badge font-medium ${
+            className={`quiet-control flex h-7 flex-shrink-0 cursor-pointer select-none items-center gap-1 border text-badge font-medium ${
                 active
                     ? 'border-app-accent/30 bg-app-selected text-app-accent'
                     : 'border-app-border bg-app-surface text-app-text-secondary hover:border-app-border-strong hover:text-app-text'
             }`}
         >
-            {colorHex && (
-                <span
-                    className="w-2 h-2 rounded-full flex-shrink-0"
-                    style={{ backgroundColor: colorHex }}
-                />
-            )}
-            <span className="truncate max-w-[80px]"><bdi dir="auto">{label}</bdi></span>
+            <button
+                type="button"
+                ref={setActivatorNodeRef}
+                {...(isSortable ? attributes : {})}
+                {...listeners}
+                aria-pressed={active}
+                onKeyDown={event => {
+                    // Enter selects a group. Space remains the keyboard drag handle.
+                    if (event.key !== 'Enter' || isDragging) listeners?.onKeyDown?.(event);
+                }}
+                onClick={onClick}
+                className="flex h-full items-center gap-1.5 px-2"
+            >
+                {colorHex && <span className="h-2 w-2 flex-shrink-0 rounded-full" style={{ backgroundColor: colorHex }} />}
+                <span className="max-w-[80px] truncate"><bdi dir="auto">{label}</bdi></span>
+            </button>
             {onEdit && active && groupId !== 'all' && groupId !== null && (
                 <button
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onEdit();
-                    }}
-                    className="rounded p-0.5 text-app-text-secondary hover:bg-app-hover hover:text-app-text"
+                    type="button"
+                    aria-label={t('common.edit_group_name')}
+                    onClick={onEdit}
+                    className="me-1 rounded p-0.5 text-app-text-secondary hover:bg-app-hover hover:text-app-text"
                 >
                     <Settings2 className="w-3 h-3" />
                 </button>
@@ -114,10 +121,11 @@ interface SidebarProps {
     onSync: () => void;
     onLogout: () => void;
     bandwidth: BandwidthStats | null;
+    accountingUnavailable?: boolean;
     onAssignFolderToGroup: (folderId: number, groupId: number | null) => Promise<void>;
     onCreateGroup: (name: string, colorHex: string) => Promise<void>;
     onUpdateGroup: (groupId: number, name: string, colorHex: string) => Promise<void>;
-    onDeleteGroup: (groupId: number) => Promise<void>;
+    onDeleteGroup: (group: FolderGroup) => Promise<boolean>;
     createFolderRequest?: number;
     activeSmartView?: SmartView | null;
     onSmartViewChange?: (view: SmartView | null) => void;
@@ -125,7 +133,7 @@ interface SidebarProps {
 
 export function Sidebar({
     folders, groups = [], activeFolderId, setActiveFolderId, onDelete, onRename, onToggleVisibility, onExportInvite, onCreate,
-    isSyncing, isConnected, onSync, onLogout, ownerId, bandwidth,
+    isSyncing, isConnected, onSync, onLogout, ownerId, bandwidth, accountingUnavailable,
     onAssignFolderToGroup, onCreateGroup, onUpdateGroup, onDeleteGroup, createFolderRequest = 0, activeSmartView = null, onSmartViewChange
 }: SidebarProps) {
     const [showNewFolderInput, setShowNewFolderInput] = useState(false);
@@ -156,9 +164,9 @@ export function Sidebar({
         setGroupColor("#3B82F6");
     };
 
-    const handleDeleteGroupClick = async (groupId: number) => {
-        await onDeleteGroup(groupId);
-        if (activeGroupId === groupId) {
+    const handleDeleteGroupClick = async (group: FolderGroup) => {
+        if (!await onDeleteGroup(group)) return;
+        if (activeGroupId === group.id) {
             setActiveGroupId('all');
         }
         setShowGroupEditor(false);
@@ -243,11 +251,12 @@ export function Sidebar({
                         {!settings.hideGroups && showGroupEditor && (
                             <div className="quiet-surface mx-3 mb-2.5 flex flex-col gap-2.5 p-2.5 ui-enter">
                                 <div>
-                                    <label className="mb-1 block text-badge font-medium text-app-text-secondary">
+                                    <label htmlFor="sidebar-group-name" className="mb-1 block text-badge font-medium text-app-text-secondary">
                                         {editingGroup ? t('common.edit_group_name') : t('common.new_group_name')}
                                     </label>
                                     <input
                                         autoFocus
+                                        id="sidebar-group-name"
                                         type="text"
                                         className="quiet-control h-8 w-full border border-app-border bg-app-surface-sunken/50 px-2 text-ui text-app-text outline-none"
                                         placeholder={t('common.enter_group_name')}
@@ -264,6 +273,8 @@ export function Sidebar({
                                         {PRESET_COLORS.map(color => (
                                             <button
                                                 key={color}
+                                                aria-pressed={groupColor === color}
+                                                aria-label={t('common.theme_color') + ' ' + color}
                                                 onClick={() => setGroupColor(color)}
                                                 className={`w-5 h-5 rounded-full border transition-all ${
                                                     groupColor === color
@@ -279,9 +290,10 @@ export function Sidebar({
                                 <div className="flex gap-2 justify-end mt-1">
                                     {editingGroup && (
                                         <button
-                                            onClick={() => handleDeleteGroupClick(editingGroup.id)}
+                                            onClick={() => handleDeleteGroupClick(editingGroup)}
                                             className="mr-auto p-1.5 text-red-500 hover:bg-red-500/10 rounded transition-colors"
                                             title={t('common.delete_group')}
+                                            aria-label={t('common.delete_group')}
                                         >
                                             <Trash2 className="w-3.5 h-3.5" />
                                         </button>
@@ -484,7 +496,9 @@ export function Sidebar({
                             </button>
                         </div>
 
-                        {bandwidth && <BandwidthWidget bandwidth={bandwidth} />}
+                        {(bandwidth || accountingUnavailable) && <BandwidthWidget bandwidth={bandwidth} onOpen={() => window.dispatchEvent(
+                            new CustomEvent('telegram-drive-open-settings', { detail: { tab: 'vpn' } }),
+                        )} />}
                     </>
                 )}
             </div>

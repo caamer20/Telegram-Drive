@@ -238,3 +238,40 @@ fn sync_legacy_database_backup_precedes_orphan_repair() {
     let live = sqlite::open(fixture.path("shares.db")).unwrap();
     assert_eq!(count(&live,"SELECT display_order FROM folder_metadata WHERE channel_id=12 AND name='legacy' AND group_id IS NULL"),5);
 }
+
+#[test]
+fn folder_sync_respects_persisted_account_wait_before_probe_or_empty_scan() {
+    for already_connected in [true, false] {
+        let fixture = Fixture::new();
+        let mut app = Backend::start(&fixture.0);
+        app.ok(json!({"command":"seed_account","owner":101}));
+        app.ok(json!({"command":"sync_seed","owner":"101","scanner":"full"}));
+        sqlite::open(fixture.path("transfers.db")).unwrap().execute(
+            "CREATE TABLE IF NOT EXISTS transfer_waits(owner INTEGER,scope TEXT,until_ms INTEGER,PRIMARY KEY(owner,scope));
+             INSERT INTO transfer_waits VALUES(101,'account',4102444800000);").unwrap();
+        if already_connected {
+            app.ok(json!({"command":"sync_start","readyOwner":101}));
+        } else {
+            app.ok(json!({"command":"sync_start"}));
+            app.ok(json!({"command":"sync_telegram","owner":101,"silent":true}));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(if already_connected {
+            600
+        } else {
+            2500
+        }));
+        let state = app.ok(json!({"command":"sync_status"}));
+        assert_eq!(state["scans"], 0, "{state}");
+        assert_eq!(state["probes"], 0, "{state}");
+        assert!(
+            state["status"]["pairs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["waitReason"] == "telegram"),
+            "{state}"
+        );
+        app.ok(json!({"command":"sync_stop"}));
+        app.stop();
+    }
+}

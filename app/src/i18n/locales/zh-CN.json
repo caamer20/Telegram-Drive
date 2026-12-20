@@ -1715,5 +1715,30 @@
     "remove_secondary": "要永久删除此账号已保存的会话、本地数据库和保管库吗？请先备份恢复包。",
     "remove_primary": "要移除此账号已保存的会话吗？数据库和保管库将保留在此设备上。",
     "sign_out": "要退出此账号吗？数据库和保管库将保留在此设备上。"
+  },
+  "transferLimits": {
+    "used": "本周已用",
+    "reserved": "已预留",
+    "available": "可用",
+    "reset": "{{date}} 重置",
+    "quota": "已超出每周配额",
+    "accounting": "请检查流量记录",
+    "media_wait": "Telegram 已限制媒体传输",
+    "slow_mode": "此聊天已启用慢速模式"
+  },
+  "recovery263": {
+    "newVault": "新保险库使用新密钥。即使沿用旧口令，也无法打开原保险库的文件。",
+    "found": "发现加密文件。请先恢复原保险库。",
+    "credentialHelp": "保险库口令用于打开对应的保险库。离线恢复时，请使用文件口令，或使用原恢复包及其恢复口令。",
+    "vaultMismatch": "此保险库无法验证该文件。",
+    "metadata": "无法读取文件元数据",
+    "pending": "请刷新文件夹后重试。",
+    "invalidCredential": "请检查文件口令或恢复包。",
+    "removeGroup": "仅移除分组",
+    "removeGroupMessage": "移除“{{name}}”吗？文件夹和文件仍会保留在 Telegram 中。",
+    "deleteChannel": "删除 Telegram 频道",
+    "deleteChannelMessage": "要从 Telegram 永久删除“{{name}}”及其所有消息和文件吗？",
+    "missingChannel": "在 Telegram 中找不到“{{name}}”。移除本地记录吗？",
+    "deleted": "已移除“{{name}}”。"
   }
 }

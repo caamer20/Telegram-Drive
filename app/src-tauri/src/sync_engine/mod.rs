@@ -13,7 +13,8 @@ pub(crate) mod native_fixture;
 
 use crate::{
     commands::{
-        utils::{flood_wait_seconds, media_size, resolve_peer},
+        flood::{Operation, DEFERRED},
+        utils::{map_error, media_size, resolve_peer},
         TelegramState,
     },
     db::DbConnection,
@@ -521,6 +522,18 @@ async fn engine_loop(
         if readiness_changed {
             readiness_error = None;
         }
+        if active {
+            let pending = match readiness::pending(&app, Operation::General).await {
+                Ok(delay) => delay.map(|delay| (delay, None)),
+                Err(error) => Some((readiness::RETRY_MAX, Some(error))),
+            };
+            if let Some((delay, error)) = pending {
+                waiting = true;
+                retry_at = tokio::time::Instant::now() + delay;
+                set_waiting_status(&app, &status, &pairs, error.as_deref()).await;
+                continue;
+            }
+        }
         // While waiting, only the backoff timer probes Telegram. Filesystem
         // bursts cannot cause repeated hashing, remote scans or login attempts.
         // Ordinary passes also verify a retained ready connection before work.
@@ -644,9 +657,14 @@ async fn engine_loop(
                     }
                 }
                 Err(error) => {
-                    if readiness.snapshot().owner.is_none() {
+                    if error == DEFERRED || readiness.snapshot().owner.is_none() {
                         waiting = true;
-                        retry_at = tokio::time::Instant::now() + readiness::RETRY_MIN;
+                        let delay = readiness::pending(&app, Operation::Download)
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or(readiness::RETRY_MIN);
+                        retry_at = tokio::time::Instant::now() + delay;
                         set_waiting_status(&app, &status, &pairs, None).await;
                         break;
                     }
@@ -965,35 +983,13 @@ async fn scan_remote(
     app: &tauri::AppHandle,
     pair: &SyncPair,
     synced: &SyncedTree,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
     account: &crate::workspace::AccountGuard,
 ) -> Result<RemoteScan, String> {
-    let mut attempt = 0u32;
-    loop {
-        account.validate()?;
-        match scan_remote_once(app, pair, synced, account, &shutdown).await {
-            Ok(tree) => return Ok(tree),
-            Err(error) => {
-                let Some(server_wait) = flood_wait_seconds(&error) else {
-                    return Err(error);
-                };
-                if attempt >= 5 {
-                    return Err(error);
-                }
-                let wait = server_wait.max(1u64 << attempt.min(8));
-                log::warn!("Remote sync scan hit FLOOD_WAIT; retrying in {wait}s");
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
-                    changed = shutdown.changed() => {
-                        if changed.is_err() || *shutdown.borrow() {
-                            return Err("Folder sync shutdown requested".to_string());
-                        }
-                    }
-                }
-                attempt += 1;
-            }
-        }
-    }
+    executor::with_flood_wait(app, account, Operation::General, || {
+        scan_remote_once(app, pair, synced, account, &shutdown)
+    })
+    .await
 }
 
 /// What one Telegram file message contributes to a mapped folder's remote tree.
@@ -1177,7 +1173,9 @@ fn known_message_paths(synced: &SyncedTree) -> HashMap<i32, String> {
 const PROTECTED_HEADER_SCAN_BUDGET: Duration = Duration::from_secs(60);
 const PROTECTED_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Record of a protected file that was looked at and is not a sync upload.
-const UNPLACED_RECORD_KIND: &str = "sync-unplaced-v1";
+// v1 could record an inaccessible document as permanently unplaced.
+// Ignore those ambiguous hints and recheck the account's cached headers.
+const UNPLACED_RECORD_KIND: &str = "sync-unplaced-v2";
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 struct UnplacedEnvelope {
@@ -1201,6 +1199,9 @@ enum ProtectedPlacement {
 /// mapping's records are lost: a reinstall, a new device, or a mapping that
 /// was removed and added again.
 struct ProtectedPathResolver<'a> {
+    telegram: TelegramState,
+    crypto: crate::crypto::state::CryptoState,
+    generation: u64,
     account: &'a crate::workspace::AccountGuard,
     client: &'a grammers_client::Client,
     folder: i64,
@@ -1231,7 +1232,15 @@ impl<'a> ProtectedPathResolver<'a> {
         })
         .await
         .map_err(|error| error.to_string())??;
+        let crypto = app
+            .state::<crate::crypto::state::CryptoState>()
+            .inner()
+            .clone();
+        let generation = crypto.vault_generation();
         Ok(Self {
+            telegram: app.state::<TelegramState>().inner().clone(),
+            generation,
+            crypto,
             account,
             client,
             folder,
@@ -1244,11 +1253,21 @@ impl<'a> ProtectedPathResolver<'a> {
         })
     }
 
+    fn check_generation(&self) -> Result<(), String> {
+        if self.crypto.vault_generation() != self.generation {
+            return Err(
+                "[VAULT_LOCKED] Vault changed during the scan. Retry after unlocking.".into(),
+            );
+        }
+        Ok(())
+    }
+
     async fn place(
         &mut self,
         message: &grammers_client::types::Message,
         file: &RemoteFile,
     ) -> Result<ProtectedPlacement, String> {
+        self.check_generation()?;
         let marker = UnplacedEnvelope {
             folder: self.folder,
             message: file.message_id,
@@ -1259,6 +1278,7 @@ impl<'a> ProtectedPathResolver<'a> {
                 crate::commands::fs::ProtectedSyncMetadata {
                     sync_path: None,
                     plaintext_size: file.file_size,
+                    authenticated: true,
                 },
             ));
         }
@@ -1289,7 +1309,7 @@ impl<'a> ProtectedPathResolver<'a> {
             }
             tokio::time::timeout(
                 PROTECTED_HEADER_TIMEOUT.min(budget),
-                crate::commands::fs::probe_tdenc2_header(account, client, &media),
+                crate::commands::fs::probe_view_header(account, client, &media, &self.telegram),
             )
             .await
             .map_err(|_| "deferred".to_string())?
@@ -1299,11 +1319,16 @@ impl<'a> ProtectedPathResolver<'a> {
             self.budget = self.budget.saturating_sub(started.elapsed());
         }
         self.account.validate()?;
-        let Ok(header) = header else {
-            return Ok(ProtectedPlacement::Deferred);
+        let header = match header {
+            Ok(header) => header,
+            Err(error) if error == DEFERRED || error.starts_with("PERSISTENCE_ERROR") => {
+                return Err(error)
+            }
+            Err(_) => return Ok(ProtectedPlacement::Deferred),
         };
         let metadata = crate::commands::fs::protected_sync_metadata(&header, vault_key)?;
-        if metadata.sync_path.is_none() {
+        self.check_generation()?;
+        if metadata.authenticated && metadata.sync_path.is_none() {
             // Remembered, so later scans need neither the vault nor the header.
             let store_account = self.account.clone();
             let record = marker.clone();
@@ -1356,7 +1381,13 @@ async fn scan_remote_once(
     let mut messages = client.iter_messages(&peer);
     let mut tree = RemoteScan::default();
     let mut scanned_files = 0usize;
-    while let Some(message) = messages.next().await.map_err(|error| error.to_string())? {
+    loop {
+        telegram
+            .wait_for_operation(account, Operation::General, "", false)
+            .await?;
+        let Some(message) = messages.next().await.map_err(map_error)? else {
+            break;
+        };
         account.validate()?;
         // A long history must not hold up quitting or reconfiguring a mapping.
         // An incomplete tree is never returned, so nothing is planned from it.
@@ -1391,6 +1422,7 @@ async fn scan_remote_once(
         insert_remote_file(&mut tree.tree, &file, &known_paths, &pair.preferences)?;
     }
     account.validate()?;
+    protected.check_generation()?;
     // Planning without these files could upload a second copy of each. The
     // headers fetched so far are kept, so every scan gets further.
     if unidentified > 0 {
@@ -1424,10 +1456,16 @@ async fn fetch_uploaded_entries(
     let peer = resolve_peer(&client, Some(pair.channel_id), &telegram.peer_cache).await?;
     for chunk in uploads.chunks(100) {
         let ids: Vec<i32> = chunk.iter().map(|(_, message_id)| *message_id).collect();
-        let messages = client
+        telegram
+            .wait_for_operation(account, Operation::General, "", false)
+            .await?;
+        let result = client
             .get_messages_by_id(&peer, &ids)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(map_error);
+        let messages = telegram
+            .finish_operation(account, Operation::General, result)
+            .await?;
         let files: Vec<RemoteFile> = messages
             .iter()
             .flatten()
@@ -1569,12 +1607,16 @@ async fn retry_pending_cleanup(
                 .clone()
                 .ok_or("Telegram is offline; replacement cleanup will retry when connected")?;
             let peer = resolve_peer(&client, Some(pair.channel_id), &telegram.peer_cache).await?;
-            let messages = client
+            telegram
+                .wait_for_operation(account, Operation::General, "", false)
+                .await?;
+            let result = client
                 .get_messages_by_id(&peer, &[item.old_message_id, item.new_message_id])
                 .await
-                .map_err(|error| {
-                    format!("Uploaded replacement is preserved; cleanup will retry: {error}")
-                })?;
+                .map_err(map_error);
+            let messages = telegram
+                .finish_operation(account, Operation::General, result)
+                .await?;
             Ok(messages
                 .iter()
                 .flatten()
@@ -1978,7 +2020,14 @@ async fn reconcile_pair(
     scan_mode: LocalScanMode,
 ) -> Result<(usize, usize, Option<String>), String> {
     let account = pair_account(app, pair)?;
-    retry_pending_cleanup(app, db, pair, &account).await?;
+    let state = app.state::<TelegramState>();
+    state
+        .wait_for_operation(&account, Operation::General, "", false)
+        .await?;
+    let cleanup = retry_pending_cleanup(app, db, pair, &account).await;
+    state
+        .finish_operation(&account, Operation::General, cleanup)
+        .await?;
     let synced = load_synced_tree(db, pair.id).await?;
     let remote = scan_remote(app, pair, &synced, shutdown.clone(), &account).await?;
     account.validate()?;

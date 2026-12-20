@@ -148,7 +148,10 @@ async fn lookup(client: &Client, peer: &Peer, id: i32) -> Result<Option<Message>
     if let Some(row) = crate::native_e2e::upload_dedup::lookup(client, id) {
         return Ok(row);
     }
-    let mut rows = client.get_messages_by_id(peer, &[id]).await.map_err(err)?;
+    let mut rows = client
+        .get_messages_by_id(peer, &[id])
+        .await
+        .map_err(crate::commands::utils::map_error)?;
     if rows.len() != 1 {
         return Err("Telegram did not confirm the requested document".into());
     }
@@ -170,7 +173,7 @@ async fn caption(client: &Client, peer: &Peer, id: i32, name: &str) -> Result<()
     client
         .edit_message(peer, id, grammers_client::InputMessage::new().text(name))
         .await
-        .map_err(err)
+        .map_err(crate::commands::utils::map_error)
 }
 
 impl Source<'_> {
@@ -295,9 +298,16 @@ impl Source<'_> {
                     continue;
                 }
                 let intent = CopyIntent::new(&peer, &target, folder, id, document, size);
-                let copied =
-                    upload_publication::forward(self.account, self.client, &target, &peer, intent)
-                        .await?;
+                let copied = upload_publication::forward(
+                    self.account,
+                    self.client,
+                    &target,
+                    &peer,
+                    intent,
+                    state,
+                    self.folder,
+                )
+                .await?;
                 return self
                     .finish_copy(&target, intent, copied, Some(hash.to_owned()))
                     .await;
@@ -340,7 +350,16 @@ impl Source<'_> {
             ) {
                 return Err("Transfer cancelled".into());
             }
-            upload_publication::forward(self.account, self.client, &target, &peer, intent).await?
+            upload_publication::forward(
+                self.account,
+                self.client,
+                &target,
+                &peer,
+                intent,
+                state,
+                self.folder,
+            )
+            .await?
         };
         self.account.validate()?;
         let account = self.account.clone();
@@ -408,11 +427,28 @@ impl Source<'_> {
 
     /// A replay can acknowledge earlier, different bytes. Index only a fresh
     /// unedited document confirmed by Telegram for this exact publication.
-    pub(crate) async fn index(&self, peer: &Peer, id: i32, digest: Option<String>) {
+    pub(crate) async fn index(
+        &self,
+        peer: &Peer,
+        id: i32,
+        digest: Option<String>,
+        state: &TelegramState,
+    ) {
         if digest.is_none() || upload_publication::replaying() || self.account.validate().is_err() {
             return;
         }
-        if let Ok(Some(row)) = lookup(self.client, peer, id).await {
+        // The message has already been accepted. A metadata lookup can
+        // impose a wait, but it must never turn success into another send.
+        let op = crate::commands::flood::Operation::Upload(self.folder);
+        if state
+            .wait_for_operation(self.account, op, "", false)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let row = lookup(self.client, peer, id).await;
+        if let Ok(Some(row)) = state.finish_operation(self.account, op, row).await {
             if matches!(row.media(),Some(Media::Document(doc)) if doc.name()==self.name) {
                 content_hash::index_publication(self.account, self.folder, &row, digest, self.size)
                     .await;

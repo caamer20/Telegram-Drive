@@ -261,3 +261,138 @@ test('focused toolbar controls handle Enter without opening the selected file', 
   await renameFolder.getByRole('button', { name: es.common.close, exact: true }).click();
   await expect(renameFolder).toHaveCount(0);
 });
+
+test('Telegram waits retain direction, timing and controls while network backoff stays distinct', async ({ page }) => {
+  const then = new Date('2026-12-15T12:00:00Z');
+  await page.clock.install({ time: then });
+  await desktopFixture(page, { transfers: [
+    transfer('media-wait', 'upload', 'cooldown', { retryAt: then.getTime()+90_000, errorCategory: 'rate_limit', error: 'FLOOD_PREMIUM_WAIT' }),
+    transfer('retry-network', 'download', 'cooldown', { retryAt: then.getTime()+120_000, errorCategory: 'network' }),
+    transfer('quota-denied', 'upload', 'failed', { errorCategory: 'other', error: 'Weekly bandwidth limit (250 GB) exceeded! Used: 251 GB' }),
+  ] });
+  await ready(page);
+  const center = page.getByTestId('transfer-center');
+  const media = page.getByTestId('transfer-row-media-wait');
+  await expect(media).toContainText('Waiting for Telegram');
+  await expect(media).toContainText('Next attempt');
+  const counter = media.locator('time');
+  await expect(counter).toBeVisible();
+  const prior = await counter.textContent();
+  await page.clock.fastForward(25_000);
+  await expect(counter).not.toHaveText(prior!);
+  await expect(page.getByTestId('transfer-row-retry-network')).not.toContainText('Waiting for Telegram');
+  await expect(page.getByTestId('transfer-row-retry-network')).toContainText('Connection interrupted');
+  await expect(page.getByTestId('transfer-row-quota-denied')).toContainText('Weekly quota');
+  await expect(center.locator('header').first()).toContainText('Waiting for Telegram: 1');
+  await center.getByRole('button', { name: 'Pause Uploads', exact: true }).click();
+  await expect(media).toContainText('Paused');
+  await expect(media.locator('time')).toHaveCount(0);
+});
+
+for (const status of ['failed', 'waiting_for_unlock']) {
+  test('dual-mode download retry requests a file passphrase with a different open vault ' + status, async ({ page }) => {
+    const promptHandle = '18446744073709551537';
+    await desktopFixture(page, {
+      transfers: [transfer('dual', 'download', status, { protectionMode: 'vault_and_passphrase' })],
+      vault: { exists: true, is_unlocked: true }, promptHandle,
+      fileAccess: {state: 'encrypted_key_missing', protection_mode: 'vault_and_passphrase'},
+    });
+    await ready(page);
+    const retry = page.getByTestId('transfer-row-dual').getByRole('button', {name:/Retry this file|Provide encryption credentials/});
+    await retry.click();
+    const prompt = page.getByRole('dialog', { name: 'Encrypted with File Passphrase' });
+    await expect(prompt).toBeVisible();
+    await prompt.getByRole('button', { name: 'Cancel' }).click();
+    expect(await nativeCalls(page, 'cmd_transfer_retry')).toHaveLength(0);
+    await retry.click();
+    await prompt.locator('input[type=password]').fill('synthetic-access-only');
+    await prompt.getByRole('button', { name: 'Confirm' }).click();
+    await expect.poll(async () => (await nativeCalls(page,'cmd_transfer_retry')).length).toBe(1);
+    expect((await nativeCalls(page,'cmd_transfer_supply_prompt_token'))[0].args).toMatchObject({ promptToken: promptHandle, ownerId: '101' });
+  });
+}
+
+test('the current account keeps the most recent wait through overlapping banner events', async ({ page }) => {
+  await desktopFixture(page);
+  await ready(page);
+  await page.evaluate(() => {
+    const state = (window as any).__desktopTest;
+    const old = {ownerId:'101', operation:'Upload',active:true,waitKind:'FLOOD_WAIT',retryAt:Date.now()+120000};
+    state.emit('telegram-cooldown',old);
+    state.emit('telegram-cooldown',{...old,retryAt:old.retryAt+3600000});
+    state.emit('telegram-cooldown',{...old,active:false});
+  });
+  const timer = page.locator('time').filter({hasText:/1:0[12]:/});
+  await expect(timer).toBeVisible();
+  await page.evaluate(() => (window as any).__desktopTest.emit('telegram-cooldown',{ownerId:'202',active:true,operation:'private-other',retryAt:Date.now()+7200000}));
+  await expect(timer).toBeVisible();
+  await expect(page.getByText('private-other',{exact:false})).toHaveCount(0);
+});
+
+test('strict ordering explains the next upload waiting behind a paused head', async ({ page }) => {
+  await desktopFixture(page, {settings:{strictUploadOrder:true},transfers:[
+    transfer('paused-head','upload','paused',{queuePosition:1}),
+    transfer('pending-after','upload','pending',{queuePosition:2}),
+  ]});
+  await ready(page);
+  await expect(page.getByTestId('transfer-row-pending-after')).toContainText('Strict upload order');
+  await page.evaluate(() => (window as any).__desktopTest.upsertTransfer('paused-head',{status:'completed'}));
+  await expect(page.getByTestId('transfer-row-pending-after')).not.toContainText('Strict upload order');
+});
+
+test('a vault change dismisses an unfinished file credential request without retrying', async ({ page }) => {
+  await desktopFixture(page, {
+    transfers: [transfer('revoked', 'download', 'waiting_for_unlock', { protectionMode: 'vault_and_passphrase' })],
+    vault: { exists: true, is_unlocked: true },
+    fileAccess: {state: 'encrypted_key_missing', protection_mode: 'vault_and_passphrase'},
+  });
+  await ready(page);
+  await page.getByTestId('transfer-row-revoked').getByRole('button', {name:/Provide encryption credentials/}).click();
+  const prompt = page.getByRole('dialog', { name: 'Encrypted with File Passphrase' });
+  await prompt.locator('input[type=password]').fill('synthetic-in-progress');
+  await page.evaluate(() => (window as any).__desktopTest.emit('vault-unlocked','recovery_import'));
+  await expect(prompt).toHaveCount(0, {timeout: 1500});
+  expect(await nativeCalls(page, 'cmd_stage_file_passphrase')).toHaveLength(0);
+  expect(await nativeCalls(page, 'cmd_transfer_retry')).toHaveLength(0);
+});
+
+test('a vault lock while a passphrase is being staged prevents supplying a retired credential', async ({ page }) => {
+  await desktopFixture(page, {
+    transfers: [transfer('stale', 'download', 'failed', { protectionMode: 'passphrase' })],
+    holdPassphraseStaging: true, fileAccess: {state: 'encrypted_locked', protection_mode: 'passphrase'},
+  });
+  await ready(page);
+  await page.getByTestId('transfer-row-stale').getByRole('button', {name:/Retry this file/}).click();
+  const prompt = page.getByRole('dialog', { name: 'Encrypted with File Passphrase' });
+  await prompt.locator('input[type=password]').fill('synthetic-in-progress');
+  await prompt.getByRole('button', {name:'Confirm'}).click();
+  await expect.poll(async () => (await nativeCalls(page, 'cmd_stage_file_passphrase')).length).toBe(1);
+  await page.evaluate(() => {
+    const state = (window as any).__desktopTest;
+    state.emit('vault-locked','sleep');
+    state.releasePassphrases();
+  });
+  await expect(page.getByRole('dialog', { name: 'Encrypted with File Passphrase' })).toHaveCount(0);
+  await expect(page.getByTestId('transfer-row-stale').getByRole('button', {name:/Retry this file/})).toBeEnabled();
+  expect(await nativeCalls(page, 'cmd_transfer_supply_prompt_token')).toHaveLength(0);
+  expect(await nativeCalls(page, 'cmd_transfer_retry')).toHaveLength(0);
+});
+
+test('a right-to-left wait banner expires after sleep without a spoken ticker or a client retry', async ({page}) => {
+  await page.clock.install({time: new Date('2026-12-17T16:00:00Z')});
+  await desktopFixture(page, {settings:{language:'ar'}});
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('dir','rtl');
+  await expect(page.getByText('Holiday folder photo.jpg',{exact:true})).toBeVisible();
+  await page.evaluate(() => (window as any).__desktopTest.emit('telegram-cooldown',{
+    active:true,ownerId:'101',waitKind:'FLOOD_WAIT',operation:'Upload',retryAt:Date.now()+60000,
+  }));
+  const countdown = page.locator('time').filter({hasText:/0:0[01]:/});
+  await expect(countdown).toHaveCount(1);
+  await expect(countdown.locator('bdi')).toHaveAttribute('aria-hidden','true');
+  await expect(countdown.locator('bdi')).toHaveAttribute('dir','ltr');
+  await expect(page.locator('[role=status] time')).toHaveCount(0);
+  await page.clock.fastForward(180000);
+  await expect(countdown).toHaveCount(0);
+  expect(await nativeCalls(page,'cmd_transfer_retry')).toHaveLength(0);
+});

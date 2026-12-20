@@ -15,6 +15,16 @@ struct Header {
     nonce: uuid::Uuid,
 }
 
+impl Header {
+    fn stage(&self, parent: &Path) -> PathBuf {
+        // Only the separate signed-out recovery journal uses owner zero.
+        // Keep its marker, plaintext and any cleanup quarantine out of both
+        // full and incremental Folder Sync scans, even after process death.
+        let suffix = if self.owner == 0 { ".td-sync-tmp" } else { "" };
+        parent.join(format!(".{}.exporting{suffix}", self.id))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Created {
     name_hash: String,
@@ -566,7 +576,7 @@ fn cleanup(receipt: &Path, parent: &Path, destination: &str, owner: i64) -> Resu
     if header.owner != owner || header.destination != destination {
         return Err("EXPORT_JOURNAL_MISMATCH".into());
     }
-    let stage = parent.join(format!(".{}.exporting", header.id));
+    let stage = header.stage(parent);
     let final_dir = parent.join(format!("Telegram Drive Export {}", header.id));
     let marker_hash = name_hash(MARKER.as_ref());
     let marker_id = created.get(&marker_hash);
@@ -825,6 +835,21 @@ impl Journal {
         self.header.id
     }
 
+    pub(super) fn create_stage(&self) -> Result<PathBuf> {
+        let stage = self.header.stage(&self.parent);
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        builder.create(&stage).map_err(io_error)?;
+        self.mark(&stage)?;
+        Ok(stage)
+    }
+
     pub(super) fn create(&self, dir: &Path, name: &str) -> Result<File> {
         if !valid_leaf(name) {
             return Err("INVALID_EXPORT_FILENAME".into());
@@ -885,7 +910,7 @@ impl Journal {
         }
     }
 
-    pub(super) fn mark(&self, stage: &Path) -> Result<()> {
+    fn mark(&self, stage: &Path) -> Result<()> {
         let mut marker = self.create(stage, MARKER)?;
         #[cfg(feature = "native-e2e")]
         if let Some(root) = self.receipt.parent().and_then(Path::parent) {

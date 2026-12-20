@@ -1,13 +1,18 @@
 import type { TransferErrorCategory } from './transferActivity';
 
 type Translate = (key: string, values?: Record<string, unknown>) => string;
-interface Failure { error?: string; errorCategory?: TransferErrorCategory | null }
+interface Failure { reason?: string; error?: string; errorCategory?: TransferErrorCategory | null }
 
 // Older queue entries and transfers running before native persistence can carry
 // only a message. Match known reasons without exposing paths or remote errors.
 const reasons: [RegExp, string][] = [
   [/FILE_TOO_BIG|too large|2 GB|TelegramLimit/i, 'action_errors.file_limit'],
-  [/FLOOD_WAIT|Telegram cooling down/i, 'activity.category_rate_limit'],
+  [/^FLOOD_PREMIUM_WAIT(?:_\d+)?$/, 'transferLimits.media_wait'],
+  [/^SLOWMODE_WAIT(?:_\d+)?$/, 'transferLimits.slow_mode'],
+  [/^FLOOD_WAIT(?:_\d+)?$|^Telegram cooling down/i, 'activity.category_rate_limit'],
+  [/^Weekly bandwidth limit/, 'transferLimits.quota'],
+  [/^(?:Invalid bandwidth accounting|Bandwidth accounting|Unable to read bandwidth accounting|Bandwidth clock moved backward)/, 'transferLimits.accounting'],
+  [/^\[(?:WRONG_KEY_OR_CORRUPT|WrongKeyOrCorrupt)\]/, 'recovery263.vaultMismatch'],
   [/passphrase required|credentials required|VAULT_LOCKED|KEY_REQUIRED/i, 'activity.category_unlock'],
   [/save this (upload|download) for background recovery/i, 'activity.category_persistence'],
   [/Wi-Fi/i, 'offlinePacks.waiting_wifi'],
@@ -19,8 +24,11 @@ const reasons: [RegExp, string][] = [
   [/ACCOUNT_/, 'activity.category_account'],
 ];
 
-export function transferError({ error, errorCategory }: Failure, t: Translate): string {
+export function transferError({ reason: code, error, errorCategory }: Failure, t: Translate): string {
+  if (code === 'unverified') return t('recovery263.vaultMismatch');
+  if (code && ['media_wait','slow_mode','quota','accounting'].includes(code)) return t('transferLimits.' + code);
   const reason = reasons.find(([pattern]) => pattern.test(error ?? ''))?.[1];
+  if (reason?.startsWith('transferLimits.') || reason?.startsWith('recovery263.')) return t(reason);
   if (errorCategory && /^(network|rate_limit|unlock|source_missing|storage|integrity|account|interrupted|persistence|cancelled)$/.test(errorCategory)) return t('activity.category_' + errorCategory);
   return t(reason ?? 'activity.category_other');
 }

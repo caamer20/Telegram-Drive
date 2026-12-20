@@ -1715,5 +1715,30 @@
     "remove_secondary": "Hapus permanen sesi tersimpan ini, basis data lokal, dan brankas? Cadangkan paket pemulihan terlebih dahulu.",
     "remove_primary": "Hapus sesi tersimpan ini? Basis data dan brankas tetap ada di perangkat ini.",
     "sign_out": "Keluar dari akun ini? Basis data dan brankas tetap ada di perangkat ini."
+  },
+  "transferLimits": {
+    "used": "Terpakai minggu ini",
+    "reserved": "Dicadangkan",
+    "available": "Tersedia",
+    "reset": "Direset pada {{date}}",
+    "quota": "Kuota mingguan terlampaui",
+    "accounting": "Periksa catatan pemakaian data",
+    "media_wait": "Telegram membatasi transfer media",
+    "slow_mode": "Mode lambat di obrolan ini"
+  },
+  "recovery263": {
+    "newVault": "Brankas baru memakai kunci baru. Menggunakan ulang frasa sandi lama tidak akan membuka berkas dari brankas sebelumnya.",
+    "found": "Berkas terenkripsi ditemukan. Pulihkan brankas asli terlebih dahulu.",
+    "credentialHelp": "Frasa sandi brankas membuka brankas tersebut. Untuk pemulihan luring, gunakan frasa sandi berkas atau paket pemulihan asli beserta frasa sandi pemulihannya.",
+    "vaultMismatch": "Brankas ini tidak dapat memverifikasi berkas.",
+    "metadata": "Metadata berkas tidak terbaca",
+    "pending": "Segarkan folder dan coba lagi.",
+    "invalidCredential": "Periksa frasa sandi berkas atau paket pemulihan.",
+    "removeGroup": "Hapus grup saja",
+    "removeGroupMessage": "Hapus “{{name}}”? Folder dan berkas tetap ada di Telegram.",
+    "deleteChannel": "Hapus kanal Telegram",
+    "deleteChannelMessage": "Hapus “{{name}}” beserta semua pesan dan berkasnya dari Telegram secara permanen?",
+    "missingChannel": "“{{name}}” tidak ditemukan di Telegram. Hapus entri lokalnya?",
+    "deleted": "“{{name}}” dihapus."
   }
 }

@@ -1,7 +1,9 @@
 //! Isolated backend process for native E2E journeys, excluded from normal builds.
 //!
 //! The protocol drives production storage, crypto and loopback HTTP services.
-//! It does not simulate a Tauri window or claim authenticated Telegram coverage.
+//! The credential transport journey uses a private WebView. Telegram is simulated.
+mod credential_transport;
+pub(crate) mod dav_wait;
 pub(crate) mod encrypted_moves;
 pub(crate) mod flood_wait;
 pub(crate) mod multipart;
@@ -354,7 +356,6 @@ fn disconnected() -> Arc<TelegramState> {
         password_token: Arc::new(Mutex::new(None)),
         api_id: Arc::new(Mutex::new(None)),
         auth_attempt_counter: Arc::new(AtomicU64::new(0)),
-        flood_wait_until_ms: Default::default(),
         flood_notify: Default::default(),
         flood_owners: Default::default(),
         sync_readiness: Default::default(),
@@ -1414,6 +1415,14 @@ impl Driver {
                     Err(e) => return Err(error(e)),
                 };
                 context.config_mut().identifier = format!("org.telegramdrive.fixture.{id}");
+                #[cfg(windows)]
+                {
+                    // Windows known folders ignore HOME and XDG overrides.
+                    context.config_mut().app.app_directories_override =
+                        Some(tauri::utils::config::AppDirectoriesOverride::Root(
+                            self.root.join(format!("fixture-{id}")),
+                        ));
+                }
             }
             context.config_mut().app.windows.clear();
             context.config_mut().app.tray_icon = None;
@@ -1621,6 +1630,7 @@ impl Driver {
         }
         if command == "offline_recover_file" {
             crate::file_export::recover_local(
+                &self.root,
                 &child(&self.root, text(&request, "source")?)?,
                 &child(&self.root, text(&request, "destination")?)?,
                 request["bundle"]
@@ -1702,6 +1712,7 @@ impl Driver {
             "encrypted_move_fixture" => on_heap(|| self.encrypted_move_fixture(request)).await,
             "remote_upload_fixture" => on_heap(|| self.remote_upload_fixture(request)).await,
             "flood_fixture" => on_heap(|| self.flood_fixture(request)).await,
+            "dav_wait" => dav_wait::control(&self.root, &request),
             "profile_fixture" => on_heap(|| self.profile_fixture(request)).await,
             "workspace_suspend"
             | "workspace_resume"
@@ -1861,6 +1872,7 @@ impl Driver {
             | "start_http" => on_heap(|| self.dispatch_servers(request)).await,
             "peer_queued_clear" | "peer_scan_seed" | "peer_scan_start" | "peer_scan_read"
             | "peer_scan_finish" => self.dispatch_peers(request).await,
+            "webview_credential_journey" => credential_transport::run(self),
             "vault_cleanup_fault"
             | "vault_prepare_start"
             | "vault_prepare_abort"
@@ -1874,6 +1886,7 @@ impl Driver {
             | "vault_change_passphrase"
             | "vault_export"
             | "vault_import_command"
+            | "vault_stage"
             | "vault_stage_and_lock"
             | "vault_recover"
             | "vault_verify_recovery"
@@ -4145,6 +4158,9 @@ impl Driver {
                     .update_at(&self.root.join("network_settings.json"), |snapshot| {
                         let vpn = &mut snapshot.vpn;
                         vpn.enabled = request["vpn"].as_bool().unwrap_or(false);
+                        if let Some(respect) = request["respectWait"].as_bool() {
+                            vpn.flood_wait_respect = respect;
+                        }
                         vpn.bandwidth_limit_down_kbs = request["downKbs"]
                             .as_u64()
                             .unwrap_or(0)
@@ -4415,7 +4431,7 @@ impl Driver {
                             .map_err(|_| dav_server::fs::FsError::GeneralFailure)?;
                         Ok(())
                     },
-                    || {
+                    || async {
                         account
                             .validate()
                             .map_err(|_| dav_server::fs::FsError::Forbidden)
@@ -4951,7 +4967,11 @@ impl Driver {
                 let server = crate::api_routes::serve(
                     listener,
                     crate::api_routes::ApiServerParts {
-                        telegram: disconnected(),
+                        telegram: if request["uploadFixture"] == true {
+                            Arc::new(self.sync_app()?.state::<TelegramState>().inner().clone())
+                        } else {
+                            disconnected()
+                        },
                         key_hash: request["key"]
                             .as_str()
                             .map(crate::commands::api_settings::hash_key),
@@ -5261,14 +5281,16 @@ impl Driver {
                 std::fs::write(self.root.join("recovery.bundle"), bundle).map_err(error)?;
                 Ok(json!(true))
             }
-            "vault_stage_and_lock" => {
+            "vault_stage" | "vault_stage_and_lock" => {
                 let app = self.sync_app()?.handle().clone();
                 let token = crate::crypto_commands::cmd_stage_file_passphrase(
                     "private file fixture passphrase".into(),
                     app.state(),
                 )
                 .await?;
-                crate::crypto_commands::cmd_lock_vault(app.state(), app.clone()).await?;
+                if request["command"] == "vault_stage_and_lock" {
+                    crate::crypto_commands::cmd_lock_vault(app.state(), app.clone()).await?;
+                }
                 Ok(json!(token))
             }
             "vault_import_command" => {
@@ -6430,7 +6452,11 @@ impl Driver {
         let destination = child(&self.root, text(request, "destination")?)?;
         let bytes = tokio::fs::read(source).await.map_err(error)?;
         let header = EnvelopeHeader::parse(&bytes).map_err(error)?;
-        let passphrase = if let Some(token) = request["promptToken"].as_u64() {
+        let passphrase = if let Some(token) = request["promptToken"]
+            .as_str()
+            .and_then(|value| value.parse::<u64>().ok())
+            .or_else(|| request["promptToken"].as_u64())
+        {
             Some(self.crypto.consume_prompt_secret(token).map_err(error)?)
         } else {
             request["filePassphrase"]

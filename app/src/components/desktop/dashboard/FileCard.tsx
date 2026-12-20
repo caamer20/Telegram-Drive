@@ -11,6 +11,7 @@ import { useVideoMetadata } from '../../../hooks/useVideoMetadata';
 import { useCachedVariants } from '../../../hooks/useCachedVariants';
 import { VideoMetaBadge } from '../../shared/VideoMetaBadge';
 import { Skeleton } from '../../ui';
+import { requestFileOrganization } from '../../../services/workspace';
 import { EncryptionBadge } from '../../shared/EncryptionBadge';
 import { describeFileActions } from './fileActionDescriptors';
 import i18n from '../../../i18n';
@@ -189,7 +190,7 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
                     <h2 className="block w-full min-w-0 truncate text-ui font-medium" title={name}><bdi dir="auto">{name}</bdi></h2>
                     <div className="file-card-metadata mt-0.5 flex h-4 w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
                         <p className={`shrink-0 text-metadata ${thumbnail ? 'text-white/70' : 'text-app-text-secondary'}`}>{file.is_multipart && !showParts ? 'TDMP1' : file.sizeStr}</p>
-                        <EncryptionBadge state={file.encryption_state ?? 'plain'} className="shrink-0" />
+                        <EncryptionBadge state={file.encryption_state ?? file.encryption?.state ?? 'plain'} onOpenLibrary={() => requestFileOrganization(file, sourceFolderId)} className="shrink-0" />
                         {showParts ? (
                             <span className="shrink-0 rounded bg-app-accent/10 px-1 text-badge font-medium text-app-accent">
                                 {i18n.t('files.multipart_count', { count: file.part_count })}

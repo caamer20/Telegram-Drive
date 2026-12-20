@@ -1715,5 +1715,30 @@
     "remove_secondary": "要永久刪除此帳號已儲存的工作階段、本機資料庫和金庫嗎？請先備份復原套件。",
     "remove_primary": "要移除此帳號已儲存的工作階段嗎？資料庫和金庫會留在這台裝置上。",
     "sign_out": "要登出此帳號嗎？資料庫和金庫會留在這台裝置上。"
+  },
+  "transferLimits": {
+    "used": "本週已使用",
+    "reserved": "已保留",
+    "available": "可用",
+    "reset": "{{date}} 重設",
+    "quota": "已超過每週配額",
+    "accounting": "請檢查流量記錄",
+    "media_wait": "Telegram 已限制媒體傳輸",
+    "slow_mode": "此對話已啟用慢速模式"
+  },
+  "recovery263": {
+    "newVault": "新的保險庫使用新金鑰。即使沿用舊通關密語，也無法開啟原保險庫的檔案。",
+    "found": "發現加密檔案。請先還原原本的保險庫。",
+    "credentialHelp": "保險庫通關密語可開啟對應的保險庫。離線復原時，請使用檔案通關密語，或使用原始復原套件和該套件的復原通關密語。",
+    "vaultMismatch": "此保險庫無法驗證該檔案。",
+    "metadata": "無法讀取檔案中繼資料",
+    "pending": "請重新整理資料夾後再試一次。",
+    "invalidCredential": "請檢查檔案通關密語或復原套件。",
+    "removeGroup": "僅移除群組",
+    "removeGroupMessage": "移除「{{name}}」嗎？資料夾和檔案會保留在 Telegram。",
+    "deleteChannel": "刪除 Telegram 頻道",
+    "deleteChannelMessage": "要從 Telegram 永久刪除「{{name}}」與所有訊息和檔案嗎？",
+    "missingChannel": "在 Telegram 找不到「{{name}}」。要移除本機紀錄嗎？",
+    "deleted": "已移除「{{name}}」。"
   }
 }

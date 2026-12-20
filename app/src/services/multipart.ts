@@ -19,7 +19,7 @@ export interface PendingMutation {
 // Reads and deletion only need one valid credential. Never reuse prompt handles.
 export async function credential(
     identity: Identity, action: Action | 'export', prompt: Prompt, isCurrent: () => boolean,
-): Promise<{ promptHandle?: number } | null> {
+): Promise<{ promptHandle?: string } | null> {
     if (!isCurrent()) return null;
     const info = await invoke<FileEncryptionInfo>('cmd_get_file_encryption_info', identity);
     if (!isCurrent()) return null;
@@ -30,11 +30,12 @@ export async function credential(
         const { is_unlocked } = await invoke<{ is_unlocked: boolean }>('cmd_get_vault_status');
         if (!isCurrent()) return null;
         if (!is_unlocked && (mode === 'vault' || rewrite)) throw new Error('[VAULT_LOCKED]');
-        if (is_unlocked && (mode === 'vault' || !rewrite)) return {};
+        if (info.state !== 'encrypted_unlocked' && (mode === 'vault' || rewrite)) throw new Error('[WRONG_KEY_OR_CORRUPT]');
+        if (is_unlocked && info.state === 'encrypted_unlocked' && (mode === 'vault' || !rewrite)) return {};
     } else if (mode !== 'passphrase') throw new Error('MULTIPART_UNAVAILABLE');
     const passphrase = await prompt({ title: i18n.t('settings.encryption_mode_passphrase') });
     if (!passphrase || !isCurrent()) return null;
-    return { promptHandle: await invoke<number>('cmd_stage_file_passphrase', { passphrase }) };
+    return { promptHandle: await invoke<string>('cmd_stage_file_passphrase', { passphrase }) };
 }
 
 export async function manage(

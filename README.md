@@ -315,6 +315,7 @@ Do not expose these ports to a LAN or the internet. See the [REST API endpoint r
 | [Changelog](CHANGELOG.md) | Release notes, compatibility information, and upgrade history |
 | [Privacy Policy](PRIVACY.md) | Local data, Telegram data flow, crash reporting, sponsors, sharing, and supporter privacy |
 | [Verified file exports](Docs/VERIFIED_FILE_EXPORTS.md) | Keep a local copy and recover it before signing in |
+| [Transfer and vault troubleshooting](Docs/TRANSFER_AND_VAULT_TROUBLESHOOTING.md) | Preserve encrypted files, check Telegram waits and report problems safely |
 | [Incident and release recovery](Docs/INCIDENT_AND_RELEASE_RECOVERY.md) | Operational owners, containment, safe recovery and evidence for resuming release |
 | [Portable organization backup design](Docs/WORKSPACE_PORTABILITY.md) | Proposed encrypted format, merge preview and backward-compatible restore acceptance |
 | [Security Policy](SECURITY.md) | Private vulnerability reporting, redaction guidance, and responsible testing boundaries |

@@ -41,6 +41,7 @@ struct NotificationCandidate {
     receipt: NotificationReceipt,
     direction: TransferDirection,
     status: TransferStatus,
+    network_retry: bool,
     filename: String,
 }
 
@@ -227,7 +228,13 @@ impl DesktopNotificationCoordinator {
                 },
                 direction: job.direction,
                 status: job.status,
-                filename: safe_filename(&job.filename),
+                network_retry: job.error_category
+                    == Some(crate::transfer_engine::TransferErrorCategory::Network),
+                filename: if crate::transfer_engine::protected_activity_metadata(&job) {
+                    String::new()
+                } else {
+                    safe_filename(&job.filename)
+                },
             };
             let delay = if job.status == TransferStatus::WaitingForNetwork {
                 NETWORK_ATTENTION_DELAY
@@ -472,6 +479,7 @@ fn notification_copy(
         (NotificationCategory::Attention, _) => match candidate.status {
             TransferStatus::WaitingForUnlock => "unlock",
             TransferStatus::WaitingForNetwork => "network",
+            TransferStatus::Cooldown if candidate.network_retry => "network",
             TransferStatus::Cooldown => "telegram",
             _ => "attention",
         },

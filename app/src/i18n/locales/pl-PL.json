@@ -1729,5 +1729,30 @@
     "remove_secondary": "Trwale usunąć tę zapisaną sesję, lokalne bazy danych i skarbiec? Najpierw zrób kopię zapasową pakietu odzyskiwania.",
     "remove_primary": "Usunąć tę zapisaną sesję? Bazy danych i skarbiec pozostaną na tym urządzeniu.",
     "sign_out": "Wylogować się z tego konta? Bazy danych i skarbiec pozostaną na tym urządzeniu."
+  },
+  "transferLimits": {
+    "used": "Wykorzystano w tym tygodniu",
+    "reserved": "Zarezerwowano",
+    "available": "Dostępne",
+    "reset": "Odnowienie {{date}}",
+    "quota": "Przekroczono limit tygodniowy",
+    "accounting": "Sprawdź licznik transferu",
+    "media_wait": "Telegram ograniczył przesyłanie multimediów",
+    "slow_mode": "Tryb powolny w tym czacie"
+  },
+  "recovery263": {
+    "newVault": "Nowy sejf ma nowy klucz. Ponowne użycie starego hasła nie odblokuje plików z poprzedniego sejfu.",
+    "found": "Znaleziono zaszyfrowane pliki. Najpierw przywróć pierwotny sejf.",
+    "credentialHelp": "Hasło sejfu otwiera dany sejf. Do odzyskiwania offline użyj hasła pliku lub oryginalnego pakietu odzyskiwania z jego hasłem odzyskiwania.",
+    "vaultMismatch": "Ten sejf nie mógł zweryfikować pliku.",
+    "metadata": "Nieczytelne metadane pliku",
+    "pending": "Odśwież folder i spróbuj ponownie.",
+    "invalidCredential": "Sprawdź hasło pliku lub pakiet odzyskiwania.",
+    "removeGroup": "Usuń tylko grupę",
+    "removeGroupMessage": "Usunąć grupę „{{name}}”? Foldery i pliki pozostaną w Telegramie.",
+    "deleteChannel": "Usuń kanał Telegramu",
+    "deleteChannelMessage": "Trwale usunąć kanał „{{name}}” oraz wszystkie jego wiadomości i pliki z Telegramu?",
+    "missingChannel": "Nie znaleziono „{{name}}” w Telegramie. Usunąć wpis lokalny?",
+    "deleted": "Usunięto „{{name}}”."
   }
 }

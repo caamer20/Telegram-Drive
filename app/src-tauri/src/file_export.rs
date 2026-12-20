@@ -248,7 +248,28 @@ fn verify_manifest_checked(
     Ok(result)
 }
 
+#[cfg(feature = "native-e2e")]
+fn pause_recovery(parent: &Path, phase: &str, payload: &Path) -> Result<()> {
+    let flag = parent.join(format!("pause-recovery-{phase}"));
+    if flag.is_file() {
+        fs::write(
+            parent.join("recovery-paused"),
+            payload.to_string_lossy().as_bytes(),
+        )
+        .map_err(io_error)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+        while flag.is_file() {
+            if std::time::Instant::now() > deadline {
+                return Err("RECOVERY_FIXTURE_TIMEOUT".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    Ok(())
+}
+
 pub fn recover_local(
+    root: &Path,
     source: &Path,
     destination: &Path,
     bundle: Option<&Path>,
@@ -293,13 +314,25 @@ pub fn recover_local(
         })
         .ok_or("KEY_OR_PASSPHRASE_INVALID")?;
     let mut decoder = DecryptReader::new(&header, dek).map_err(|e| e.to_string())?;
-    if fs::symlink_metadata(destination).is_ok() {
+    let parent = destination
+        .parent()
+        .ok_or("INVALID_DESTINATION")?
+        .canonicalize()
+        .map_err(io_error)?;
+    let destination = parent.join(destination.file_name().ok_or("INVALID_DESTINATION")?);
+    // Signed-out recovery has no Telegram owner. Its separate, local journal
+    // stores no chosen names or credentials. Reclaim an interrupted operation
+    // under the parent lock, even if its rename succeeded before process death.
+    let journal = staging::Journal::start(&root.join("offline-recovery"), &parent, 0)?;
+    if fs::symlink_metadata(&destination).is_ok() {
         return Err("DESTINATION_EXISTS".into());
     }
-    let parent = destination.parent().ok_or("INVALID_DESTINATION")?;
-    let staging = parent.join(format!(".{}.tdpart", uuid::Uuid::new_v4()));
-    let mut out = create_private_partial_file(&staging)?;
-    let mut guard = PartialFileGuard::new(staging.clone());
+    let stage = journal.create_stage()?;
+    let name = "payload.td-sync-tmp";
+    let staging = stage.join(name);
+    let mut out = journal.create(&stage, name)?;
+    let identity = crate::external_files::opened_stable_id(&out)?;
+    let mut plaintext_hash = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
     loop {
         let n = input.read(&mut buf).map_err(io_error)?;
@@ -307,13 +340,37 @@ pub fn recover_local(
             break;
         }
         let plain = decoder.feed(&buf[..n]).map_err(|e| e.to_string())?;
+        plaintext_hash.update(&*plain);
         out.write_all(&plain).map_err(io_error)?;
+        #[cfg(feature = "native-e2e")]
+        if !plain.is_empty() {
+            pause_recovery(&parent, "writing", &staging)?;
+        }
     }
     decoder.finish().map_err(|e| e.to_string())?;
     out.sync_all().map_err(io_error)?;
     drop(out);
-    rename_without_replace(&staging, destination).map_err(io_error)?;
-    guard.disarm();
+    // The authenticated stream establishes the expected content. Check the
+    // exact file on disk as an in-place write need not change its stable ID.
+    let saved = regular_file(&staging)?;
+    let version = crate::external_files::file_identity(&saved)?;
+    if crate::external_files::opened_stable_id(&saved)? != identity
+        || copy_digest(
+            saved,
+            &mut std::io::sink(),
+            decoder.plaintext_length(),
+            || Ok(()),
+        )? != format!("{:x}", plaintext_hash.finalize())
+        || crate::external_files::file_identity(&regular_file(&staging)?)? != version
+    {
+        return Err("EXPORT_OUTPUT_CHANGED".into());
+    }
+    rename_without_replace(&staging, &destination).map_err(io_error)?;
+    #[cfg(feature = "native-e2e")]
+    pause_recovery(&parent, "published", &staging)?;
+    // Drop retires the marker and staging directory. Cleanup can be retried
+    // later and has no authority over the successfully published destination.
+    drop(journal);
     Ok(())
 }
 
@@ -345,17 +402,7 @@ impl ExportDirectory {
             .map_err(|_| "INSUFFICIENT_SPACE")?;
         let uuid = journal.id();
         let final_dir = parent.join(format!("Telegram Drive Export {uuid}"));
-        let staging = parent.join(format!(".{uuid}.exporting"));
-        let builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        let builder = {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        builder.create(&staging).map_err(io_error)?;
-        journal.mark(&staging)?;
+        let staging = journal.create_stage()?;
         Ok(Self {
             journal,
             staging,
@@ -700,14 +747,22 @@ pub async fn cmd_open_export_item(path: PathBuf, file: String) -> Result<LocalIt
 
 #[tauri::command]
 pub async fn cmd_recover_local_file(
+    app: tauri::AppHandle,
     source: PathBuf,
     destination: PathBuf,
     bundle: Option<PathBuf>,
     passphrase: String,
 ) -> Result<()> {
     let pass = Zeroizing::new(passphrase);
+    let root = app.path().app_data_dir().map_err(io_error_string)?;
     tauri::async_runtime::spawn_blocking(move || {
-        recover_local(&source, &destination, bundle.as_deref(), pass.as_bytes())
+        recover_local(
+            &root,
+            &source,
+            &destination,
+            bundle.as_deref(),
+            pass.as_bytes(),
+        )
     })
     .await
     .map_err(|_| "RECOVERY_FAILED")?
@@ -999,6 +1054,8 @@ async fn copy_multipart(
     let peer = crate::commands::utils::resolve_peer(&client, folder, &state.peer_cache).await?;
     let scope = Scope {
         account,
+        telegram: state.inner(),
+        lookup: crate::commands::flood::Operation::Download,
         client: &client,
         peer: &peer,
         folder,
@@ -1040,7 +1097,7 @@ pub async fn cmd_export_selected_files(
     keys: Vec<String>,
     destination: PathBuf,
     allow_plaintext_multipart: Option<bool>,
-    prompt_token: Option<u64>,
+    prompt_token: Option<crate::crypto::prompt::PromptToken>,
 ) -> Result<PathBuf> {
     let root = app.path().app_data_dir().map_err(io_error_string)?;
     let account = AccountGuard::open(&root, Some(&owner_id))?;
@@ -1049,7 +1106,7 @@ pub async fn cmd_export_selected_files(
     let options = PersonalCopy {
         app: &app,
         plaintext_allowed: allow_plaintext_multipart.unwrap_or(false),
-        prompt: prompt_token,
+        prompt: prompt_token.map(|token| token.0),
     };
     export_selection(
         &app,

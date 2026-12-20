@@ -75,9 +75,14 @@ impl<S: PartSink> PartSink for PacedSink<S> {
     }
 }
 
-pub struct TelegramSink(pub grammers_client::Client);
+pub struct TelegramSink<'a> {
+    pub client: &'a grammers_client::Client,
+    pub state: &'a crate::TelegramState,
+    pub account: &'a AccountGuard,
+    pub folder: Option<i64>,
+}
 
-impl PartSink for TelegramSink {
+impl PartSink for TelegramSink<'_> {
     async fn save_part(
         &self,
         file_id: i64,
@@ -85,20 +90,43 @@ impl PartSink for TelegramSink {
         total_parts: i32,
         bytes: Vec<u8>,
     ) -> Result<(), String> {
-        let stored = self
-            .0
-            .invoke(&grammers_tl_types::functions::upload::SaveBigFilePart {
-                file_id,
-                file_part: part,
-                file_total_parts: total_parts,
-                bytes,
-            })
-            .await
-            .map_err(crate::commands::utils::map_error)?;
-        if stored {
-            Ok(())
-        } else {
-            Err("Telegram did not store an uploaded file part".to_string())
+        use crate::commands::flood::{Operation, Wait, DEFERRED};
+        // Check *after* pacing. A sibling may have received a wait while
+        // this worker held a ticket. Let the caller drain outstanding parts.
+        let operation = Operation::Upload(self.folder);
+        self.state
+            .wait_for_operation(self.account, operation, "", false)
+            .await?;
+        let reply = async {
+            #[cfg(feature = "native-e2e")]
+            if let Some(result) =
+                crate::native_e2e::flood_wait::save_part(file_id, part, &bytes).await
+            {
+                return result;
+            }
+            self.client
+                .invoke(&grammers_tl_types::functions::upload::SaveBigFilePart {
+                    file_id,
+                    file_part: part,
+                    file_total_parts: total_parts,
+                    bytes,
+                })
+                .await
+        }
+        .await;
+        match reply {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("Telegram did not store an uploaded file part".into()),
+            Err(error) => {
+                // Every response counts, even after another part has failed.
+                if let Some(wait) = Wait::from_error(&error) {
+                    self.state
+                        .record_wait(self.account, operation, wait)
+                        .await?;
+                    return Err(DEFERRED.into());
+                }
+                Err(crate::commands::utils::map_error(error))
+            }
         }
     }
 }
@@ -474,7 +502,7 @@ impl ResumableUpload {
         let source_full_sha256 = checkpoint.map(|c| c.sealed_digest.clone());
         let recorded = self.session().await.map_err(UploadError::Failed)?;
         let now = crate::app_time::unix_seconds();
-        let mut session = match recorded {
+        let session = match recorded {
             Some(session)
                 if session.total_bytes == total_bytes
                     && session.total_parts == total_parts
@@ -523,71 +551,142 @@ impl ResumableUpload {
         // point finds the identifier the parts were stored under.
         self.save(&session).await.map_err(UploadError::Failed)?;
 
-        let file_id = session.file_id;
-        let mut in_flight = FuturesUnordered::new();
-        let mut next_part = resumed_parts;
-        // Digest of the stream up to and including each part that has been
-        // read but is not yet part of the confirmed prefix.
-        let mut digests = BTreeMap::new();
-        let mut confirmed = BTreeSet::new();
-        let mut last_checkpoint = Instant::now();
-        let mut failure: Option<String> = None;
-        loop {
-            while failure.is_none() && in_flight.len() < WORKERS && next_part < total_parts {
-                match read_part(stream, next_part, total_parts, total_bytes).await {
-                    Ok(bytes) => {
-                        sent.update(&bytes);
-                        digests.insert(next_part, hex(&sent));
-                        let part = next_part;
-                        in_flight.push(async move {
-                            sink.save_part(file_id, part, total_parts, bytes)
-                                .await
-                                .map(|()| part)
-                        });
-                        next_part += 1;
-                    }
-                    Err(error) => failure = Some(error),
-                }
-            }
-            // After a failure the parts already on their way are still
-            // awaited: whatever Telegram confirms does not need sending again.
-            let Some(outcome) = in_flight.next().await else {
-                break;
-            };
-            match outcome {
-                Ok(part) => {
-                    confirmed.insert(part);
-                    while confirmed.remove(&session.completed_parts) {
-                        if let Some(digest) = digests.remove(&session.completed_parts) {
-                            session.prefix_sha256 = digest;
-                        }
-                        session.completed_parts += 1;
-                    }
-                    if last_checkpoint.elapsed() >= CHECKPOINT_INTERVAL {
-                        self.save(&session).await.map_err(UploadError::Failed)?;
-                        last_checkpoint = Instant::now();
-                    }
-                }
-                Err(error) => {
-                    failure.get_or_insert(error);
-                }
-            }
-        }
-        // The final state is kept even after the last part: if publishing the
-        // message fails, the next attempt has nothing left to send.
-        self.save(&session).await.map_err(UploadError::Failed)?;
-        if let Some(error) = failure {
-            return Err(UploadError::Failed(error));
-        }
-        Ok(UploadedParts {
-            file_id,
+        let parts = UploadedParts {
+            file_id: session.file_id,
             total_parts,
-            name: if remote_name.is_empty() {
-                "a".to_string()
-            } else {
-                remote_name.to_string()
-            },
             resumed_parts,
-        })
+            name: if remote_name.is_empty() {
+                "a".into()
+            } else {
+                remote_name.into()
+            },
+        };
+        send_parts(
+            sink,
+            stream,
+            total_bytes,
+            parts,
+            Some(Checkpoint {
+                upload: self,
+                session,
+                digest: sent,
+            }),
+        )
+        .await
+        .map_err(UploadError::Failed)
     }
+}
+
+struct Checkpoint<'a> {
+    upload: &'a ResumableUpload,
+    session: UploadSession,
+    digest: Sha256,
+}
+
+impl TelegramSink<'_> {
+    /// Non-checkpointed URL, multipart and HTTP uploads use the same four
+    /// workers for large files. The SDK drops unfinished workers on its first
+    /// error, losing any longer waits in their replies. Keep its small-file
+    /// checksum and publication path intact.
+    pub(crate) async fn upload_stream<R: AsyncRead + Unpin>(
+        &self,
+        reader: &mut R,
+        size: usize,
+        name: String,
+    ) -> std::io::Result<grammers_client::types::media::Uploaded> {
+        if size as u64 <= RESUMABLE_FROM_BYTES {
+            return self.client.upload_stream(reader, size, name).await;
+        }
+        let parts = UploadedParts {
+            file_id: rand::random(),
+            total_parts: i32::try_from(size.div_ceil(PART_BYTES)).map_err(std::io::Error::other)?,
+            resumed_parts: 0,
+            name: if name.is_empty() { "a".into() } else { name },
+        };
+        send_parts(self, reader, size as u64, parts, None)
+            .await
+            .map(UploadedParts::into_uploaded)
+            .map_err(std::io::Error::other)
+    }
+}
+
+async fn send_parts<S: PartSink, R: AsyncRead + Unpin>(
+    sink: &S,
+    stream: &mut R,
+    total_bytes: u64,
+    parts: UploadedParts,
+    mut checkpoint: Option<Checkpoint<'_>>,
+) -> Result<UploadedParts, String> {
+    let UploadedParts {
+        file_id,
+        total_parts,
+        resumed_parts,
+        ..
+    } = parts;
+    let mut in_flight = FuturesUnordered::new();
+    let mut next_part = resumed_parts;
+    // Digest of the stream up to and including each part that has been
+    // read but is not yet part of the confirmed prefix.
+    let mut digests = BTreeMap::new();
+    let mut confirmed = BTreeSet::new();
+    let mut last_checkpoint = Instant::now();
+    let mut failure: Option<String> = None;
+    loop {
+        while failure.is_none() && in_flight.len() < WORKERS && next_part < total_parts {
+            match read_part(stream, next_part, total_parts, total_bytes).await {
+                Ok(bytes) => {
+                    if let Some(progress) = &mut checkpoint {
+                        progress.digest.update(&bytes);
+                        digests.insert(next_part, hex(&progress.digest));
+                    }
+                    let part = next_part;
+                    in_flight.push(async move {
+                        sink.save_part(file_id, part, total_parts, bytes)
+                            .await
+                            .map(|()| part)
+                    });
+                    next_part += 1;
+                }
+                Err(error) => failure = Some(error),
+            }
+        }
+        // After a failure the parts already on their way are still
+        // awaited: whatever Telegram confirms does not need sending again.
+        let Some(outcome) = in_flight.next().await else {
+            break;
+        };
+        match outcome {
+            Ok(part) => {
+                let Some(progress) = &mut checkpoint else {
+                    continue;
+                };
+                let session = &mut progress.session;
+                confirmed.insert(part);
+                while confirmed.remove(&session.completed_parts) {
+                    if let Some(digest) = digests.remove(&session.completed_parts) {
+                        session.prefix_sha256 = digest;
+                    }
+                    session.completed_parts += 1;
+                }
+                if last_checkpoint.elapsed() >= CHECKPOINT_INTERVAL {
+                    if let Err(error) = progress.upload.save(session).await {
+                        failure.get_or_insert(error);
+                    }
+                    last_checkpoint = Instant::now();
+                }
+            }
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    // The final state is kept even after the last part: if publishing the
+    // message fails, the next attempt has nothing left to send.
+    if let Some(progress) = checkpoint {
+        progress.upload.save(&progress.session).await?;
+    }
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(parts)
 }

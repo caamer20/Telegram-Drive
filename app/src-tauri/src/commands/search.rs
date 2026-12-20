@@ -158,7 +158,15 @@ impl Source for LiveSource {
                 )
                 .await;
             };
-            if let Err(error) = account.validate_client(&client).await {
+            let operation = crate::commands::flood::Operation::General;
+            let ready = async {
+                state
+                    .wait_for_operation(account, operation, "", false)
+                    .await?;
+                account.validate_client(&client).await
+            }
+            .await;
+            if let Err(error) = state.finish_operation(account, operation, ready).await {
                 account.validate()?;
                 if error.contains("ACCOUNT_CHANGED") {
                     return Err(error);
@@ -234,7 +242,8 @@ impl Source for LiveSource {
                     break;
                 }
                 complete &= listing.complete;
-                let mut reader = InventoryMetadataReader::new(account, &client, folder, key);
+                let mut reader =
+                    InventoryMetadataReader::new(account, &client, state.inner(), folder, key);
                 let mut folder_rows = Vec::new();
                 let mut candidate_bytes = 0usize;
                 for message in listing.rows.iter() {

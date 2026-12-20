@@ -1,3 +1,7 @@
+import { useActionScope } from '../../hooks/useActionScope';
+import { RetryTime } from '../shared/RetryTime';
+import { transferError } from '../../services/transferError';
+import { downloadCredential } from '../../services/downloadCredential';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +21,8 @@ const attention = (job: ActivityJob) => job.persistencePending || ['failed', 'pa
 
 export function ActivityPanel({ ownerId }: { ownerId: string }) {
   const { t } = useTranslation();
-  const { promptSecret } = useConfirm();
+  const { promptSecret, credentialScope } = useConfirm();
+  const capture = useActionScope(ownerId);
   const { isDesktop } = usePlatform();
   const query = useQuery({ queryKey: ['transfer-activity', ownerId], queryFn: () => readTransferActivity(ownerId), enabled: isDesktop, refetchInterval: 5_000 });
   const [filter, setFilter] = useState('all');
@@ -50,12 +55,27 @@ export function ActivityPanel({ ownerId }: { ownerId: string }) {
     } finally { if (owner.current === ownerId) setBusy(false); }
   };
   const retry = async (job: ActivityJob, action: 'resume' | 'retry') => {
-    if (owner.current !== ownerId) throw new Error('ACCOUNT_CHANGED');
-    if (!job.persistencePending) {
+    const current = capture();
+    const valid = credentialScope();
+    const requireCurrent = () => {
+      if (!current()) throw new Error('ACCOUNT_CHANGED');
+      if (!valid()) throw new Error('[VAULT_LOCKED]');
+    };
+    requireCurrent();
+    if (!job.persistencePending && job.direction === 'download' && job.messageId &&
+        (job.status === 'waiting_for_unlock' || (job.protectionMode && job.protectionMode !== 'standard'))) {
+      const credential = await downloadCredential(
+        { messageId: job.messageId, folderId: job.folderId, ownerId }, promptSecret,
+        requireCurrent,
+        undefined, job.protectionMode,
+      );
+      if (!credential) return;
+      if (credential.promptToken) await supplyTransferPromptToken(job.id, credential.promptToken, ownerId);
+    } else if (!job.persistencePending) {
       const mode = job.protectionMode;
       const vault = mode === 'vault' || mode === 'vault_and_passphrase'
         ? await invoke<VaultStatus>('cmd_get_vault_status') : undefined;
-      if (owner.current !== ownerId) throw new Error('ACCOUNT_CHANGED');
+      requireCurrent();
       if ((mode === 'vault' || (mode === 'vault_and_passphrase' && job.direction === 'upload')) && !vault?.is_unlocked) {
         window.dispatchEvent(new CustomEvent('telegram-drive-open-settings', { detail: { tab: 'encryption' } }));
         throw new Error('VAULT_LOCKED');
@@ -63,12 +83,13 @@ export function ActivityPanel({ ownerId }: { ownerId: string }) {
       if (mode === 'passphrase' || (mode === 'vault_and_passphrase' && (job.direction === 'upload' || !vault?.is_unlocked))) {
         const secret = await promptSecret({ title: t('settings.encryption_mode_passphrase') });
         if (!secret) return;
-        const token = await invoke<number>('cmd_stage_file_passphrase', { passphrase: secret });
-        if (owner.current !== ownerId) throw new Error('ACCOUNT_CHANGED');
-        await supplyTransferPromptToken(job.id, token);
+        requireCurrent();
+        const token = await invoke<string>('cmd_stage_file_passphrase', { passphrase: secret });
+        requireCurrent();
+        await supplyTransferPromptToken(job.id, token, ownerId);
       }
     }
-    if (owner.current !== ownerId) throw new Error('ACCOUNT_CHANGED');
+    requireCurrent();
     await transferItemAction(action, job.id, ownerId);
   };
   if (!isDesktop) return <p className="text-sm leading-relaxed text-telegram-subtext">{t('activity.desktop_only')}</p>;
@@ -80,12 +101,12 @@ export function ActivityPanel({ ownerId }: { ownerId: string }) {
     <div className="flex flex-wrap gap-2">{['all', 'uploads', 'downloads', 'attention', 'completed'].map(value => <button key={value} type="button" className={`${button} ${filter === value ? 'border-telegram-primary text-telegram-primary' : ''}`} aria-pressed={filter === value} onClick={() => setFilter(value)}>{t(`activity.${value}`)}</button>)}</div>
     {data && jobs.length === 0 && <p className="rounded-xl border border-telegram-border p-6 text-center text-sm text-telegram-subtext">{t('activity.empty')}</p>}
     <div className="space-y-3">{jobs.map(job => <article key={job.id} className="space-y-3 rounded-2xl border border-telegram-border bg-telegram-surface p-4">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-all font-medium">{protectedActivityMetadata(job) || !job.filename ? t('settings.protected') : job.filename}</h3><p className="mt-1 text-xs text-telegram-subtext">{t(job.direction === 'upload' ? 'activity.uploads' : 'activity.downloads')}{!protectedActivityMetadata(job) && ` · ${formatBytes(job.totalBytes)}`} · {t(job.downloadOutcome === 'skipped' ? 'downloadCollision.skipped' : `activity.status_${job.status}`)}</p></div><span className="text-xs text-telegram-subtext">{t('activity.progress', { progress: job.progress })}</span></div>
-      {job.errorCategory && <p className="text-sm text-amber-400">{t(`activity.category_${job.errorCategory}`)}</p>}
+      <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-all font-medium">{protectedActivityMetadata(job) || !job.filename ? t('settings.protected') : job.filename}</h3><p className="mt-1 text-xs text-telegram-subtext">{t(job.direction === 'upload' ? 'activity.uploads' : 'activity.downloads')}{!protectedActivityMetadata(job) && ` · ${formatBytes(job.totalBytes)}`} · {t(job.downloadOutcome === 'skipped' ? 'downloadCollision.skipped' : job.status === 'cooldown' && job.errorCategory === 'network' ? 'activity.status_waiting_for_network' : `activity.status_${job.status}`)}</p></div><span className="text-xs text-telegram-subtext">{t('activity.progress', { progress: job.progress })}</span></div>
+      {job.errorCategory && <p className="text-sm text-amber-400">{transferError(job,t)}</p>}
       {job.persistencePending && <p className="text-sm leading-relaxed text-telegram-subtext">{t('activity.waiting_save')}</p>}
       {!protectedActivityMetadata(job) && job.error && <details className="text-xs text-telegram-subtext"><summary className="cursor-pointer">{t('activity.details')}</summary><p className="mt-2 break-all leading-relaxed">{job.error}</p></details>}
-      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-xs text-telegram-subtext">{job.retryAt ? t('activity.retry_at', { time: new Date(job.retryAt).toLocaleString() }) : t('activity.updated_at', { time: new Date(job.updatedAt).toLocaleString() })}</p><div className="flex gap-2">
-        {job.persistencePending ? <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => retry(job, 'retry'))}><RotateCcw className="h-4 w-4" />{t('activity.retry_save')}</button> : job.status === 'paused' ? <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => retry(job, 'resume'))}><Play className="h-4 w-4" />{t('activity.resume')}</button> : ['failed', 'cancelled', 'waiting_for_unlock', 'waiting_for_network', 'cooldown'].includes(job.status) ? <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => retry(job, 'retry'))}><RotateCcw className="h-4 w-4" />{t('activity.retry')}</button> : job.status !== 'completed' && <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => transferItemAction('pause', job.id, ownerId))}><Pause className="h-4 w-4" />{t('activity.pause')}</button>}
+      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-xs text-telegram-subtext">{job.status === 'cooldown' && job.retryAt ? <RetryTime at={job.retryAt} /> : t('activity.updated_at', { time: new Date(job.updatedAt).toLocaleString() })}</p><div className="flex gap-2">
+        {job.persistencePending ? <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => retry(job, 'retry'))}><RotateCcw className="h-4 w-4" />{t('activity.retry_save')}</button> : job.status === 'paused' ? <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => retry(job, 'resume'))}><Play className="h-4 w-4" />{t('activity.resume')}</button> : ['failed', 'cancelled', 'waiting_for_unlock', 'waiting_for_network'].includes(job.status) || (job.status === 'cooldown' && job.errorCategory === 'network') ? <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => retry(job, 'retry'))}><RotateCcw className="h-4 w-4" />{t('activity.retry')}</button> : job.status !== 'completed' && <button type="button" disabled={busy} className={`${button} flex items-center gap-2`} onClick={() => void perform(() => transferItemAction('pause', job.id, ownerId))}><Pause className="h-4 w-4" />{t('activity.pause')}</button>}
       </div></div>
     </article>)}</div>
     {data && (data.totalJobs !== undefined ? data.totalJobs > data.jobs.length : data.jobs.length >= 500) && <p className="text-xs text-telegram-subtext">{t('activity.recent_limit')}</p>}

@@ -10,11 +10,19 @@ const resolvedBootstrap='\0'+bootstrapId;
 
 const wordCodes = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
 
-function encodeWords(values: (string | number | null)[]) {
+function encodeWords(values: (string | number | null)[], language: string) {
+  // Thai does not mark most word boundaries with spaces. Segment the same
+  // text in both passes, retaining every separator and literal escape.
+  const segmenter = language === 'th-TH' ? new Intl.Segmenter(language, {granularity: 'word'}) : null;
+  const tokens = (text: string) => segmenter
+    ? Array.from(segmenter.segment(text), entry => entry.segment)
+    : text.split(/([\p{L}\p{M}]+)/gu);
   const counts = new Map<string, number>();
   for (const value of values) {
     if (typeof value !== 'string') continue;
-    for (const [word] of value.matchAll(/[\p{L}\p{M}]+/gu)) counts.set(word, (counts.get(word) ?? 0) + 1);
+    for (const word of tokens(value)) {
+      if (/^[\p{L}\p{M}]+$/u.test(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
+    }
   }
   // Rank by UTF-8 bytes saved after counting each dictionary string and its references.
   const savings = (word: string, occurrences: number) =>
@@ -24,7 +32,7 @@ function encodeWords(values: (string | number | null)[]) {
     .slice(0, wordCodes.length).map(entry => entry.word);
   const codes = new Map(words.map((word, index) => [word, '~' + wordCodes[index]]));
   const encoded = values.map(value => typeof value !== 'string' ? value :
-    value.replace(/~|[\p{L}\p{M}]+/gu, token => token === '~' ? '~~' : codes.get(token) ?? token));
+    tokens(value).map(token => codes.get(token) ?? token.replaceAll('~', '~~')).join(''));
   return {words, values: encoded};
 }
 
@@ -103,7 +111,7 @@ export function localeCatalogPacking():Plugin {
       if(!building||!/[\\/]src[\\/]i18n[\\/]locales[\\/][^\\/]+\.json\?url$/.test(value))return;
       const filename=basename(value.slice(0,-4));
       const catalog=catalogs.get(filename);if(!catalog)throw new Error(`Unregistered language catalog: ${filename}`);
-      const asset=this.emitFile({type:'asset',name:filename,source:JSON.stringify({format:'td-locale-v3',language:filename.slice(0,-5),id,...encodeWords(keys.map(key => stringIndices.get(catalog[key]) ?? catalog[key] ?? null))})});
+      const asset=this.emitFile({type:'asset',name:filename,source:JSON.stringify({format:'td-locale-v3',language:filename.slice(0,-5),id,...encodeWords(keys.map(key => stringIndices.get(catalog[key]) ?? catalog[key] ?? null), filename.slice(0,-5))})});
       return `export default import.meta.ROLLUP_FILE_URL_${asset};`;
     },
   };

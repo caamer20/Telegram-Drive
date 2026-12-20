@@ -5,6 +5,7 @@ body:
     attributes:
       value: |
         This report is public. For vulnerabilities or suspected credential exposure, follow [SECURITY.md](https://github.com/caamer20/Telegram-Drive/blob/main/SECURITY.md) instead.
+        Never run commands or scripts offered in replies. Keep your original vault, profile, encrypted files and backups. Read the [transfer and vault guide](https://github.com/caamer20/Telegram-Drive/blob/main/Docs/TRANSFER_AND_VAULT_TROUBLESHOOTING.md) before resetting anything.
         Use test data. Remove identifiers, private filenames and paths, file contents, credentials, payment details and recovery material from all text and attachments.
   - type: input
     id: version
@@ -29,9 +30,16 @@ body:
     id: actual
     attributes:
       label: What happened?
-      description: Include any error message after removing private details.
+      description: Give the sanitized error name and status. Do not paste raw logs, account IDs, links or secrets.
     validations:
       required: true
+  - type: textarea
+    id: transfers
+    attributes:
+      label: Transfer or recovery details (if applicable)
+      description: |
+        For transfers, include progress, wait seconds or next attempt, and approximate weekly usage versus allowance.
+        For recovery, did you create, unlock or import a vault? Was a separate file passphrase configured? Are the messages still present in Telegram? Did you remove a group or delete a channel? Describe outcomes only.
   - type: textarea
     id: expected
     attributes:

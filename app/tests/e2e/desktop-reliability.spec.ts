@@ -79,7 +79,7 @@ test('disconnected folder changes preserve the list and can be retried after rec
   const remove = async () => {
     await folder('Documents').getByRole('button', { name: 'Folder settings' }).click();
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Delete Folder' }).getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Delete Telegram channel' }).getByRole('button', { name: 'Delete Telegram channel', exact: true }).click();
   };
   await remove();
   await expect.poll(async () => (await nativeCalls(page, 'cmd_delete_folder')).length).toBe(1);
@@ -520,4 +520,32 @@ test('changing the vault passphrase sends the current passphrase and clears both
   expect((await nativeCalls(page, 'cmd_change_vault_passphrase'))[0].args).toEqual({ currentPassphrase: 'synthetic current passphrase', newPassphrase: 'synthetic replacement passphrase' });
   await expect(page.getByPlaceholder('Current vault passphrase', { exact: true })).toHaveValue('');
   await expect(page.getByPlaceholder('New vault passphrase', { exact: true })).toHaveValue('');
+});
+
+test('vault unlock and replacement refresh the open folder and revoke the previous name', async ({ page }) => {
+  await desktopFixture(page, { encryptionReady: true, vaultState: 'locked', protectedVideo: true, video: true });
+  await page.goto('/');
+  await expect(page.getByText('Holiday folder video.mp4', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Saved Messages', exact: true }).click();
+  await expect(page.getByText('Holiday saved video.mp4', { exact: true })).toBeVisible();
+  for (const name of ['Original vault.mp4', 'Restored vault.mp4']) {
+    const before = (await nativeCalls(page, 'cmd_get_files')).length;
+    await page.evaluate(name => {
+      const state = (window as any).__desktopTest;
+      state.vaultLocked = false;
+      state.inventoryName = name;
+      state.emit('vault-unlocked', name.startsWith('Restored') ? 'recovery_import' : null);
+    }, name);
+    await expect(page.getByText(name, { exact: true })).toBeVisible();
+    expect((await nativeCalls(page, 'cmd_get_files')).length).toBe(before + 1);
+  }
+  await expect(page.getByText('Original vault.mp4', { exact: true })).toHaveCount(0);
+  await page.evaluate(() => {
+    const state = (window as any).__desktopTest;
+    state.vaultLocked = true;
+    state.inventoryName = 'Encrypted file';
+    state.emit('vault-locked', 'auto_lock');
+  });
+  await expect(page.getByText('Restored vault.mp4', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Encrypted file', { exact: true })).toBeVisible();
 });

@@ -4,7 +4,7 @@ use super::{
     kind, part_name, Kind, Object, Scope, TdmpManifest, MAX_MANIFEST, MAX_PROTECTED_MANIFEST,
 };
 use crate::{
-    commands::fs,
+    commands::{flood::Operation, fs},
     crypto::{
         envelope::EnvelopeHeader,
         policy,
@@ -93,7 +93,7 @@ pub(super) struct Source {
     #[cfg(feature = "native-e2e")]
     fixture: Option<Vec<u8>>,
     #[cfg(feature = "native-e2e")]
-    fixture_id: Option<i32>,
+    fixture_id: (i32, bool),
 }
 impl Source {
     pub(super) fn open(
@@ -138,16 +138,21 @@ impl Source {
             #[cfg(feature = "native-e2e")]
             fixture,
             #[cfg(feature = "native-e2e")]
-            fixture_id: (!probe).then_some(message.id()),
+            fixture_id: (message.id(), probe),
         })
     }
-    pub(super) async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
+    pub(super) async fn next(&mut self, scope: &Scope<'_>) -> Result<Option<Vec<u8>>, String> {
+        if !self.account.same_session(scope.account) {
+            return Err("ACCOUNT_CHANGED: Multipart source retired".into());
+        }
         self.account.validate()?;
         if self.position == self.size {
             return Ok(None);
         }
         let expected = (self.size - self.position).min(self.block as u64) as usize;
-        let chunk = self.chunk(expected).await?;
+        let chunk = scope
+            .request(Operation::Download, self.chunk(expected))
+            .await?;
         self.account.validate()?;
         if chunk.len() != expected {
             return Err(INVALID.into());
@@ -164,10 +169,11 @@ impl Source {
     /// retain the usual bounded probe semantics.
     async fn probe(
         &mut self,
+        scope: &Scope<'_>,
         opts: Option<&super::StreamOptions>,
     ) -> Result<Option<Vec<u8>>, String> {
         let Some(opts) = opts else {
-            return self.next().await;
+            return self.next(scope).await;
         };
         opts.check(&self.account)?;
         let len = (self.size - self.position).min(self.block as u64);
@@ -176,7 +182,7 @@ impl Source {
         }
         let mut hold =
             crate::bandwidth::BandwidthReservation::download(opts.bandwidth.clone(), len)?;
-        let bytes = self.next().await?;
+        let bytes = self.next(scope).await?;
         hold.commit();
         let net = &opts.network;
         net.pacer
@@ -194,7 +200,10 @@ impl Source {
     async fn chunk(&mut self, _expected: usize) -> Result<Vec<u8>, String> {
         #[cfg(feature = "native-e2e")]
         if let Some(bytes) = &self.fixture {
-            if let Some(id) = self.fixture_id {
+            let (id, probe) = self.fixture_id;
+            crate::native_e2e::multipart::read_request(if probe { "probe" } else { "body" }, id)
+                .map_err(crate::commands::utils::map_error)?;
+            if !probe {
                 crate::native_e2e::multipart::wait_for_read(id).await?;
             }
             let start = usize::try_from(self.position).map_err(|_| INVALID)?;
@@ -206,17 +215,39 @@ impl Source {
         self.download
             .next()
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(crate::commands::utils::map_error)?
             .ok_or_else(|| INVALID.into())
     }
 }
 
 impl Scope<'_> {
+    // Never keep a stream or manifest scan asleep on a rate limit. Stop at
+    // the next request, preserving the deadline for the owning queue or client.
+    async fn request<T>(
+        &self,
+        operation: Operation,
+        work: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        self.telegram
+            .wait_for_operation(self.account, operation, "", false)
+            .await?;
+        self.telegram
+            .finish_operation(self.account, operation, work.await)
+            .await
+    }
+
     pub async fn messages(&self, ids: &[i32]) -> Result<Vec<Option<Message>>, String> {
         let mut found = Vec::new();
         for batch in ids.chunks(100) {
             self.account.validate()?;
-            let rows = fs::mutation_messages(self.client, self.peer, batch).await?;
+            let rows = self
+                .request(self.lookup, async {
+                    #[cfg(feature = "native-e2e")]
+                    crate::native_e2e::multipart::read_request("lookup", batch[0])
+                        .map_err(crate::commands::utils::map_error)?;
+                    fs::mutation_messages(self.client, self.peer, batch).await
+                })
+                .await?;
             self.account.validate()?;
             if rows.len() != batch.len()
                 || rows.iter().zip(batch).any(|(row, id)| {
@@ -245,7 +276,7 @@ impl Scope<'_> {
             return Ok(None);
         }
         let bytes = Source::open(self, message, 0, true)?
-            .next()
+            .next(self)
             .await?
             .ok_or(INVALID)?;
         let header = EnvelopeHeader::parse(&bytes).map_err(|_| INVALID)?;
@@ -283,7 +314,7 @@ impl Scope<'_> {
         }
         let mut source = Source::open(self, message, 0, true)?;
         let mut bytes = Vec::with_capacity(object.size as usize);
-        while let Some(chunk) = source.probe(opts).await? {
+        while let Some(chunk) = source.probe(self, opts).await? {
             bytes.extend_from_slice(&chunk);
         }
         let remote_sha256 = format!("{:x}", Sha256::digest(&bytes));
@@ -379,7 +410,7 @@ impl Scope<'_> {
         opts: Option<&super::StreamOptions>,
     ) -> Result<Vec<u8>, String> {
         let first = Source::open(self, message, 0, true)?
-            .probe(opts)
+            .probe(self, opts)
             .await?
             .ok_or(INVALID)?;
         let header = EnvelopeHeader::parse(&first).map_err(|_| INVALID)?;
@@ -471,7 +502,7 @@ impl Scope<'_> {
         let mut hash = Sha256::new();
         let mut reservation = BandwidthReservation::download(bandwidth, object.size)?;
         let result = async {
-            while let Some(bytes) = source.next().await? {
+            while let Some(bytes) = source.next(self).await? {
                 network
                     .pacer
                     .wait(

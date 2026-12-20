@@ -1,5 +1,6 @@
 //! Telegram inventory, protected metadata, folder scans and search.
 
+use crate::commands::flood::Operation;
 use crate::commands::utils::{map_error, media_size, resolve_peer};
 use crate::crypto::envelope::header::EnvelopeHeader;
 use crate::crypto::policy;
@@ -15,8 +16,6 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use tauri::{Emitter, Manager, State};
 
-#[cfg(not(desktop))]
-use super::resolve_remote_envelope;
 use super::{file_mutation_account, folder_client, initialize_tdenc2_decryptor, FOLDER_OPERATIONS};
 
 #[derive(Deserialize)]
@@ -28,41 +27,145 @@ pub(super) struct DecodedProtectedFileMetadata {
     pub(super) sync_path: Option<String>,
 }
 
+/// Shared by folder/search hydration and the download credential picker. An
+/// open vault is only a candidate. Authenticate this document's header before
+/// exposing any protected metadata, even when it contains no encrypted name.
+pub(crate) struct EnvelopeAccess {
+    pub state: &'static str,
+    metadata: Option<DecodedProtectedFileMetadata>,
+}
+
+impl EnvelopeAccess {
+    fn unavailable(state: &'static str) -> Self {
+        Self {
+            state,
+            metadata: None,
+        }
+    }
+
+    pub(crate) fn inspect(info: &EncryptedFileRecord, vault_key: Option<&SecretKey>) -> Self {
+        if info.envelope_version != policy::FORMAT_VERSION {
+            return Self::unavailable("encrypted_unsupported_version");
+        }
+        let Some(key) = vault_key.filter(|_| {
+            matches!(
+                info.protection_mode.as_str(),
+                "vault" | "vault_and_passphrase"
+            )
+        }) else {
+            return Self::unavailable("encrypted_locked");
+        };
+        let Some(header) = info.header_blob.as_deref() else {
+            return Self::unavailable("encrypted_verifying");
+        };
+        let Ok(reader) = initialize_tdenc2_decryptor(header, Some(key), None) else {
+            // A mismatch and an authentication failure cannot be distinguished.
+            return Self::unavailable("encrypted_key_missing");
+        };
+        let metadata = if info.metadata_protected {
+            let Ok(metadata) = DecodedProtectedFileMetadata::decode(reader.metadata_plaintext())
+            else {
+                return Self::unavailable("encrypted_metadata_invalid");
+            };
+            Some(metadata)
+        } else {
+            None
+        };
+        Self {
+            state: "encrypted_unlocked",
+            metadata,
+        }
+    }
+}
+
+impl DecodedProtectedFileMetadata {
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let invalid = || "[ENCRYPTED_METADATA_INVALID] Encrypted metadata is invalid".to_string();
+        let metadata: Self = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+        if metadata.schema_version != 1
+            || metadata.original_name.is_empty()
+            || metadata.mime_type.is_empty()
+        {
+            return Err(invalid());
+        }
+        Ok(metadata)
+    }
+}
+
+/// Only explicit format errors justify a damaged-file notice. Network delays,
+/// RPC waits and local cache failures do not prove anything about integrity.
+fn probe_failure_state(error: &str) -> &'static str {
+    if error.starts_with("[UnsupportedVersion]")
+        || error == "[HeaderInvalid] Unsupported cipher suite"
+    {
+        "encrypted_unsupported_version"
+    } else if error.starts_with("[HeaderInvalid]")
+        || error.starts_with("[SizeOverflow]")
+        || error == "Invalid encrypted header length"
+        || error == "Encrypted envelope length does not match Telegram media size"
+        || error == "Encrypted file has no supported unlock slot"
+    {
+        "encrypted_corrupt"
+    } else {
+        "encrypted_verifying"
+    }
+}
+
+pub(crate) fn header_access_error(error: String) -> String {
+    // Keep account and Telegram wait markers intact for their callers.
+    if error.starts_with("ACCOUNT_")
+        || error.starts_with("[ACCOUNT_")
+        || error.starts_with("MULTIPART_")
+        || crate::commands::flood::Wait::parse(&error).is_some()
+    {
+        return error;
+    }
+    match probe_failure_state(&error) {
+        "encrypted_corrupt" => "[ENCRYPTED_HEADER_INVALID] Invalid encrypted header",
+        "encrypted_unsupported_version" => {
+            "[ENCRYPTED_UNSUPPORTED_VERSION] Unsupported encrypted file version"
+        }
+        _ => "[ENCRYPTED_HEADER_PENDING] Encrypted header is temporarily unavailable",
+    }
+    .into()
+}
+
 /// What Folder Sync needs to place a protected file it has no record of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProtectedSyncMetadata {
     /// `None` when the file was not uploaded by Folder Sync.
     pub sync_path: Option<String>,
     pub plaintext_size: u64,
+    pub authenticated: bool,
 }
 
-/// Read a protected file's sync path from its envelope header with the vault
-/// key. A file the vault cannot open was not uploaded by Folder Sync, which
-/// only ever uses the vault.
+/// Only authenticated metadata may establish the absence of a sync path.
+/// File-passphrase-only documents cannot have been authored by Folder Sync.
 pub(crate) fn protected_sync_metadata(
     header: &[u8],
     vault_key: &SecretKey,
 ) -> Result<ProtectedSyncMetadata, String> {
     let parsed = EnvelopeHeader::parse(header).map_err(|error| error.to_string())?;
     let plaintext_size = parsed.core.total_plaintext_length;
-    let not_synced = ProtectedSyncMetadata {
-        sync_path: None,
-        plaintext_size,
-    };
-    let Ok(reader) = initialize_tdenc2_decryptor(header, Some(vault_key), None) else {
-        return Ok(not_synced);
-    };
-    let Ok(metadata) =
-        serde_json::from_slice::<DecodedProtectedFileMetadata>(reader.metadata_plaintext())
-    else {
-        return Ok(not_synced);
-    };
-    if metadata.schema_version != 1 {
-        return Ok(not_synced);
+    if protection_mode_from_header(&parsed)? == "passphrase" {
+        return Ok(ProtectedSyncMetadata {
+            sync_path: None,
+            plaintext_size,
+            authenticated: false,
+        });
     }
+    let reader = initialize_tdenc2_decryptor(header, Some(vault_key), None).map_err(|_| {
+        "[WRONG_KEY_OR_CORRUPT] Verify the original vault before syncing this folder".to_string()
+    })?;
+    let sync_path = if parsed.core.encrypted_metadata_length == 0 {
+        None
+    } else {
+        DecodedProtectedFileMetadata::decode(reader.metadata_plaintext())?.sync_path
+    };
     Ok(ProtectedSyncMetadata {
-        sync_path: metadata.sync_path,
+        sync_path,
         plaintext_size,
+        authenticated: true,
     })
 }
 
@@ -131,22 +234,42 @@ pub(crate) async fn probe_tdenc2_header(
     client: &grammers_client::Client,
     media: &Media,
 ) -> Result<Vec<u8>, String> {
+    #[cfg(feature = "native-e2e")]
+    if let Some(result) = crate::native_e2e::encrypted_moves::probe(media).await {
+        return result;
+    }
     let mut download = client
         .iter_download(media)
         .chunk_size(policy::MAX_HEADER_LENGTH as i32);
     let mut probe = crate::workspace::envelope_cache::HeaderProbe::default();
     loop {
         account.validate()?;
-        let chunk = download
-            .next()
-            .await
-            .map_err(|e| map_error(&e))?
-            .ok_or_else(|| "Encrypted envelope ended before its header was complete".to_string())?;
+        let chunk =
+            download.next().await.map_err(map_error)?.ok_or_else(|| {
+                "Encrypted envelope ended before its header was complete".to_string()
+            })?;
         account.validate()?;
         if let Some(header) = probe.push(&chunk)? {
             return Ok(header);
         }
     }
+}
+
+/// Invoked only on a document-bound cache miss. A Telegram wait stops more
+/// network probes without hiding already verified rows elsewhere in the scan.
+pub(crate) async fn probe_view_header(
+    account: &crate::workspace::AccountGuard,
+    client: &grammers_client::Client,
+    media: &Media,
+    state: &TelegramState,
+) -> Result<Vec<u8>, String> {
+    state
+        .wait_for_operation(account, Operation::Download, "", false)
+        .await?;
+    let result = probe_tdenc2_header(account, client, media).await;
+    state
+        .finish_operation(account, Operation::Download, result)
+        .await
 }
 
 pub(super) async fn resolve_remote_envelope_with_probe(
@@ -184,6 +307,8 @@ pub(super) async fn resolve_remote_envelope_with_probe(
     .map(Some)
 }
 
+pub(crate) const HEADER_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[cfg(desktop)]
 const LISTING_HEADER_DEFERRED: &str =
     "Encrypted metadata is temporarily unavailable; open the file or refresh to retry";
@@ -203,7 +328,7 @@ impl Default for ListingHeaderBudget {
     fn default() -> Self {
         Self {
             remaining: std::time::Duration::from_secs(15),
-            per_file: std::time::Duration::from_secs(5),
+            per_file: HEADER_PROBE_TIMEOUT,
         }
     }
 }
@@ -332,6 +457,7 @@ impl FolderChunkPublisher<'_> {
 pub(crate) struct InventoryMetadataReader<'a> {
     pub account: &'a crate::workspace::AccountGuard,
     pub client: &'a grammers_client::Client,
+    state: &'a TelegramState,
     pub folder: Option<i64>,
     pub vault_key: Option<&'a SecretKey>,
     #[cfg(desktop)]
@@ -341,18 +467,34 @@ impl<'a> InventoryMetadataReader<'a> {
     pub(crate) fn new(
         account: &'a crate::workspace::AccountGuard,
         client: &'a grammers_client::Client,
+        state: &'a TelegramState,
         folder: Option<i64>,
         vault_key: Option<&'a SecretKey>,
     ) -> Self {
         Self {
             account,
             client,
+            state,
             folder,
             vault_key,
             #[cfg(desktop)]
             header_budget: ListingHeaderBudget::default(),
         }
     }
+    pub(crate) async fn envelope(
+        &mut self,
+        id: i32,
+        media: &Media,
+        caption: &str,
+    ) -> Result<Option<EncryptedFileRecord>, String> {
+        crate::multipart::presentation::require_ordinary(media, caption)?;
+        let probe = probe_view_header(self.account, self.client, media, self.state);
+        #[cfg(desktop)]
+        let probe = self.header_budget.probe(probe);
+        resolve_remote_envelope_with_probe(self.account, self.folder, id, media, caption, probe)
+            .await
+    }
+
     pub(crate) async fn read(
         &mut self,
         msg: &grammers_client::types::Message,
@@ -366,15 +508,22 @@ impl<'a> InventoryMetadataReader<'a> {
         match kind(msg) {
             Kind::Slice => return Ok(None),
             Kind::Manifest => {
-                let item = metadata(self.account, client, folder_id, msg, vault_key, flags).await;
+                let item = metadata(
+                    self.account,
+                    client,
+                    self.state,
+                    folder_id,
+                    msg,
+                    vault_key,
+                    flags,
+                )
+                .await;
                 self.account.validate()?;
                 return Ok(Some(item));
             }
             Kind::Ordinary => {}
         }
         let (is_favorite, is_pinned) = flags;
-        #[cfg(desktop)]
-        let header_budget = &mut self.header_budget;
         workspace_account.validate()?;
         if let Some(doc) = msg.media() {
             let declared_size = media_size(&doc);
@@ -411,96 +560,40 @@ impl<'a> InventoryMetadataReader<'a> {
                 || remote_document_name
                     .to_ascii_lowercase()
                     .ends_with(".tdenc");
-            let mut probe_failed = false;
-            #[cfg(desktop)]
-            let mut probe_deferred = false;
-            #[cfg(not(desktop))]
-            let probe_deferred = false;
-            #[cfg(not(desktop))]
-            let envelope_result = resolve_remote_envelope(
-                workspace_account,
-                client,
-                folder_id,
-                msg_id_i32,
-                &doc,
-                msg.text(),
-            )
-            .await;
-            #[cfg(desktop)]
-            let envelope_result = resolve_remote_envelope_with_probe(
-                workspace_account,
-                folder_id,
-                msg_id_i32,
-                &doc,
-                msg.text(),
-                header_budget.probe(probe_tdenc2_header(workspace_account, client, &doc)),
-            )
-            .await;
-            let encrypted_record = match envelope_result {
-                Ok(record) => record,
+            let envelope_result = self.envelope(msg_id_i32, &doc, msg.text()).await;
+            let (encrypted_record, access) = match envelope_result {
+                Ok(Some(record)) => {
+                    let access = EnvelopeAccess::inspect(&record, vault_key);
+                    (Some(record), access)
+                }
+                Ok(None) if suspected_tdenc2 => {
+                    (None, EnvelopeAccess::unavailable("encrypted_verifying"))
+                }
+                Ok(None) => (None, EnvelopeAccess::unavailable("plain")),
                 Err(error) => {
                     workspace_account.validate()?;
-                    log::warn!("TDENC2 probe failed for message {}: {}", msg_id_i32, error);
-                    #[cfg(desktop)]
-                    {
-                        probe_deferred = error == LISTING_HEADER_DEFERRED;
-                    }
-                    probe_failed = true;
-                    None
+                    let state = probe_failure_state(&error);
+                    log::warn!("Encrypted header unavailable during file listing: {state}");
+                    (None, EnvelopeAccess::unavailable(state))
                 }
             };
-            let encrypted_info = encrypted_record.as_ref();
-            let enc_state = if let Some(info) = encrypted_info {
-                if info.envelope_version != policy::FORMAT_VERSION {
-                    "encrypted_unsupported_version"
-                } else if vault_key.is_some()
-                    && matches!(
-                        info.protection_mode.as_str(),
-                        "vault" | "vault_and_passphrase"
-                    )
-                {
-                    "encrypted_unlocked"
-                } else {
-                    "encrypted_locked"
-                }
-            } else if probe_deferred {
-                // Lack of a network response is not an integrity failure.
-                // Keep it protected; opening it can retry independently.
-                "encrypted_locked"
-            } else if probe_failed && name == "TDENC2" {
-                "encrypted_corrupt"
-            } else if suspected_tdenc2 {
-                "encrypted_key_missing"
-            } else {
-                "plain"
-            };
-            if let Some(info) = encrypted_info {
+            let enc_state = access.state;
+            if let Some(info) = encrypted_record.as_ref() {
                 if let Some(plaintext_size) = info.plaintext_size {
                     size = plaintext_size;
                 }
                 if info.metadata_protected {
-                    name = "Encrypted file".to_string();
-                    mime = Some("application/octet-stream".to_string());
-                    ext = None;
-                    if let Some(header) = info.header_blob.as_deref() {
-                        if let Ok(reader) = initialize_tdenc2_decryptor(header, vault_key, None) {
-                            if let Ok(metadata) =
-                                serde_json::from_slice::<DecodedProtectedFileMetadata>(
-                                    reader.metadata_plaintext(),
-                                )
-                            {
-                                if metadata.schema_version == 1
-                                    && !metadata.original_name.is_empty()
-                                {
-                                    name = metadata.original_name;
-                                    mime = Some(metadata.mime_type);
-                                    ext = std::path::Path::new(&name)
-                                        .extension()
-                                        .and_then(|value| value.to_str())
-                                        .map(str::to_string);
-                                }
-                            }
-                        }
+                    if let Some(metadata) = access.metadata {
+                        name = metadata.original_name;
+                        mime = Some(metadata.mime_type);
+                        ext = std::path::Path::new(&name)
+                            .extension()
+                            .and_then(|value| value.to_str())
+                            .map(str::to_string);
+                    } else {
+                        name = "Encrypted file".to_string();
+                        mime = Some("application/octet-stream".to_string());
+                        ext = None;
                     }
                 } else if !info.remote_name.is_empty() && name == "TDENC2" {
                     name = info.remote_name.clone();
@@ -600,6 +693,9 @@ pub async fn cmd_get_files(
             }
         };
 
+        state
+            .wait_for_operation(&workspace_account, Operation::General, "", false)
+            .await?;
         workspace_account.validate_client(&client).await?;
         let activity_flags =
             crate::commands::file_activity::folder_flags(&workspace_account, folder_id).await?;
@@ -658,6 +754,7 @@ pub async fn cmd_get_files(
         let mut metadata_reader = InventoryMetadataReader::new(
             &workspace_account,
             &client,
+            state.inner(),
             folder_id,
             vault_key.as_ref(),
         );
@@ -785,7 +882,10 @@ pub async fn cmd_get_files(
     {
         active.remove(&registration_key);
     }
-    result
+    drop(active);
+    state
+        .finish_operation(&workspace_account, Operation::General, result)
+        .await
 }
 
 #[tauri::command]

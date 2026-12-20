@@ -8,12 +8,14 @@ import { FileTypeIcon } from '../../shared/FileTypeIcon';
 import { useVideoMetadata } from '../../../hooks/useVideoMetadata';
 import { useCachedVariants } from '../../../hooks/useCachedVariants';
 import { VideoMetaBadge } from '../../shared/VideoMetaBadge';
+import { requestFileOrganization } from '../../../services/workspace';
 import { EncryptionBadge } from '../../shared/EncryptionBadge';
 import { describeFileActions } from './fileActionDescriptors';
 
 
 interface FileListItemProps {
     file: TelegramFile;
+    activeFolderId: number | null;
     selectedIds: number[];
     onFileClick: (e: React.MouseEvent, file: TelegramFile) => void;
     handleContextMenu: (e: React.MouseEvent, file: TelegramFile) => void;
@@ -21,7 +23,7 @@ interface FileListItemProps {
 }
 
 export function FileListItem({
-    file, selectedIds, onFileClick, handleContextMenu, disableDrag = false
+    file, activeFolderId, selectedIds, onFileClick, handleContextMenu, disableDrag = false
 }: FileListItemProps) {
     const { t, i18n } = useTranslation();
     const name = sanitizeDisplayName(file.name);
@@ -92,7 +94,7 @@ export function FileListItem({
             </div>
             <div className="min-w-0 truncate text-ui font-medium text-app-text">
                 <bdi dir="auto" title={name}>{name}</bdi>
-                <EncryptionBadge state={file.encryption_state ?? 'plain'} className="ms-1.5 align-middle" />
+                <EncryptionBadge state={file.encryption_state ?? file.encryption?.state ?? 'plain'} onOpenLibrary={() => requestFileOrganization(file, activeFolderId)} className="ms-1.5 align-middle" />
                 <VideoMetaBadge metadata={videoMeta} isLoading={videoMetaLoading} />
                 {cachedQualities.length > 0 && (
                     <span className="inline-flex items-center gap-0.5 ml-1.5">

@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { desktopFixture, nativeCalls } from './desktop-fixture';
+import { expect, test, type Page } from '@playwright/test';
+import { desktopFixture, nativeCalls, openSettings } from './desktop-fixture';
 
 function readablePdf(): string {
   const content = 'BT /F1 18 Tf 20 150 Td (Accessible fixture text) Tj ET\n';
@@ -76,18 +76,23 @@ test('an unavailable PDF stream ends loading and offers keyboard-accessible reco
 // libvpx-vp9 in a faststart MP4, so no OS codecs or live Telegram are needed.
 const clip = Buffer.from('AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAx9tb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAD6AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACSXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAD6AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAEAAAABAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAA+gAAAAAAAEAAAAAAcFtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAADAAAAAwAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAFsbWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABLHN0YmwAAACoc3RzZAAAAAAAAAABAAAAmHZwMDkAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAEAAQAEgAAABIAAAAAAAAAAEYTGF2YzYyLjI4LjEwMiBsaWJ2cHgtdnA5AAAAAAAAAAAY//8AAAAUdnBjQwEAAAAACoICAgIAAAAAAApmaWVsAQAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAACKAAAAAAAAAAYc3R0cwAAAAAAAAABAAAAAwAAEAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAwAAAAEAAAAgc3RzegAAAAAAAAAAAAAAAwAAACcAAAAPAAAADwAAABRzdGNvAAAAAAAAAAEAAANLAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2Mi4xMi4xMDIAAAAIZnJlZQAAAE1tZGF0gkmDQgAA8AD2ADgkHBhKAAAwYAAAEL///BCx/////yKs///+f8AAhgBAkpwAUAAAAyAAAEJAhgBAkpwATuAAAyAAAEJA', 'base64');
 
+async function serveClip(page: Page, streamPath = '**') {
+  const requests: string[] = [];
+  await page.route('http://localhost:14201/stream/' + streamPath, route => {
+    const start = Number(route.request().headers().range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
+    requests.push(route.request().resourceType());
+    return route.fulfill({status: 206, contentType: 'video/mp4', headers: {
+      'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Content-Range',
+      'Content-Range': `bytes ${start}-${clip.length - 1}/${clip.length}`,
+    }, body: clip.subarray(start)});
+  });
+  return requests;
+}
+
 for (const multipart of [false, true]) {
   test(`${multipart ? 'direct multipart' : 'adaptive'} video recovers startup, traps focus and restores its opener`, async ({page}) => {
     await desktopFixture(page, {video: true, multipart, rejectFirstStream: true, settings: {viewMode: 'grid'}});
-    const requests: string[] = [];
-    await page.route('http://localhost:14201/stream/**', route => {
-      const start = Number(route.request().headers().range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
-      requests.push(route.request().resourceType());
-      return route.fulfill({status: 206, contentType: 'video/mp4', headers: {
-        'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Content-Range',
-        'Content-Range': `bytes ${start}-${clip.length - 1}/${clip.length}`,
-      }, body: clip.subarray(start)});
-    });
+    const requests = await serveClip(page);
     await page.goto('/');
     await page.getByRole('button', {name:'Saved Messages', exact:true}).click();
     const name = 'Holiday saved video.mp4';
@@ -155,3 +160,54 @@ for (const action of ['close', 'navigation', 'vault lock', 'profile switch']) {
     expect(streams).toHaveLength(0);
   });
 }
+
+test('unlocking a vault in Settings restores the protected MP4 name and player in the current folder', async ({ page }) => {
+  const name = 'Recovered recording.mp4';
+  await desktopFixture(page, {
+    encryptionReady: true, vaultState: 'locked', protectedVideoName: name, settings: { viewMode: 'grid' },
+  });
+  const requests = await serveClip(page, '9/42?**');
+  await page.goto('/');
+  await page.getByRole('group', { name: 'Photos', exact: true }).click();
+  const hidden = page.getByRole('group', { name: 'Encrypted file', exact: true });
+  await expect(hidden.getByRole('button', { name: 'Encrypted. Explain file protection' })).toBeVisible();
+  await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+  expect(await nativeCalls(page, 'cmd_get_stream_info')).toHaveLength(0);
+  await openSettings(page);
+  await page.getByRole('button', { name: 'Encryption', exact: true }).click();
+  await page.getByPlaceholder('Vault passphrase (min 8 characters)', { exact: true }).fill('fixture-matching-vault');
+  await page.getByRole('button', { name: 'Unlock Vault', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Lock Vault Now', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Photos', exact: true })).toBeVisible();
+  const restored = page.getByRole('group', { name, exact: true });
+  await expect(restored.getByRole('button', { name: 'Unlocked. Explain file protection' })).toBeVisible();
+  await expect(hidden).toHaveCount(0);
+  await restored.hover();
+  await restored.getByRole('button', { name: 'Preview ' + name, exact: true }).press('Enter');
+  const player = page.getByRole('dialog', { name, exact: true });
+  const video = player.locator('video').first();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.videoWidth)).toBe(16);
+  expect(requests).toContain('fetch');
+  expect((await nativeCalls(page, 'cmd_record_file_opened')).at(-1).args).toMatchObject({
+    ownerId: '101', folderId: 9, messageId: 42, fileName: name, mimeType: 'video/mp4', encryptionState: 'encrypted_unlocked',
+  });
+  await video.evaluate(async (element: HTMLVideoElement) => {
+    element.pause();
+    element.currentTime = 0.5;
+    await new Promise<void>(resolve => element.addEventListener('seeked', () => resolve(), { once: true }));
+  });
+  expect(await video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeCloseTo(0.5, 1);
+  // Autoplay depends on Chromium policy. Exercise the player's keyboard control.
+  await video.press('Space');
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+    element.played.length > 0 && element.played.end(element.played.length - 1) > 0.5)).toBe(true);
+  await page.evaluate(() => {
+    const fixture = (window as any).__desktopTest;
+    fixture.vaultLocked = true;
+    fixture.emit('vault-locked', 'auto_lock');
+  });
+  await expect(player).toHaveCount(0);
+  await expect(hidden).toBeVisible();
+  await expect(restored).toHaveCount(0);
+});

@@ -100,6 +100,7 @@ impl TelegramDavFs {
         let Media::Document(document) = &media else {
             return Err(FsError::Forbidden);
         };
+        admit(&self.state, &account, Operation::Download).await?;
         let record = crate::commands::fs::resolve_remote_envelope(
             &account,
             client,
@@ -108,9 +109,13 @@ impl TelegramDavFs {
             &media,
             message.text(),
         )
-        .await
-        .map_err(|_| FsError::Forbidden)?
-        .ok_or(FsError::Forbidden)?;
+        .await;
+        if let Err(error) = &record {
+            remember_wait(&self.state, &account, Operation::Download, error).await?;
+        }
+        let record = record
+            .map_err(|_| FsError::Forbidden)?
+            .ok_or(FsError::Forbidden)?;
         let bytes = record.header_blob.as_deref().ok_or(FsError::Forbidden)?;
         let header = EnvelopeHeader::parse(bytes).map_err(|_| FsError::Forbidden)?;
         let reader = crate::commands::fs::initialize_tdenc2_decryptor(bytes, Some(&key), None)
@@ -171,12 +176,20 @@ impl TelegramDavFs {
         folder: Option<i64>,
         id: i32,
     ) -> FsResult<(grammers_client::Client, grammers_client::types::Message)> {
+        admit(&self.state, &self.account()?, Operation::Download).await?;
         let client = self.client().await?;
-        let peer = resolve_peer(&client, folder, &self.state.peer_cache)
-            .await
-            .map_err(inventory_error)?;
+        let peer = self
+            .telegram(
+                Operation::Download,
+                resolve_peer(&client, folder, &self.state.peer_cache),
+            )
+            .await?;
         #[cfg(feature = "native-e2e")]
         if self.fixture_catalog {
+            self.telegram(Operation::Download, async {
+                crate::native_e2e::dav_wait::call("get").map_err(map_error)
+            })
+            .await?;
             let message = crate::native_e2e::encrypted_moves::lookup(&client, &peer, &[id])
                 .and_then(|messages| messages.into_iter().flatten().next())
                 .ok_or(FsError::Forbidden)?;
@@ -190,10 +203,12 @@ impl TelegramDavFs {
                 .map(|m| (client, m))
                 .ok_or(FsError::NotFound);
         }
-        let message = client
-            .get_messages_by_id(&peer, &[id])
-            .await
-            .map_err(telegram_error)?
+        let message = self
+            .telegram(
+                Operation::Download,
+                client.get_messages_by_id(&peer, &[id]).map_err(map_error),
+            )
+            .await?
             .into_iter()
             .flatten()
             .next()
@@ -287,7 +302,16 @@ impl EncryptedRead {
             file.read_exact(&mut bytes).await.map_err(io_error)?;
             return Ok(bytes.into());
         }
-        read_media_range(&self.client, &self.media, start, count, || self.validate()).await
+        read_media_range(
+            &self.fs.state,
+            &self.account,
+            &self.client,
+            &self.media,
+            start,
+            count,
+            || self.validate(),
+        )
+        .await
     }
 
     async fn load_record(&mut self, i: u32) -> FsResult<()> {

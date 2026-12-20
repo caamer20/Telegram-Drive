@@ -109,7 +109,7 @@ export function UploadChoiceProvider({ children }: { children: ReactNode }) {
     };
     return <UploadChoiceContext.Provider value={{ chooseUploadProtection }}>
         {children}
-        {request && <div className="fixed inset-0 z-[250] flex items-center justify-center bg-app-overlay p-4 backdrop-blur-sm">
+        {request && <div className="fixed inset-0 z-[190] flex items-center justify-center bg-app-overlay p-4 backdrop-blur-sm">
             <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="upload-choice-title" tabIndex={-1} className="quiet-raised max-h-[calc(100dvh-2rem)] w-[min(520px,calc(100vw-2rem))] overflow-y-auto p-5">
                 <UploadDialogBoundary key={request.id} fallback={<PendingUploadDialog failed retry={() => retry(request.id)} />}>
                     <Suspense fallback={<PendingUploadDialog retry={() => retry(request.id)} />}>

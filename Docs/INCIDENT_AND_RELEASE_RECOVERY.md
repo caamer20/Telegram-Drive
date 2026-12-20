@@ -39,6 +39,8 @@ Reproduce with synthetic accounts A and B that share a folder/message number. St
 
 ### Interrupted transfers, sync conflicts or unexpected deletions
 
+Start with the [transfer and vault troubleshooting guide](TRANSFER_AND_VAULT_TROUBLESHOOTING.md) before changing a profile or retrying an upload.
+
 Record direction, phase, paused state, available space, whether Telegram accepted the transfer, and whether a completed destination exists. Preserve the queue, upload source, journal, original destination and any partial file. Pause the affected mapping when its owner, target channel or deletion plan is in question. Allow server-requested backoff to finish. For a locked vault, use the normal unlock flow before resuming.
 
 For a lost upload reply, reconcile the durable receipt and remote identity under the original account before retrying. Retry one failed item from that account once connectivity, credentials and source are available. For competing local and remote edits, let the user choose the authoritative copy or **Keep Both**. On a mass-deletion warning, verify the mount, remote tree and last successful mapping with the owner. Preserve both copies until that review is complete. Use a disposable mapping to verify pause/restart, one known edit, one completed destination and a second idle pass with zero pending work before resuming a larger set. [Folder Sync guide](../SYNC_GUIDE.md)

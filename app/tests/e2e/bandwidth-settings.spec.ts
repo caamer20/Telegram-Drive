@@ -93,3 +93,33 @@ test('A failed quota save remains visible and preserves the saved allowance afte
   await expect(alert).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as any).__desktopTest.activeProxy?.host)).toBe('retry.example.invalid');
 });
+
+test('weekly usage separates successful transfers from temporary reservations and links to network settings', async ({page}) => {
+  const GiB=1024**3;
+  await desktopFixture(page, {allowance:{up_bytes:6*GiB,down_bytes:4*GiB,reserved_bytes:3*GiB,limit_bytes:24*GiB,date:'2026-12-14',period:'weekly'}});
+  await page.goto('/');
+  const quota = page.getByRole('button',{name:/Weekly quota/});
+  await expect(quota).toBeVisible();
+  await expect(quota).toContainText('7 GB');
+  await expect(quota).toContainText('3 GB');
+  await expect(quota).toContainText('14 GB');
+  await expect(quota).toContainText(/Dec.*21/);
+  await expect(quota).toHaveAccessibleDescription(/7 GB.*3 GB.*14 GB.*Dec.*21/);
+  await quota.click();
+  await expect(page.getByRole('spinbutton', {name:/Weekly quota/})).toBeVisible();
+});
+
+test('a damaged quota file shows an accounting error and keeps changes disabled', async ({page}) => {
+  await desktopFixture(page, {accountingUnavailable:true});
+  await page.goto('/');
+  const quota = page.getByRole('button',{name:/Weekly quota/});
+  await expect(quota).toContainText('Check bandwidth accounting');
+  await expect(quota).not.toContainText('0 GB');
+  await quota.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('spinbutton', { name:/Weekly quota/ })).toBeDisabled();
+  await expect(dialog.getByRole('alert')).toHaveText('Check bandwidth accounting');
+  await expect(page.getByText('private sentinel',{exact:false})).toHaveCount(0);
+  expect(await nativeCalls(page,'cmd_set_weekly_quota')).toHaveLength(0);
+});

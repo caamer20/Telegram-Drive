@@ -20,7 +20,7 @@ pub async fn resolve_peer(
         resolve_cached_peer(peer_cache, fid, || async {
             let mut discovered = HashMap::new();
             let mut dialogs = client.iter_dialogs();
-            while let Some(dialog) = dialogs.next().await.map_err(|e| e.to_string())? {
+            while let Some(dialog) = dialogs.next().await.map_err(map_error)? {
                 let id = match &dialog.peer {
                     Peer::Channel(channel) => Some(channel.raw.id),
                     Peer::User(user) => Some(user.raw.id()),
@@ -44,11 +44,7 @@ pub async fn resolve_peer(
         {
             return Ok(Peer::User(user));
         }
-        client
-            .get_me()
-            .await
-            .map(Peer::User)
-            .map_err(|e| e.to_string())
+        client.get_me().await.map(Peer::User).map_err(map_error)
     }
 }
 
@@ -174,34 +170,10 @@ pub fn cmd_set_weekly_quota(
     bw_state.set_limit(limit_bytes)
 }
 
-pub fn map_error(e: impl std::fmt::Display) -> String {
-    let err_str = e.to_string();
-    if err_str.contains("FLOOD_WAIT") {
-        // Expected format: ... (value: 1234)
-        if let Some(start) = err_str.find("(value: ") {
-            let rest = &err_str[start + 8..];
-            if let Some(end) = rest.find(')') {
-                if let Ok(seconds) = rest[..end].parse::<i64>() {
-                    return format!("FLOOD_WAIT_{}", seconds);
-                }
-            }
-        }
-        // Fallback if parsing fails but we know it's a flood wait
-        return "FLOOD_WAIT_60".to_string();
-    }
-    err_str
-}
-
-/// Parse the numeric part of Telegram's normalized FLOOD_WAIT marker.
-/// Callers retain their own case normalization, delay bounds, and retry policy.
-pub(crate) fn flood_wait_seconds(error: &str) -> Option<u64> {
-    const MARKER: &str = "FLOOD_WAIT_";
-    let start = error.find(MARKER)? + MARKER.len();
-    let digits: String = error[start..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits.parse().ok()
+pub fn map_error(e: impl std::error::Error + 'static) -> String {
+    super::flood::Wait::from_error(&e)
+        .map(|wait| wait.marker())
+        .unwrap_or_else(|| e.to_string())
 }
 
 /// Return Telegram's declared byte size for downloadable media.

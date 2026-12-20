@@ -1715,5 +1715,30 @@
     "remove_secondary": "Xóa vĩnh viễn phiên đã lưu này, các cơ sở dữ liệu cục bộ và kho khóa? Hãy sao lưu gói khôi phục trước.",
     "remove_primary": "Xóa phiên đã lưu này? Các cơ sở dữ liệu và kho khóa vẫn còn trên thiết bị này.",
     "sign_out": "Đăng xuất khỏi tài khoản này? Các cơ sở dữ liệu và kho khóa vẫn còn trên thiết bị này."
+  },
+  "transferLimits": {
+    "used": "Đã dùng tuần này",
+    "reserved": "Đã dành trước",
+    "available": "Còn lại",
+    "reset": "Đặt lại vào {{date}}",
+    "quota": "Vượt hạn mức tuần",
+    "accounting": "Kiểm tra thống kê lưu lượng",
+    "media_wait": "Telegram đã giới hạn việc truyền nội dung đa phương tiện",
+    "slow_mode": "Chế độ chậm trong cuộc trò chuyện này"
+  },
+  "recovery263": {
+    "newVault": "Kho mới dùng khóa mới. Dùng lại cụm mật khẩu cũ sẽ không mở được tệp của kho trước.",
+    "found": "Đã tìm thấy tệp mã hóa. Hãy khôi phục kho gốc trước.",
+    "credentialHelp": "Cụm mật khẩu của kho mở kho đó. Để khôi phục ngoại tuyến, hãy dùng cụm mật khẩu của tệp hoặc gói khôi phục gốc cùng cụm mật khẩu khôi phục của gói.",
+    "vaultMismatch": "Kho này không thể xác minh tệp.",
+    "metadata": "Không đọc được siêu dữ liệu của tệp",
+    "pending": "Làm mới thư mục rồi thử lại.",
+    "invalidCredential": "Kiểm tra cụm mật khẩu của tệp hoặc gói khôi phục.",
+    "removeGroup": "Chỉ xóa nhóm",
+    "removeGroupMessage": "Xóa “{{name}}”? Thư mục và tệp sẽ vẫn còn trên Telegram.",
+    "deleteChannel": "Xóa kênh Telegram",
+    "deleteChannelMessage": "Xóa vĩnh viễn “{{name}}” cùng mọi tin nhắn và tệp của kênh khỏi Telegram?",
+    "missingChannel": "Không tìm thấy “{{name}}” trên Telegram. Xóa mục cục bộ này?",
+    "deleted": "Đã xóa “{{name}}”."
   }
 }

@@ -365,6 +365,93 @@ pub async fn skip_existing_download(
     .map_err(|error| format!("Download collision check failed: {error}"))?
 }
 
+/// Captured before taking a credential or consuming a one-shot file prompt.
+/// A lock, unlock or replacement revokes a pending protected download, even
+/// one using the file passphrase with no active vault.
+#[derive(Clone)]
+pub(crate) struct ProtectedDownload {
+    crypto: crate::crypto::state::CryptoState,
+    generation: u64,
+}
+
+impl ProtectedDownload {
+    pub fn capture(crypto: &crate::crypto::state::CryptoState) -> Self {
+        Self {
+            crypto: crypto.clone(),
+            generation: crypto.vault_generation(),
+        }
+    }
+
+    fn revoked() -> String {
+        crate::error_codes::tagged(
+            crate::error_codes::VAULT_LOCKED,
+            "Download credential changed",
+        )
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if self.crypto.vault_generation() != self.generation {
+            return Err(Self::revoked());
+        }
+        Ok(())
+    }
+
+    /// Register revocation before checking the generation, so a lock cannot
+    /// leave the task stuck on a stalled network request or a paused schedule.
+    pub async fn watch<T>(
+        &self,
+        account: &crate::workspace::AccountGuard,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T, String> {
+        tokio::select! {
+            biased;
+            _ = self.crypto.vault_changed() => Err(Self::revoked()),
+            _ = account.replaced() => Err("ACCOUNT_CHANGED: Download owner changed".into()),
+            result = async {
+                self.check()?;
+                let result = work.await;
+                self.check()?;
+                Ok(result)
+            } => result,
+        }
+    }
+
+    pub async fn publish(
+        self,
+        source: PathBuf,
+        destination: PathBuf,
+        policy: DownloadCollisionPolicy,
+        account: crate::workspace::AccountGuard,
+    ) -> Result<DownloadPublication, String> {
+        let owner = account.clone();
+        let publication = tokio::task::spawn_blocking(move || {
+            self.check()?;
+            publish_with_move(
+                &source,
+                &destination,
+                policy,
+                Some(&owner),
+                |source, destination, policy| {
+                    // Same lock order as multipart. Only the final move runs
+                    // inside the fences. No file scans or waiting under them.
+                    owner
+                        .commit(|| {
+                            self.crypto
+                                .with_vault_generation(self.generation, || {
+                                    move_verified_file(source, destination, policy)
+                                })
+                                .map_err(|_| Self::revoked())
+                        })
+                        .map_err(io::Error::other)?
+                },
+            )
+        })
+        .await
+        .map_err(|error| format!("Download publish task failed: {error}"))??;
+        register_publication(publication, Some(account)).await
+    }
+}
+
 pub async fn publish_download_file(
     source: PathBuf,
     destination: PathBuf,
@@ -377,6 +464,13 @@ pub async fn publish_download_file(
     })
     .await
     .map_err(|error| format!("Download publish task failed: {error}"))??;
+    register_publication(publication, registration_account).await
+}
+
+async fn register_publication(
+    publication: DownloadPublication,
+    registration_account: Option<crate::workspace::AccountGuard>,
+) -> Result<DownloadPublication, String> {
     #[cfg(not(target_os = "android"))]
     if publication.outcome == DownloadOutcome::Saved {
         if let Some(account) = registration_account {

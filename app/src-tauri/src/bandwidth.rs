@@ -12,6 +12,9 @@ pub struct BandwidthStats {
     pub date: String,
     pub up_bytes: u64,
     pub down_bytes: u64,
+    /// Included in the displayed totals for older clients. Never part of committed usage.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub reserved_bytes: Option<u64>,
     #[serde(default = "weekly_limit_bytes")]
     pub limit_bytes: u64,
     #[serde(default = "weekly_period_name")]
@@ -42,6 +45,7 @@ impl Default for BandwidthStats {
             date: week_start.to_string(),
             up_bytes: 0,
             down_bytes: 0,
+            reserved_bytes: None,
             limit_bytes: WEEKLY_LIMIT_BYTES,
             period: weekly_period_name(),
             publication_charges: BTreeMap::new(),
@@ -106,12 +110,24 @@ impl BandwidthReservation {
             completed: false,
         })
     }
+    /// Multipart publication can be accepted while its reply is in flight.
+    /// Commit durably before the RPC so cancellation or process death never
+    /// turns that accepted object into an uncharged one on reconciliation.
+    #[cfg(desktop)]
+    pub(crate) fn commit_before_send(&mut self) -> Result<UploadCharge, String> {
+        let charge = self
+            .manager
+            .commit(self.id, true)?
+            .ok_or("Bandwidth accounting lost the multipart charge")?;
+        self.completed = true;
+        Ok(charge)
+    }
     pub fn commit(&mut self) {
         if self.completed {
             return;
         }
         self.completed = true;
-        if let Err(error) = self.manager.commit(self.id) {
+        if let Err(error) = self.manager.commit(self.id, false) {
             // Content already published must not be reported as an upload failure
             // that invites a duplicate publication. Keep the charged bytes in RAM;
             // new admission retries persistence and fails closed while it cannot save.
@@ -126,6 +142,36 @@ impl Drop for BandwidthReservation {
         }
     }
 }
+/// The only reversible charge is a fresh object refused by Telegram.
+/// Consuming the ticket and validating its key protects concurrent uploads.
+pub(crate) struct UploadCharge {
+    key: String,
+    bytes: u64,
+    week: String,
+}
+
+#[cfg(desktop)]
+impl UploadCharge {
+    pub(crate) fn refused(self, manager: &BandwidthManager) -> Result<(), String> {
+        let mut state = manager
+            .accounting
+            .lock()
+            .map_err(|_| "Bandwidth accounting unavailable")?;
+        if state.stats.publication_charges.get(&self.key) != Some(&self.bytes) {
+            return Err("Bandwidth accounting could not verify the refused upload".into());
+        }
+        if state.stats.date == self.week {
+            state.stats.up_bytes = state
+                .stats
+                .up_bytes
+                .checked_sub(self.bytes)
+                .ok_or("Bandwidth accounting could not release the refused upload")?;
+        }
+        state.stats.publication_charges.remove(&self.key);
+        manager.persist(&mut state)
+    }
+}
+
 impl BandwidthManager {
     pub fn new(app: &tauri::AppHandle) -> Self {
         let root = app
@@ -250,7 +296,9 @@ impl BandwidthManager {
     }
 
     fn persist(&self, state: &mut Accounting) -> Result<(), String> {
-        match persist_stats_atomically(&self.file_path, &state.stats) {
+        match persist_stats_atomically(&self.file_path, &state.stats)
+            .map_err(|err| format!("Bandwidth accounting could not be saved: {err}"))
+        {
             Ok(()) => {
                 state.persistence_error = None;
                 Ok(())
@@ -407,20 +455,39 @@ impl BandwidthManager {
     pub(crate) fn set_date(&self, date: Date) {
         *self.date.lock().unwrap_or_else(|e| e.into_inner()) = Some(date);
     }
-    fn commit(&self, id: u64) -> Result<(), String> {
+    fn commit(&self, id: u64, before_send: bool) -> Result<Option<UploadCharge>, String> {
         let mut state = self
             .accounting
             .lock()
             .map_err(|_| "Bandwidth accounting unavailable")?;
-        // Retain a conservative charge even if period rollover cannot be saved.
-        let _ = self.prepare(&mut state);
+        // Previously published data stays charged even when rollover cannot
+        // be saved. Before publication we can still fail closed.
+        let prepared = self.prepare(&mut state);
+        if before_send {
+            prepared?;
+        }
         let hold = state
             .holds
             .remove(&id)
             .ok_or("Bandwidth reservation expired")?;
         if hold.already_charged {
-            return Ok(());
+            return Ok(None);
         }
+        let ticket = if before_send {
+            if hold.direction != ReservationDirection::Upload {
+                return Err("Bandwidth accounting expected an upload reservation".into());
+            }
+            Some(UploadCharge {
+                week: state.stats.date.clone(),
+                key: hold
+                    .publication_key
+                    .clone()
+                    .ok_or("Bandwidth accounting requires a multipart receipt")?,
+                bytes: hold.bytes,
+            })
+        } else {
+            None
+        };
         let used = match hold.direction {
             ReservationDirection::Upload => &mut state.stats.up_bytes,
             ReservationDirection::Download => &mut state.stats.down_bytes,
@@ -431,7 +498,14 @@ impl BandwidthManager {
         if let Some(key) = hold.publication_key {
             state.stats.publication_charges.insert(key, hold.bytes);
         }
-        self.persist(&mut state)
+        if let Err(error) = self.persist(&mut state) {
+            if let Some(charge) = ticket {
+                state.stats.up_bytes -= charge.bytes;
+                state.stats.publication_charges.remove(&charge.key);
+            }
+            return Err(error);
+        }
+        Ok(ticket)
     }
     pub fn check_and_reset(&self) {
         let mut state = self.accounting.lock().unwrap_or_else(|e| e.into_inner());
@@ -459,6 +533,7 @@ impl BandwidthManager {
             date: state.stats.date.clone(),
             up_bytes: state.stats.up_bytes,
             down_bytes: state.stats.down_bytes,
+            reserved_bytes: Some(state.holds.values().map(|hold| hold.reserved_bytes).sum()),
             limit_bytes: state.stats.limit_bytes,
             period: state.stats.period.clone(),
             publication_charges: BTreeMap::new(),

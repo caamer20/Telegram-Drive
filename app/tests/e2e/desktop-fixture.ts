@@ -6,6 +6,9 @@ import type { SyncPair, SyncStatus } from '../../src/types/sync';
  */
 export async function desktopFixture(page: Page, options: {
   exerciseFolderMutations?: boolean;
+  groupedFolder?: boolean;
+  encryptedInventory?: number | 'unavailable';
+  recoveryState?: 'encrypted_locked' | 'encrypted_unlocked' | 'encrypted_key_missing' | 'encrypted_metadata_invalid' | 'encrypted_verifying' | 'encrypted_unsupported_version';
   pickedUploadPaths?: string[];
   syncPairs?: SyncPair[];
   syncStatus?: SyncStatus;
@@ -40,6 +43,8 @@ export async function desktopFixture(page: Page, options: {
   rejectFirstStream?: boolean;
   holdStream?: boolean;
   protectedVideo?: boolean;
+  /** Only disclose the MP4 name and media type after a successful unlock. */
+  protectedVideoName?: string;
   extraPhoto?: boolean;
   holdThumbnails?: boolean;
   encryptionReady?: boolean;
@@ -49,6 +54,9 @@ export async function desktopFixture(page: Page, options: {
   populatedTransfers?: boolean;
   /** Controlled desktop activity snapshot for support-summary journeys. */
   activityJobs?: any[];
+  fileAccess?: { state: string; protection_mode: string };
+  accountingUnavailable?: boolean;
+  allowance?: Record<string, unknown>;
   /** Persist the controlled native queue and its call history through document reload. */
   persistTransfersAcrossReload?: boolean;
   networkEnabled?: boolean;
@@ -71,6 +79,8 @@ export async function desktopFixture(page: Page, options: {
     let releaseStream: (() => void) | undefined;
     const streamGate = new Promise<void>(resolve => { releaseStream = resolve; });
     let streamAttempts = 0;
+    // Consecutive native handles above 2^53 must stay distinct through the UI.
+    let nextPromptHandle = BigInt('18446744073709551537');
     let releaseFiles: (() => void) | undefined;
     let releaseSupporter: (() => void) | undefined;
     const fileGate = new Promise<void>(resolve => { releaseFiles = resolve; });
@@ -83,6 +93,7 @@ export async function desktopFixture(page: Page, options: {
     const savedTransfers = options.persistTransfersAcrossReload ? JSON.parse(sessionStorage.getItem('desktop-e2e-native-transfers') || 'null') : null;
     const state = {
       folderServiceOnline: false, releaseStream,
+      groupDeletionFails: false,
       vaultExists:options.vaultState !== undefined && options.vaultState !== 'none',
       jobs: savedTransfers?.jobs ?? (options.transfers ?? (options.populatedTransfers ? [
         {id:'upload-active',direction:'upload',kind:'local_upload',status:'uploading',filename:'Fixture upload.bin',path:'/fixture/Fixture upload.bin'},
@@ -154,8 +165,13 @@ export async function desktopFixture(page: Page, options: {
     const file = (id: number, folder: number | null, owner = state.owner) => ({
       id, folder_id: folder, ownerId: owner, name: `${owner === '101' ? 'Holiday' : 'Work'} ${folder === null ? 'saved' : 'folder'} ${options.heicBase64 ? 'photo.HEIC' : options.video ? 'video.mp4' : 'photo.jpg'}`,
       size: 1024, mime_type: options.heicBase64 ? 'image/heic' : options.video ? 'video/mp4' : 'image/jpeg', file_ext: options.heicBase64 ? 'heic' : options.video ? 'mp4' : 'jpg', created_at: '2026-09-07T12:00:00Z', folderName: folder === null ? 'Saved Messages' : 'Photos',
-      encryption_state: options.protectedVideo && !state.vaultLocked ? 'encrypted_unlocked' : 'plain',
+      encryption_state: options.recoveryState ?? (options.protectedVideo && !state.vaultLocked ? 'encrypted_unlocked' : 'plain'),
       is_multipart: options.multipart, is_favorite: false, type: 'image',
+      ...(options.protectedVideoName ? state.vaultLocked ? {
+        name: 'Encrypted file', mime_type: 'application/octet-stream', file_ext: '', type: 'file', encryption_state: 'encrypted_locked',
+      } : {
+        name: options.protectedVideoName, mime_type: 'video/mp4', file_ext: 'mp4', type: 'video', encryption_state: 'encrypted_unlocked',
+      } : {}),
     });
     Object.assign(state, {
       completeTransfer: (id: string, messageId: number) => {
@@ -250,6 +266,17 @@ export async function desktopFixture(page: Page, options: {
             if(state.searchHold)await searchGate;
             return {files:files.slice(offset,offset+limit),total:files.length,indexId:`search-${owner}`,nextOffset:offset+limit<files.length?offset+limit:null,indexed:true,complete:false,offline:true};
           }
+          if (options.groupedFolder && state.owner === '101') {
+            const key = 'fixture-group-removed-' + state.owner;
+            const group = sessionStorage.getItem(key) ? null : 7;
+            if (command === 'cmd_get_groups') return group ? [{ id: group, name: 'Keepsakes', color_hex: '#3B82F6', display_order: 0 }] : [];
+            if (command === 'cmd_get_enriched_folders' || command === 'cmd_scan_folders') return [{ id: 9, name: 'Photos', group_id: group }];
+            if (command === 'cmd_delete_group') {
+              if (state.groupDeletionFails || args.ownerId !== state.owner || args.groupId !== group) throw new Error('Rejected group removal');
+              sessionStorage.setItem(key, 'true');
+              return;
+            }
+          }
           if (options.multipleProfiles) {
             if (command === 'cmd_get_enriched_folders' || command === 'cmd_scan_folders') {
               return state.owner === '101' ? [{ id: 9, name: 'Private A folder' }] : [];
@@ -292,6 +319,9 @@ export async function desktopFixture(page: Page, options: {
             if (command === 'cmd_get_enriched_folders') return remote;
             if (!state.folderServiceOnline) throw new Error('[FOLDER_OFFLINE] Telegram is disconnected');
             if (command === 'cmd_scan_folders') return remote;
+            if (command === 'cmd_delete_folder' && !remote.some(folder => folder.id === args.folderId)) {
+              throw new Error('Folder/Chat ' + args.folderId + ' not found');
+            }
             const created = { id: 10, name: args.name };
             const next = command === 'cmd_create_folder' ? [...remote, created]
               : command === 'cmd_rename_folder' ? remote.map(f => f.id === args.folderId ? { ...f, name: args.newName } : f)
@@ -306,6 +336,8 @@ export async function desktopFixture(page: Page, options: {
           if (command === 'cmd_set_sync_scanner') { state.sync.settings = { ...state.sync.settings, scanner: args.scanner }; return state.sync.settings; }
           if (command === 'cmd_get_sync_pairs') return state.sync.pairs;
           if (command === 'cmd_get_sync_status') return state.syncStatus ?? { enabled: state.sync.settings.enabled, running: false, activePairs: 0, pendingOps: 0, conflicts: 0, lastError: null, pairs: [] };
+          if (options.recoveryState && command === 'cmd_export_selected_files') return '/synthetic/Library/telegram-drive-export.json';
+          if (options.recoveryState && command === 'cmd_verify_file_export') return [{ file: '00001.tdenc', status: 'verified' }];
           if (command === 'plugin:dialog|save') return '/synthetic/Downloads/photo.jpg';
           if (command === 'plugin:dialog|open') return options.pickedUploadPaths ?? '/synthetic/Library';
           if (command === 'cmd_preview_sync_pair') return {
@@ -375,7 +407,8 @@ export async function desktopFixture(page: Page, options: {
             return image.replace(encodeURIComponent('#284b63'), encodeURIComponent(color));
           }
           if (command === 'cmd_get_preview' || command === 'cmd_get_display_preview' || command === 'cmd_workspace_asset') return image;
-          if (command === 'cmd_get_bandwidth') return { up_bytes: 0, down_bytes: 0, limit_bytes: state.weeklyQuota, period: 'weekly', date: '2026-09-28' };
+          if (command === 'cmd_get_bandwidth' && options.accountingUnavailable) throw new Error('Invalid bandwidth accounting: private sentinel');
+          if (command === 'cmd_get_bandwidth') return options.allowance ?? { up_bytes: 0, down_bytes: 0, limit_bytes: state.weeklyQuota, period: 'weekly', date: '2026-09-28' };
           if (command === 'cmd_migrate_proxy_secret') {
             if (state.nativeProxyPassword && state.nativeProxyPassword !== args.password) throw 'proxy_legacy_password_requires_clear';
             state.nativeProxyPassword = args.password;
@@ -424,13 +457,18 @@ export async function desktopFixture(page: Page, options: {
           }
           if (command === 'cmd_get_encryption_capabilities') return { contract_version: 2, availability: 'ready', vault: true, per_file: true, core_available:options.encryptionReady ?? false, features:{upload:true,read:true,per_file_passphrase:true,recovery:true,share:true,migration:false},readable_formats:[2],writable_formats:[2],supported_suites:[1],blockers:[],vault_backend:'persistent_file',mode_alpha:false,upload_enabled:true,read_enabled:true,share_enabled:true,migration_enabled:false,envelope_version:2,app_version:'fixture',backend_build_id:'fixture' };
           if (command === 'cmd_get_vault_status') return { exists: state.vaultExists, is_unlocked: state.vaultExists && !state.vaultLocked, session_id:state.vaultExists && !state.vaultLocked ? 123 : null,has_recovery:state.vaultExists,created_at:null,vault_id:state.vaultExists && !state.vaultLocked ? 'fixture-vault' : null };
-          if (command === 'cmd_get_crypto_inventory') return {entries:[],total_files:0,total_ciphertext_bytes:0,vault_exists:state.vaultExists,experimental_format_quarantined:false};
-          if (command === 'cmd_create_vault' || command === 'cmd_unlock_vault' || command === 'cmd_import_vault_recovery') {state.vaultExists=true;state.vaultLocked=false;return 123;}
-          if (command === 'cmd_lock_vault') {state.vaultLocked=true;return;}
+          if (command === 'cmd_get_crypto_inventory' && options.encryptedInventory === 'unavailable') throw new Error('Inventory unavailable');
+          if (command === 'cmd_get_crypto_inventory') return {entries:[],total_files:options.encryptedInventory ?? 0,total_ciphertext_bytes:0,vault_exists:state.vaultExists,experimental_format_quarantined:false};
+          if (command === 'cmd_create_vault' || command === 'cmd_unlock_vault' || command === 'cmd_import_vault_recovery') {state.vaultExists=true;state.vaultLocked=false;state.emit('vault-unlocked', command === 'cmd_import_vault_recovery' ? 'recovery_import' : null);return 123;}
+          if (command === 'cmd_lock_vault') {state.vaultLocked=true;state.emit('vault-locked', null);return;}
           if (command === 'cmd_export_vault_recovery') return 'controlled-recovery-bundle';
           if (command === 'cmd_verify_vault_recovery') return {matches_vault:true,missing_profiles:0,complete:true};
           if (command === 'cmd_get_encryption_settings' || command === 'cmd_update_encryption_settings') return args.settings ?? { default_mode: 'none' };
-          if (command === 'cmd_get_file_encryption_info') return { state: 'plain', protection_mode: 'none' };
+          if (command === 'cmd_stage_file_passphrase') return (nextPromptHandle++).toString();
+          if (command === 'cmd_get_file_encryption_info' && options.protectedVideoName) {
+            return { state: state.vaultLocked ? 'encrypted_locked' : 'encrypted_unlocked', protection_mode: 'vault' };
+          }
+          if (command === 'cmd_get_file_encryption_info') return options.fileAccess ? { ...options.fileAccess, document_identity: 'receipt:90071992547409' + args.messageId + ':1024' } : { state: 'plain', protection_mode: 'none' };
           if (command === 'cmd_transfer_list') return state.jobs;
           if (command === 'cmd_transfer_activity') {
             const jobs = (options.activityJobs ?? []).filter(job => job.ownerId === args.ownerId);

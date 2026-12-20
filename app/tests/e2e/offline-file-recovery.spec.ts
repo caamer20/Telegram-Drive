@@ -54,3 +54,45 @@ test('signed-out recovery verifies a manifest and opens the protected file flow 
     await dialog.getByRole('button',{name:'Close',exact:true}).click();
     await expect(page.getByLabel('API ID',{exact:true})).toBeVisible();
 });
+
+test('offline recovery distinguishes credential, verification and destination errors without revealing private inputs', async ({ page }) => {
+    await desktopFixture(page, { signedOut:true });
+    await page.goto('/');
+    await page.getByRole('button',{name:'Offline files',exact:true}).click();
+    const dialog = page.getByRole('dialog',{name:'Offline files',exact:true});
+    await page.evaluate(() => {
+        const host = window as any;
+        const original = host.__TAURI_INTERNALS__.invoke;
+        const failures = ['KEY_OR_PASSPHRASE_INVALID','[AuthFailed] private-sentinel','DESTINATION_EXISTS'];
+        host.__recoveries = 0;
+        let cancelled = false;
+        host.__TAURI_INTERNALS__.invoke = async (command: string,args:any) => {
+            if (command === 'plugin:dialog|open') return '/fixture/00001.tdenc';
+            if (command === 'plugin:dialog|save') {
+                if (!cancelled) { cancelled = true; return null; }
+                return '/fixture/new.mp4';
+            }
+            if (command === 'cmd_recover_local_file') {
+                host.__recoveries++;
+                if (args.bundle !== null || args.passphrase !== 'synthetic file phrase') throw new Error('Unexpected inputs');
+                if (failures.length) throw failures.shift();
+                return;
+            }
+            return original(command,args);
+        };
+    });
+    await dialog.getByRole('button',{name:'Choose encrypted file'}).click();
+    const pass = dialog.locator('input[type=password]');
+    const submit = dialog.getByRole('button',{name:'Recover an encrypted file'});
+    await pass.fill('synthetic file phrase');
+    await submit.click();
+    await expect(submit).toBeEnabled();
+    expect(await page.evaluate(() => (window as any).__recoveries)).toBe(0);
+    for (const state of ['Check the file passphrase or recovery bundle.', 'File verification failed', 'That destination already contains data. Choose a new file.', 'Verified']) {
+        await pass.fill('synthetic file phrase');
+        await submit.click();
+        await expect(dialog.getByRole('status')).toHaveText(state);
+        await expect(pass).toHaveValue('');
+        await expect(dialog).not.toContainText('private-sentinel');
+    }
+});

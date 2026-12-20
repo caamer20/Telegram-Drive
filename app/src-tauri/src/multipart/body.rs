@@ -151,7 +151,7 @@ impl Stored {
         if self.position >= self.span.end {
             return Ok(None);
         }
-        let bytes = self.source.next().await?.ok_or(INVALID)?;
+        let bytes = self.source.next(scope).await?.ok_or(INVALID)?;
         self.charged = self
             .charged
             .checked_add(bytes.len() as u64)
@@ -425,6 +425,7 @@ async fn prepare_stream(
     scope.verify(&resolved.objects).await?;
     opts.check(scope.account)?;
     let account = scope.account.clone();
+    let telegram = scope.telegram.clone();
     let client = scope.client.clone();
     let peer = scope.peer.clone();
     let folder = scope.folder;
@@ -436,6 +437,8 @@ async fn prepare_stream(
     Ok(Box::pin(async_stream::try_stream! {
         let scope = Scope {
             account: &account,
+            telegram: &telegram,
+            lookup: crate::commands::flood::Operation::Download,
             client: &client,
             peer: &peer,
             folder,

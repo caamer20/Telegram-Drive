@@ -1,5 +1,6 @@
 //! Process-local Telegram readiness. Notifications are retained across engine
 //! starts, and a late reply from a replaced connection cannot make it ready.
+use crate::commands::flood::{now_millis, Operation, Wait};
 use std::time::Duration;
 use tauri::Manager;
 use tokio::sync::watch;
@@ -11,6 +12,28 @@ pub(super) const RETRY_MAX: Duration = Duration::from_secs(30);
 pub(super) struct ProbeResult {
     pub error: Option<String>,
     pub retry_after: Option<Duration>,
+}
+
+fn remaining(until: i64) -> Option<Duration> {
+    let millis = until.saturating_sub(now_millis());
+    (millis > 0).then(|| Duration::from_millis(millis as u64))
+}
+
+/// A silent reconnect cannot bypass a wait recorded by an earlier process.
+pub(super) async fn pending(
+    app: &tauri::AppHandle,
+    operation: Operation,
+) -> Result<Option<Duration>, String> {
+    let root = super::sync_data_dir(app)?;
+    let Ok(account) = crate::workspace::AccountGuard::open(&root, None) else {
+        // The readiness path owns signed-out and unavailable session handling.
+        return Ok(None);
+    };
+    let state = app.state::<crate::commands::TelegramState>();
+    state
+        .operation_deadline(&account, operation)
+        .await
+        .map(remaining)
 }
 
 /// Checks only Telegram/account readiness; never scans folders, mutates a
@@ -94,10 +117,19 @@ pub(super) async fn probe(app: &tauri::AppHandle) -> ProbeResult {
         Ok(Err(error)) => {
             use grammers_mtsender::InvocationError;
             telegram.sync_readiness.mark_waiting(generation);
-            if let Some(seconds) = crate::commands::utils::flood_wait_seconds(&error.to_string()) {
-                return ProbeResult {
-                    error: None,
-                    retry_after: Some(Duration::from_secs(seconds.max(1))),
+            if let Some(wait) = Wait::from_error(&error) {
+                return match telegram
+                    .record_wait(&account, Operation::General, wait)
+                    .await
+                {
+                    Ok(until) => ProbeResult {
+                        error: None,
+                        retry_after: remaining(until),
+                    },
+                    Err(error) => ProbeResult {
+                        error: Some(error),
+                        retry_after: None,
+                    },
                 };
             }
             match error {

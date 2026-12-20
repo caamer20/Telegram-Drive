@@ -3,11 +3,13 @@ export type EncryptionState =
   | 'encrypted_unlocked'
   | 'encrypted_locked'
   | 'encrypted_key_missing'
+  | 'encrypted_metadata_invalid'
   | 'encrypted_unsupported_version'
   | 'encrypted_corrupt'
   | 'encrypted_verifying';
 
 export interface FileEncryptionInfo {
+  document_identity?: string;
   state: EncryptionState;
   envelope_version?: number;
   profile_id?: string;
@@ -21,7 +23,7 @@ export interface UploadProtectionIntent {
   profileId?: string;
   protectMetadata?: boolean;
   /** In-memory only. Never serialize this short-lived, single-use handle. */
-  promptToken?: number;
+  promptToken?: string;
 }
 
 export interface EncryptionCapabilities {

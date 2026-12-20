@@ -1715,5 +1715,30 @@
     "remove_secondary": "Permanently remove this saved session, local databases and vault? Back up your recovery bundle first.",
     "remove_primary": "Remove this saved session? Its databases and vault stay on this device.",
     "sign_out": "Sign out of this account? Its databases and vault stay on this device."
+  },
+  "transferLimits": {
+    "used": "Used this week",
+    "reserved": "Reserved",
+    "available": "Available",
+    "reset": "Resets {{date}}",
+    "quota": "Weekly quota exceeded",
+    "accounting": "Check bandwidth accounting",
+    "media_wait": "Telegram limited media transfers",
+    "slow_mode": "Slow mode in this chat"
+  },
+  "recovery263": {
+    "newVault": "A new vault uses a new key. Reusing the old passphrase will not unlock earlier vault files.",
+    "found": "Encrypted files found. Restore the original vault first.",
+    "credentialHelp": "A vault passphrase opens its vault. For offline recovery, use the file passphrase or the original recovery bundle and its recovery passphrase.",
+    "vaultMismatch": "This vault could not verify this file.",
+    "metadata": "Unreadable file metadata",
+    "pending": "Refresh the folder and retry.",
+    "invalidCredential": "Check the file passphrase or recovery bundle.",
+    "removeGroup": "Remove group only",
+    "removeGroupMessage": "Remove “{{name}}”? Folders and files stay in Telegram.",
+    "deleteChannel": "Delete Telegram channel",
+    "deleteChannelMessage": "Permanently delete “{{name}}” and all its messages and files on Telegram?",
+    "missingChannel": "“{{name}}” was not found on Telegram. Remove its local entry?",
+    "deleted": "Removed “{{name}}”."
   }
 }

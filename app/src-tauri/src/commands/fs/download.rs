@@ -3,6 +3,7 @@
 use crate::bandwidth::{BandwidthManager, BandwidthReservation};
 use crate::commands::download_destination::{
     publish_download_file, skip_existing_download, DownloadCollisionPolicy, DownloadOutcome,
+    ProtectedDownload,
 };
 use crate::commands::utils::{map_error, media_size, resolve_peer};
 use crate::crypto::envelope::header::{EnvelopeHeader, KeySlotEntry};
@@ -19,9 +20,8 @@ use tauri::{Emitter, State};
 
 use super::{
     capture_transfer_account, create_private_partial_file, download_partial_path, download_target,
-    publish_cached_download, publish_cached_verified_download, registry_record_from_header,
-    resolve_remote_envelope, DecodedProtectedFileMetadata, PartialFileGuard, ProgressPayload,
-    TransferContext,
+    publish_cached_download, publish_cached_verified_download, resolve_remote_envelope,
+    DecodedProtectedFileMetadata, PartialFileGuard, ProgressPayload, TransferContext,
 };
 
 pub(super) async fn pace_download(
@@ -165,10 +165,6 @@ fn initialize_tdenc2_decryptor_with_kind(
         .iter()
         .any(|slot| slot.kind == policy::SlotKind::Passphrase as u8)
         && prompt_passphrase.is_none()
-        && !header
-            .key_slots
-            .iter()
-            .any(|slot| slot.kind == policy::SlotKind::Vault as u8 && vault_key.is_some())
     {
         return Err("[KEY_REQUIRED] This file requires its file passphrase".to_string());
     }
@@ -191,6 +187,11 @@ fn initialize_tdenc2_decryptor_with_kind(
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct DownloadFileRequest {
+    /// Inherited from the original queue entry even after a restart.
+    #[serde(default)]
+    pub expected_protection: Option<String>,
+    #[serde(default)]
+    pub expected_identity: Option<String>,
     #[serde(default)]
     pub owner_id: Option<String>,
     #[serde(default)]
@@ -199,7 +200,40 @@ pub struct DownloadFileRequest {
     pub save_path: String,
     pub folder_id: Option<i64>,
     pub transfer_id: Option<String>,
+    #[serde(default, deserialize_with = "crate::crypto::prompt::optional")]
     pub prompt_token: Option<u64>,
+}
+
+/// Keep the document identifier exact across WebViews and process restarts.
+/// Uses the same remote identity already recorded by Folder Sync.
+pub(crate) fn download_identity(message_id: i32, media: &Media) -> Option<String> {
+    let document_id = match media {
+        Media::Document(document) => document.id(),
+        Media::Photo(photo) => photo.id(),
+        _ => return None,
+    };
+    crate::upload_publication::PublicationProof {
+        message_id,
+        document_id,
+        stored_size: media_size(media),
+    }
+    .identity()
+}
+
+impl DownloadFileRequest {
+    /// Telegram allows a document to be edited in place. Never let a
+    /// replacement silently shed the protection the user selected.
+    pub(crate) fn verify_protection(&self, actual: Option<&str>) -> Result<(), String> {
+        if let Some(mode) = self.expected_protection.as_deref() {
+            if !matches!(mode, "standard" | "none") && actual != Some(mode) {
+                return Err(
+                    "[WRONG_KEY_OR_CORRUPT] The document's protection changed before download"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -218,7 +252,8 @@ pub async fn cmd_download_file(
         req.owner_id.as_deref(),
     )
     .await?;
-    crate::workspace::with_operation_account(
+    let limiter = state.inner();
+    let result = crate::workspace::with_operation_account(
         &account,
         cmd_download_file_owned(
             req,
@@ -232,7 +267,14 @@ pub async fn cmd_download_file(
             },
         ),
     )
-    .await
+    .await;
+    limiter
+        .finish_operation(
+            &account,
+            crate::commands::flood::Operation::Download,
+            result,
+        )
+        .await
 }
 
 async fn cmd_download_file_owned(
@@ -253,11 +295,11 @@ async fn cmd_download_file_owned(
         req.owner_id.as_deref(),
     )
     .await?;
-    let envelope_account = transfer_account.clone();
+    let access = ProtectedDownload::capture(crypto_state);
     let publish_account = Some(transfer_account.clone());
 
-    let tid = req.transfer_id.unwrap_or_default();
-    let save_path = req.save_path;
+    let tid = req.transfer_id.clone().unwrap_or_default();
+    let save_path = req.save_path.clone();
     let folder_id = req.folder_id;
     let message_id = req.message_id;
     let prompt_token = req.prompt_token;
@@ -277,7 +319,8 @@ async fn cmd_download_file_owned(
 
     let client_opt = { state.client.lock().await.clone() };
     #[cfg(debug_assertions)]
-    if client_opt.is_none() {
+    if client_opt.is_none() && req.expected_identity.is_none() {
+        req.verify_protection(None)?;
         log::info!(
             "[MOCK] Downloaded message {} from {:?} to {}",
             message_id,
@@ -302,24 +345,42 @@ async fn cmd_download_file_owned(
     let client = client_opt.ok_or_else(|| "Client not connected".to_string())?;
     let respect = net_config.should_respect_flood_wait();
     state
-        .wait_for_flood_cooldown(&transfer_account, &tid, respect)
+        .wait_for_operation(
+            &transfer_account,
+            crate::commands::flood::Operation::Download,
+            &tid,
+            respect,
+        )
         .await?;
     transfer_account.validate_client(&client).await?;
 
-    envelope_account.validate()?;
+    transfer_account.validate()?;
     let peer = resolve_peer(&client, folder_id, &state.peer_cache).await?;
-    envelope_account.validate()?;
+    transfer_account.validate()?;
     let messages = super::mutation_messages(&client, &peer, &[message_id]).await?;
-    envelope_account.validate()?;
+    transfer_account.validate()?;
     let msg = messages
         .into_iter()
         .flatten()
         .next()
         .ok_or_else(|| "Message not found".to_string())?;
+    if let Some(expected) = &req.expected_identity {
+        let current = msg
+            .media()
+            .and_then(|media| download_identity(msg.id(), &media));
+        if current.as_ref() != Some(expected) {
+            return Err(
+                "[WRONG_KEY_OR_CORRUPT] The selected Telegram document changed before download"
+                    .into(),
+            );
+        }
+    }
     #[cfg(desktop)]
     if crate::multipart::kind(&msg) == crate::multipart::Kind::Manifest {
         let scope = crate::multipart::Scope {
             account: &transfer_account,
+            telegram: state.inner(),
+            lookup: crate::commands::flood::Operation::Download,
             client: &client,
             peer: &peer,
             folder: folder_id,
@@ -329,9 +390,7 @@ async fn cmd_download_file_owned(
             &scope,
             &msg,
             std::path::Path::new(&actual_save_path),
-            collision_policy,
-            &tid,
-            prompt_token,
+            &req,
         ))
         .await;
         if outcome.is_err() && state.cancelled_transfers.write().await.remove(&tid) {
@@ -347,25 +406,30 @@ async fn cmd_download_file_owned(
     let media = msg
         .media()
         .ok_or_else(|| "No media in message".to_string())?;
-    let encrypted_mode = resolve_remote_envelope(
-        &envelope_account,
+    let envelope = resolve_remote_envelope(
+        &transfer_account,
         &client,
         folder_id,
         message_id,
         &media,
         msg.text(),
     )
-    .await?
-    .map(|record| record.protection_mode);
+    .await?;
 
-    if let Some(protection_mode) = encrypted_mode.as_deref() {
+    req.verify_protection(
+        envelope
+            .as_ref()
+            .map(|record| record.protection_mode.as_str()),
+    )?;
+    if let Some(envelope) = envelope {
+        access.check()?;
         if !crypto_state.get_features().read_enabled {
             return Err(
                 "[ENCRYPTION_EXPERIMENTAL_UNSUPPORTED] This file uses the quarantined experimental encryption format. Its ciphertext has been preserved, but this build will not attempt unsafe decryption."
                     .to_string(),
             );
         }
-        if protection_mode == "vault" && crypto_state.is_locked() {
+        if envelope.protection_mode == "vault" && crypto_state.is_locked() {
             return Err(crate::error_codes::tagged(
                 crate::error_codes::VAULT_LOCKED,
                 "Unlock the vault before downloading this file",
@@ -374,8 +438,10 @@ async fn cmd_download_file_owned(
         transfer_account.validate()?;
         return cmd_download_encrypted_file(
             EncryptedDownload {
-                message_id,
-                folder_id,
+                transfer_account,
+                access,
+                media,
+                envelope,
                 save_path: actual_save_path,
                 transfer_id: tid,
                 prompt_token,
@@ -413,6 +479,8 @@ async fn cmd_download_file_owned(
     // Stream into a private sibling file. The destination remains untouched
     // until the complete payload has been flushed, synced, and verified.
     let mut download_iter = client.iter_download(&media);
+    #[cfg(feature = "native-e2e")]
+    let mut replacement = crate::native_e2e::encrypted_moves::replacement_body(&media);
     let destination = std::path::PathBuf::from(&actual_save_path);
     let parent = destination
         .parent()
@@ -432,7 +500,26 @@ async fn cmd_download_file_owned(
     let mut chunk_retry_budget = net_config.retry_attempts();
     let mut chunks_received: i32 = 0;
 
-    while let Some(chunk) = download_iter.next().await.transpose() {
+    loop {
+        state
+            .wait_for_operation(
+                &transfer_account,
+                crate::commands::flood::Operation::Download,
+                &tid,
+                respect,
+            )
+            .await?;
+        #[cfg(feature = "native-e2e")]
+        let next = if let Some(remote) = replacement.as_mut() {
+            remote.next().map(Ok)
+        } else {
+            download_iter.next().await.transpose()
+        };
+        #[cfg(not(feature = "native-e2e"))]
+        let next = download_iter.next().await.transpose();
+        let Some(chunk) = next else {
+            break;
+        };
         // Check cancellation
         if state.cancelled_transfers.read().await.contains(&tid) {
             state.cancelled_transfers.write().await.remove(&tid);
@@ -446,7 +533,10 @@ async fn cmd_download_file_owned(
                 b
             }
             Err(e) => {
-                let err = map_error(&e);
+                let err = map_error(e);
+                if crate::commands::flood::Wait::parse(&err).is_some() {
+                    return Err(err);
+                }
                 if chunk_retry_budget > 0 {
                     chunk_retry_budget -= 1;
                     log::warn!(
@@ -587,8 +677,10 @@ async fn cmd_download_file_owned(
 }
 
 struct EncryptedDownload {
-    message_id: i32,
-    folder_id: Option<i64>,
+    transfer_account: crate::workspace::AccountGuard,
+    access: ProtectedDownload,
+    media: Media,
+    envelope: crate::crypto::registry::EncryptedFileRecord,
     save_path: String,
     transfer_id: String,
     prompt_token: Option<u64>,
@@ -604,8 +696,10 @@ async fn cmd_download_encrypted_file(
     client: grammers_client::Client,
 ) -> Result<String, String> {
     let EncryptedDownload {
-        message_id,
-        folder_id,
+        transfer_account,
+        access,
+        media,
+        envelope,
         save_path,
         transfer_id: tid,
         prompt_token,
@@ -620,40 +714,23 @@ async fn cmd_download_encrypted_file(
         crypto_state,
         db_pool,
     } = context;
-    let transfer_account = capture_transfer_account(&app_handle, &tid, None).await?;
     let respect = net_config.should_respect_flood_wait();
-    state
-        .wait_for_flood_cooldown(&transfer_account, &tid, respect)
-        .await?;
-    transfer_account.validate_client(&client).await?;
-    let publish_account = Some(transfer_account.clone());
-
-    let peer = resolve_peer(&client, folder_id, &state.peer_cache).await?;
-    let messages = super::mutation_messages(&client, &peer, &[message_id]).await?;
-    let msg = messages
-        .into_iter()
-        .flatten()
-        .next()
-        .ok_or_else(|| "Message not found".to_string())?;
-    if crate::multipart::kind(&msg) != crate::multipart::Kind::Ordinary {
-        return Err(
-            "MULTIPART_DOWNLOAD_UNAVAILABLE: Cannot download individual multipart objects".into(),
-        );
-    }
-    let media = msg
-        .media()
-        .ok_or_else(|| "No media in message".to_string())?;
-
-    let ciphertext_size = match &media {
-        Media::Document(d) => d.size() as u64,
-        _ => {
-            return Err("Encrypted file must be a document".to_string());
-        }
-    };
-    let remote_name = match &media {
-        Media::Document(document) => document.name().to_string(),
-        _ => "encrypted.tdenc".to_string(),
-    };
+    access
+        .watch(
+            &transfer_account,
+            state.wait_for_operation(
+                &transfer_account,
+                crate::commands::flood::Operation::Download,
+                &tid,
+                respect,
+            ),
+        )
+        .await??;
+    transfer_account.validate()?;
+    // Keep the exact document and structurally validated header from preflight.
+    // A second message lookup could resolve a different upload with the same ID.
+    let ciphertext_size = envelope.ciphertext_size;
+    let mut envelope = Some(envelope);
 
     let mut bandwidth_reservation =
         BandwidthReservation::download(bw_state.inner().clone(), ciphertext_size)?;
@@ -676,6 +753,7 @@ async fn cmd_download_encrypted_file(
     let mut downloaded_ciphertext = 0u64;
     let mut header_bytes = Vec::with_capacity(policy::MAX_HEADER_LENGTH);
     let mut expected_header_length: Option<usize> = None;
+    access.check()?;
     let credential = crypto_state.current_credential().ok();
     let vault_session = credential.as_ref().map(|(id, _)| *id);
     let vault_key = credential.map(|(_, key)| key);
@@ -710,8 +788,39 @@ async fn cmd_download_encrypted_file(
     let mut decoded_metadata: Option<DecodedProtectedFileMetadata> = None;
     let mut chunk_retry_budget = net_config.retry_attempts();
     let mut chunks_received: i32 = 0;
+    #[cfg(feature = "native-e2e")]
+    let mut fixture = crate::native_e2e::encrypted_moves::download(&media);
 
-    while let Some(chunk) = download_iter.next().await.transpose() {
+    loop {
+        access
+            .watch(
+                &transfer_account,
+                state.wait_for_operation(
+                    &transfer_account,
+                    crate::commands::flood::Operation::Download,
+                    &tid,
+                    respect,
+                ),
+            )
+            .await??;
+        let Some(chunk) = access
+            .watch(&transfer_account, async {
+                #[cfg(feature = "native-e2e")]
+                if let Some(chunks) = &mut fixture {
+                    if chunks_received == 1 {
+                        crate::native_e2e::encrypted_moves::revoke(
+                            "lock_after_header",
+                            &crypto_state,
+                        );
+                    }
+                    return chunks.next().map(Ok);
+                }
+                download_iter.next().await.transpose()
+            })
+            .await?
+        else {
+            break;
+        };
         if state.cancelled_transfers.read().await.contains(&tid) {
             state.cancelled_transfers.write().await.remove(&tid);
             return Err("Transfer cancelled".to_string());
@@ -726,7 +835,10 @@ async fn cmd_download_encrypted_file(
                 bytes
             }
             Err(error) => {
-                let error = map_error(&error);
+                let error = map_error(error);
+                if crate::commands::flood::Wait::parse(&error).is_some() {
+                    return Err(error);
+                }
                 if chunk_retry_budget > 0 {
                     chunk_retry_budget -= 1;
                     log::warn!(
@@ -739,7 +851,12 @@ async fn cmd_download_encrypted_file(
                         net_config.retry_base_backoff_ms(),
                         net_config.retry_max_backoff_ms(),
                     );
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    access
+                        .watch(
+                            &transfer_account,
+                            tokio::time::sleep(std::time::Duration::from_millis(delay)),
+                        )
+                        .await?;
                     // The iterator is spent after an error and would report
                     // end of stream. Resume after the chunks already decrypted.
                     download_iter = client.iter_download(&media).skip_chunks(chunks_received);
@@ -748,7 +865,12 @@ async fn cmd_download_encrypted_file(
                 return Err(format!("Download chunk error: {}", error));
             }
         };
-        pace_download(&net_config, &transfer_account, &state, &tid, bytes.len()).await?;
+        access
+            .watch(
+                &transfer_account,
+                pace_download(&net_config, &transfer_account, &state, &tid, bytes.len()),
+            )
+            .await??;
         downloaded_ciphertext = downloaded_ciphertext.saturating_add(bytes.len() as u64);
         if downloaded_ciphertext > ciphertext_size {
             return Err("Encrypted download exceeded its declared size".to_string());
@@ -775,32 +897,12 @@ async fn cmd_download_encrypted_file(
 
                 if let Some(expected) = expected_header_length {
                     if header_bytes.len() == expected {
-                        let parsed =
-                            crate::crypto::envelope::header::EnvelopeHeader::parse(&header_bytes)
-                                .map_err(|error| {
-                                format!("Failed to parse encrypted header: {}", error)
-                            })?;
-                        let expected_total =
-                            crate::crypto::envelope::length::calculate_ciphertext_length(
-                                parsed.core.total_plaintext_length,
-                                parsed.core.chunk_size,
-                                parsed.core.header_length,
-                            )
-                            .map_err(|error| format!("Invalid encrypted length: {}", error))?;
-                        if expected_total != ciphertext_size {
-                            return Err(format!(
-                                "Encrypted file length mismatch: expected {}, Telegram reported {}",
-                                expected_total, ciphertext_size
-                            ));
+                        let mut probed_record =
+                            envelope.take().ok_or("Unexpected second header")?;
+                        if probed_record.header_blob.as_deref() != Some(header_bytes.as_slice()) {
+                            return Err("[ENCRYPTED_HEADER_INVALID] Document changed during download verification".into());
                         }
-                        let probed_record = registry_record_from_header(
-                            folder_id,
-                            message_id,
-                            remote_name.clone(),
-                            ciphertext_size,
-                            header_bytes.clone(),
-                            "probed_unverified",
-                        )?;
+                        probed_record.reconciliation_state = "probed_unverified".into();
                         let account = transfer_account.clone();
                         let probed_record_for_db = probed_record.clone();
                         crate::db::with_connection(db_pool.inner().clone(), move |connection| {
@@ -817,6 +919,7 @@ async fn cmd_download_encrypted_file(
                         )
                         .await?;
                         transfer_account.validate()?;
+                        access.check()?;
                         if uses_vault {
                             let session = vault_session
                                 .ok_or("[VAULT_LOCKED] Download credential changed")?;
@@ -849,18 +952,9 @@ async fn cmd_download_encrypted_file(
                             log::error!("Authenticated encrypted header could not update registry state: {}", error);
                         }
                         if !reader.metadata_plaintext().is_empty() {
-                            let metadata: DecodedProtectedFileMetadata =
-                                serde_json::from_slice(reader.metadata_plaintext())
-                                    .map_err(|_| "Encrypted metadata is invalid".to_string())?;
-                            if metadata.schema_version != 1
-                                || metadata.original_name.is_empty()
-                                || metadata.mime_type.is_empty()
-                            {
-                                return Err(
-                                    "Encrypted metadata version or fields are invalid".to_string()
-                                );
-                            }
-                            decoded_metadata = Some(metadata);
+                            decoded_metadata = Some(DecodedProtectedFileMetadata::decode(
+                                reader.metadata_plaintext(),
+                            )?);
                         }
                         let std_file =
                             create_private_partial_file(&part_path).map_err(|error| {
@@ -875,6 +969,7 @@ async fn cmd_download_encrypted_file(
         }
 
         if !remaining.is_empty() {
+            access.check()?;
             let reader = decryptor
                 .as_mut()
                 .ok_or_else(|| "Encrypted header was not initialized".to_string())?;
@@ -942,13 +1037,17 @@ async fn cmd_download_encrypted_file(
         .map_err(|error| format!("Failed to sync verified file: {}", error))?;
     drop(file);
     transfer_account.validate()?;
-    let publication = publish_download_file(
-        part_path.clone(),
-        destination,
-        collision_policy,
-        publish_account,
-    )
-    .await?;
+    #[cfg(feature = "native-e2e")]
+    crate::native_e2e::encrypted_moves::revoke("lock_at_publish", &crypto_state);
+    let publication = access
+        .clone()
+        .publish(
+            part_path.clone(),
+            destination,
+            collision_policy,
+            transfer_account.clone(),
+        )
+        .await?;
     if publication.outcome == DownloadOutcome::Saved {
         if let Some(guard) = partial_guard.as_mut() {
             guard.disarm();
@@ -985,12 +1084,6 @@ async fn cmd_download_encrypted_file(
         protected_mime,
     )
     .await?;
-    log::info!(
-        "Encrypted download complete: message {} -> {} ({} verified plaintext bytes, MIME {})",
-        message_id,
-        save_path,
-        plaintext_written,
-        protected_mime
-    );
+    log::info!("Encrypted download complete and authenticated");
     publication.response()
 }

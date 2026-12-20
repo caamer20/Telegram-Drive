@@ -336,6 +336,7 @@ pub struct Reader<R> {
     bytes: Vec<u8>,
     offset: usize,
     pending: Option<PermitFuture>,
+    upload: Option<(Arc<crate::commands::flood::Owners>, Option<i64>)>,
     failure: Option<String>,
 }
 impl<R> Reader<R> {
@@ -346,8 +347,16 @@ impl<R> Reader<R> {
             bytes: Vec::new(),
             offset: 0,
             pending: None,
+            upload: None,
             failure: None,
         }
+    }
+
+    /// The SDK pulls each ordinary part through this reader. Recheck after
+    /// pacing so a wait received by another stream stops the next request.
+    pub(crate) fn for_upload(mut self, state: &crate::TelegramState, folder: Option<i64>) -> Self {
+        self.upload = Some((state.flood_owners.clone(), folder));
+        self
     }
 }
 impl<R: AsyncRead + Unpin> AsyncRead for Reader<R> {
@@ -397,7 +406,14 @@ impl<R: AsyncRead + Unpin> AsyncRead for Reader<R> {
                 self.bytes = bytes;
                 self.offset = 0;
                 let traffic = self.traffic.clone();
-                self.pending = Some(Box::pin(async move { traffic.wait(count).await }));
+                let upload = self.upload.clone();
+                self.pending = Some(Box::pin(async move {
+                    traffic.wait(count).await?;
+                    if let Some((waits, folder)) = upload {
+                        waits.admit_upload(&traffic.account, folder).await?;
+                    }
+                    Ok(())
+                }));
                 // Poll again through the same state; ready bytes are never exposed
                 // before their aggregate allowance has elapsed.
                 self.poll_read(cx, output)

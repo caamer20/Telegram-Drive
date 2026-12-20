@@ -135,3 +135,100 @@ fn tdmp1_a_replacement_between_send_receipt_and_refetch_cannot_become_trusted() 
     app.failure(upload(SOURCE, false));
     assert_eq!(snapshot(&mut app)["rows"], before["rows"]);
 }
+
+#[test]
+fn tdmp1_refused_sends_resume_without_guessing_a_receipt_or_charging_twice() {
+    for (fault, committed) in [("wait_part", 0), ("wait_manifest", 3)] {
+        let fixture = Fixture::new();
+        fixture.write(SOURCE, synthetic_bytes(700 * 1024, 66));
+        let (mut app, prepared) = prepare(&fixture);
+        let mut request = upload(SOURCE, false);
+        request["fault"] = json!(fault);
+        let error = app.failure(request);
+        assert!(error.contains("TELEGRAM_COOLDOWN"), "{error}");
+        assert_eq!(
+            snapshot(&mut app)["rows"].as_array().unwrap().len(),
+            committed
+        );
+        let before = app.ok(json!({"command":"bandwidth_read"}));
+        assert_eq!(
+            before["up_bytes"],
+            if committed == 0 { 0 } else { 700 * 1024 }
+        );
+        app.stop();
+        let at = {
+            let conn =
+                sqlite::open(Path::new(prepared["root"].as_str().unwrap()).join("transfers.db"))
+                    .unwrap();
+            let mut row = conn
+                .prepare("SELECT until_ms FROM transfer_waits WHERE owner=101 AND scope='saved'")
+                .unwrap();
+            assert_eq!(row.next().unwrap(), sqlite::State::Row);
+            row.read::<i64, _>(0).unwrap()
+        };
+        let (mut app, _) = prepare(&fixture);
+        let now = |time: i64| json!({"command":"multipart_fixture","action":"clock","now":time});
+        app.ok(now(at - 1));
+        assert!(app
+            .failure(upload(SOURCE, false))
+            .contains("TELEGRAM_COOLDOWN"));
+        assert_eq!(
+            snapshot(&mut app)["rows"].as_array().unwrap().len(),
+            committed
+        );
+        app.ok(now(at));
+        assert_eq!(app.ok(upload(SOURCE, false)), 4);
+        let state = snapshot(&mut app);
+        let rows = state["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        let charged: u64 = rows.iter().map(|r| r["size"].as_u64().unwrap()).sum();
+        assert_eq!(
+            app.ok(json!({"command":"bandwidth_read"}))["up_bytes"],
+            charged
+        );
+    }
+}
+
+#[test]
+fn tdmp1_acceptance_before_cancel_or_process_exit_is_charged_exactly_once() {
+    for fault in ["cancel_after_accept", "exit_after_accept"] {
+        let fixture = Fixture::new();
+        fixture.write(SOURCE, synthetic_bytes(700 * 1024, 65));
+        let (mut app, _) = prepare(&fixture);
+        let mut request = upload(SOURCE, false);
+        request["fault"] = json!(fault);
+        if fault == "cancel_after_accept" {
+            let error = app.failure(request);
+            assert!(error.contains("cancelled"), "{error}");
+            app.stop();
+        } else {
+            writeln!(app.input, "{request}").unwrap();
+            app.input.flush().unwrap();
+            let start = Instant::now();
+            while !fixture.path("synthetic-telegram/accepted").exists() {
+                assert!(start.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            app.child.kill().unwrap();
+            app.child.wait().unwrap();
+        }
+        let (mut app, _) = prepare(&fixture);
+        let first = snapshot(&mut app)["rows"][0].clone();
+        assert_eq!(first["size"], 256 * 1024);
+        assert_eq!(
+            app.ok(json!({"command":"bandwidth_read"}))["up_bytes"],
+            first["size"],
+            "{fault}"
+        );
+        assert_eq!(app.ok(upload(SOURCE, false)), 4);
+        let state = snapshot(&mut app);
+        let rows = state["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0], first);
+        let expected: u64 = rows.iter().map(|row| row["size"].as_u64().unwrap()).sum();
+        assert_eq!(
+            app.ok(json!({"command":"bandwidth_read"}))["up_bytes"],
+            expected
+        );
+    }
+}

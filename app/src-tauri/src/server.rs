@@ -1469,6 +1469,8 @@ async fn stream_media(
             return multipart_http::respond(
                 crate::multipart::Scope {
                     account: &account,
+                    telegram: data.get_ref(),
+                    lookup: crate::commands::flood::Operation::Download,
                     client: &client,
                     peer: &peer,
                     folder: folder_id,

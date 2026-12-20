@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { desktopFixture, nativeCalls, openSettings } from './desktop-413-fixture';
+import { desktopFixture, expectNoCredentialPersistence, fullWidthHandles, nativeCalls, openSettings } from './desktop-413-fixture';
 
 // The shipped application/provider tree drives these journeys. The controlled
 // native boundary verifies upload intent, not native encryption or live Telegram.
@@ -163,6 +163,24 @@ for (const encryptionDefaultMode of ['standard', 'vault', 'passphrase', 'vault_a
     }
   });
 }
+
+test('a protected upload batch sends separate full-width handles without saving credentials', async ({ page }) => {
+  await desktopFixture(page, {
+    pickedUploadPaths: pickerPaths, promptHandles: fullWidthHandles,
+    vault: { exists: true, is_unlocked: true },
+    settings: { uploadProtectionPreference: 'encrypted', encryptionDefaultMode: 'vault_and_passphrase' },
+  });
+  await ready(page);
+  await page.getByRole('button', { name: 'Upload', exact: true }).click();
+  await enterFilePassphrase(page);
+  const requests = await expectQueued(page);
+  expect(await nativeCalls(page, 'cmd_stage_file_passphrase')).toHaveLength(2);
+  expect(requests).toMatchObject(pickerPaths.map((path, index) => ({
+    ownerId: '101', path, protectionMode: 'vault_and_passphrase', promptToken: fullWidthHandles[index],
+  })));
+  expect(JSON.stringify(requests)).not.toContain('fixture-file-passphrase');
+  await expectNoCredentialPersistence(page, ['fixture-file-passphrase', ...fullWidthHandles]);
+});
 
 test('canceling a required file passphrase never queues an unencrypted fallback', async ({ page }) => {
   await desktopFixture(page, { pickedUploadPaths: pickerPaths, settings: { uploadProtectionPreference: 'encrypted', encryptionDefaultMode: 'passphrase' } });

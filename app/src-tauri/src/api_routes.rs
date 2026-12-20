@@ -807,9 +807,14 @@ async fn api_get_file(
         match crate::commands::fs::mutation_messages(&client, &peer, &[message_id]).await {
             Ok(messages) => {
                 if let Some(message) = messages.into_iter().flatten().next() {
-                    if let Some(file) =
-                        api_catalog::logical_file(&account, &client, &message, query.folder_id)
-                            .await
+                    if let Some(file) = api_catalog::logical_file(
+                        &account,
+                        &client,
+                        tg_state.get_ref(),
+                        &message,
+                        query.folder_id,
+                    )
+                    .await
                     {
                         return HttpResponse::Ok().json(file);
                     }
@@ -1763,16 +1768,29 @@ async fn api_upload_file(
         Ok(account) => account,
         Err(error) => return *error,
     };
+    use crate::commands::flood::{Operation, Wait, DEFERRED};
     let respect = net_config.should_respect_flood_wait();
-    let ready = || tg_state.wait_for_flood_cooldown(&account, "", respect);
+    let ready = |op| tg_state.wait_for_operation(&account, op, "", respect);
     let delayed = |reason: &str| {
         api_scope_error(&account).unwrap_or_else(|| json_error("UPLOAD_FAILED", reason, 503))
     };
-    if let Err(err) = ready().await {
+    if let Err(err) = ready(Operation::UploadRequest).await {
         return delayed(&err);
     }
     let client = match api_catalog::client(&account, tg_state.get_ref()).await {
         Ok(client) => client,
+        Err(CatalogError::Account(error)) => {
+            if let Some(wait) = Wait::parse(&error) {
+                if let Err(e) = tg_state
+                    .record_wait(&account, Operation::UploadRequest, wait)
+                    .await
+                {
+                    return delayed(&e);
+                }
+                return delayed(&error);
+            }
+            return catalog_error(CatalogError::Account(error));
+        }
         Err(error) => return catalog_error(error),
     };
 
@@ -1905,6 +1923,10 @@ async fn api_upload_file(
         return json_error("SIZE_MISMATCH", "Upload staging size did not match", 500);
     }
 
+    let operation = Operation::Upload(folder_id);
+    if let Err(err) = ready(operation).await {
+        return delayed(&err);
+    }
     let mut reservation =
         match BandwidthReservation::upload(bw_manager.get_ref().clone(), file_size) {
             Ok(reservation) => reservation,
@@ -1913,12 +1935,21 @@ async fn api_upload_file(
             }
         };
 
-    if let Err(err) = ready().await {
-        return delayed(&err);
+    let peer_result = async {
+        #[cfg(feature = "native-e2e")]
+        crate::native_e2e::dav_wait::call("peer").map_err(map_error)?;
+        resolve_peer(&client, folder_id, &tg_state.peer_cache).await
     }
-    let peer = match resolve_peer(&client, folder_id, &tg_state.peer_cache).await {
+    .await;
+    let peer = match peer_result {
         Ok(p) => p,
         Err(e) => {
+            if let Some(wait) = Wait::parse(&e) {
+                if let Err(reason) = tg_state.record_wait(&account, operation, wait).await {
+                    return delayed(&reason);
+                }
+                return delayed(&e);
+            }
             return json_error("PEER_ERROR", &e, 400);
         }
     };
@@ -1941,22 +1972,40 @@ async fn api_upload_file(
             account: account.clone(),
             direction: crate::traffic::Direction::Upload,
         },
-    );
+    )
+    .for_upload(tg_state.get_ref(), folder_id);
     let mut open_file =
         crate::workspace::content_hash::DigestReader::new(open_file).exclude_name(&filename);
-    if let Err(err) = ready().await {
+    if let Err(err) = ready(operation).await {
         return delayed(&err);
     }
-    let upload_res = client
+    let upload_res = async {
+        #[cfg(feature = "native-e2e")]
+        if crate::native_e2e::dav_wait::active()
+            && file_size <= crate::resumable_upload::RESUMABLE_FROM_BYTES
+        {
+            return crate::native_e2e::dav_wait::upload(&mut open_file, filename.clone()).await;
+        }
+        crate::resumable_upload::TelegramSink {
+            client: &client,
+            state: tg_state.get_ref(),
+            account: &account,
+            folder: folder_id,
+        }
         .upload_stream(&mut open_file, file_size as usize, filename.clone())
-        .await;
+        .await
+    }
+    .await;
     let digest = open_file.finish(file_size);
     let uploaded_file = match upload_res {
         Ok(uf) => uf,
         Err(e) => {
             let message = map_error(e);
-            if let Some(seconds) = crate::commands::flood::seconds(&message) {
-                if let Err(err) = tg_state.record_flood_wait(&account, seconds) {
+            if message == DEFERRED {
+                return delayed(&message);
+            }
+            if let Some(wait) = Wait::parse(&message) {
+                if let Err(err) = tg_state.record_wait(&account, operation, wait).await {
                     return delayed(&err);
                 }
                 return delayed(&message);
@@ -1968,8 +2017,6 @@ async fn api_upload_file(
     let message = InputMessage::new().text("").file(uploaded_file);
 
     let max_retries = net_config.retry_attempts();
-    let base_ms = net_config.retry_base_backoff_ms();
-    let max_ms = net_config.retry_max_backoff_ms();
     let mut last_err = String::new();
     let mut sent_msg = None;
 
@@ -1978,10 +2025,18 @@ async fn api_upload_file(
         if let Some(error) = api_scope_error(&account) {
             return error;
         }
-        if let Err(err) = ready().await {
+        if let Err(err) = ready(operation).await {
             return delayed(&err);
         }
-        match client.send_message(&peer, message.clone()).await {
+        let send = async {
+            #[cfg(feature = "native-e2e")]
+            if crate::native_e2e::dav_wait::active() {
+                return crate::native_e2e::dav_wait::send(&client, &filename, file_size);
+            }
+            client.send_message(&peer, message.clone()).await
+        }
+        .await;
+        match send {
             Ok(msg) => {
                 if let Err(error) = crate::file_inventory::changed(&account, folder_id, &[]) {
                     return json_error(crate::error_codes::ACCOUNT_CHANGED, &error, 409);
@@ -1998,8 +2053,8 @@ async fn api_upload_file(
                     err
                 );
 
-                if let Some(seconds) = crate::commands::flood::seconds(&err) {
-                    if let Err(reason) = tg_state.record_flood_wait(&account, seconds) {
+                if let Some(wait) = Wait::parse(&err) {
+                    if let Err(reason) = tg_state.record_wait(&account, operation, wait).await {
                         return delayed(&reason);
                     }
                     if !respect || attempt == max_retries {
@@ -2008,11 +2063,10 @@ async fn api_upload_file(
                     continue;
                 }
 
-                if attempt < max_retries {
-                    let wait = crate::vpn_optimizer::backoff_ms(attempt, base_ms, max_ms);
-                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
-                }
+                // send_message allocates a new publication ID on every invocation.
+                // A lost acknowledgement may already have published this file.
                 last_err = err;
+                break;
             }
         }
     }
