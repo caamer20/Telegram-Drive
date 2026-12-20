@@ -96,6 +96,8 @@ pub struct VaultStatus {
 /// File encryption info for the frontend.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileEncryptionInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_identity: Option<String>,
     pub state: String,
     pub envelope_version: Option<u16>,
     pub profile_id: Option<String>,
@@ -347,13 +349,14 @@ pub async fn cmd_record_vault_activity(
 pub async fn cmd_stage_file_passphrase(
     mut passphrase: String,
     crypto_state: State<'_, CryptoState>,
-) -> Result<u64, String> {
+) -> Result<String, String> {
     if !crypto_state.get_features().core_available {
         passphrase.zeroize();
         return Err("[ENCRYPTION_BLOCKED] Per-file passphrases are not available".to_string());
     }
     let result = crypto_state
         .stage_prompt_secret(passphrase.as_bytes())
+        .map(|handle| handle.to_string())
         .map_err(|error| error.to_string());
     passphrase.zeroize();
     result
@@ -547,10 +550,23 @@ pub async fn cmd_get_file_encryption_info(
         .await
         .clone()
         .ok_or_else(|| "Client not connected".to_string())?;
-    account.validate_client(&client).await?;
-    let peer = crate::commands::utils::resolve_peer(&client, folder_id, &state.peer_cache).await?;
-    account.validate()?;
-    let messages = crate::commands::fs::mutation_messages(&client, &peer, &[message_id]).await?;
+    use crate::commands::flood::Operation;
+    state
+        .wait_for_operation(&account, Operation::General, "", false)
+        .await?;
+    let lookup = async {
+        account.validate_client(&client).await?;
+        let peer =
+            crate::commands::utils::resolve_peer(&client, folder_id, &state.peer_cache).await?;
+        account.validate()?;
+        let messages =
+            crate::commands::fs::mutation_messages(&client, &peer, &[message_id]).await?;
+        Ok((peer, messages))
+    }
+    .await;
+    let (peer, messages) = state
+        .finish_operation(&account, Operation::General, lookup)
+        .await?;
     account.validate()?;
     let message = messages
         .into_iter()
@@ -560,10 +576,13 @@ pub async fn cmd_get_file_encryption_info(
     let media = message
         .media()
         .ok_or_else(|| "No media in message".to_string())?;
+    let document_identity = crate::commands::fs::download_identity(message_id, &media);
     #[cfg(desktop)]
     if crate::multipart::kind(&message) == crate::multipart::Kind::Manifest {
         let scope = crate::multipart::Scope {
             account: &account,
+            telegram: state.inner(),
+            lookup: Operation::Download,
             client: &client,
             peer: &peer,
             folder: folder_id,
@@ -571,7 +590,7 @@ pub async fn cmd_get_file_encryption_info(
         let header = scope.manifest_header(&message).await?;
         account.validate()?;
         let Some(header) = header else {
-            return Ok(encryption_info_from_current_record(None, false));
+            return Ok(encryption_info_from_current_record(None, None, None));
         };
         let mode = crate::commands::fs::protection_mode_from_header(&header)?;
         let unlocked = mode != "passphrase"
@@ -585,6 +604,7 @@ pub async fn cmd_get_file_encryption_info(
                     && crypto_state.validate_session(id).is_ok()
             });
         return Ok(FileEncryptionInfo {
+            document_identity,
             state: if unlocked {
                 "encrypted_unlocked"
             } else {
@@ -598,41 +618,48 @@ pub async fn cmd_get_file_encryption_info(
             ciphertext_size: Some(crate::commands::utils::media_size(&media)),
         });
     }
-    let record = crate::commands::fs::resolve_remote_envelope(
+    let mut reader = crate::commands::fs::InventoryMetadataReader::new(
         &account,
         &client,
+        state.inner(),
         folder_id,
-        message_id,
-        &media,
-        message.text(),
-    )
-    .await?;
+        None,
+    );
+    let probe = reader.envelope(message_id, &media, message.text());
+    let record = tokio::time::timeout(crate::commands::fs::HEADER_PROBE_TIMEOUT, probe).await;
     account.validate()?;
-    Ok(encryption_info_from_current_record(
+    let record = record
+        .unwrap_or_else(|_| Err("Header probe timed out".into()))
+        .map_err(crate::commands::fs::header_access_error)?;
+    if record.is_none() {
+        return Ok(encryption_info_from_current_record(None, None, None));
+    }
+    let credential = crypto_state.current_credential().ok();
+    let result = encryption_info_from_current_record(
         record,
-        !crypto_state.is_locked(),
-    ))
+        credential.as_ref().map(|(_, key)| key),
+        document_identity,
+    );
+    account.validate()?;
+    if let Some((session, _)) = credential {
+        crypto_state.validate_session(session).map_err(|_| {
+            crate::error_codes::tagged(crate::error_codes::VAULT_LOCKED, "Refresh file access")
+        })?;
+    }
+    Ok(result)
 }
 
 fn encryption_info_from_current_record(
     record: Option<crate::crypto::registry::EncryptedFileRecord>,
-    vault_unlocked: bool,
+    vault_key: Option<&crate::crypto::secret::SecretKey>,
+    document_identity: Option<String>,
 ) -> FileEncryptionInfo {
     match record {
         Some(record) => FileEncryptionInfo {
-            state: if record.envelope_version != crate::crypto::policy::FORMAT_VERSION {
-                "encrypted_unsupported_version"
-            } else if vault_unlocked
-                && matches!(
-                    record.protection_mode.as_str(),
-                    "vault" | "vault_and_passphrase"
-                )
-            {
-                "encrypted_unlocked"
-            } else {
-                "encrypted_locked"
-            }
-            .into(),
+            document_identity,
+            state: crate::commands::fs::EnvelopeAccess::inspect(&record, vault_key)
+                .state
+                .into(),
             envelope_version: Some(record.envelope_version),
             profile_id: record.key_profile_id,
             protection_mode: Some(record.protection_mode),
@@ -640,6 +667,7 @@ fn encryption_info_from_current_record(
             ciphertext_size: Some(record.ciphertext_size),
         },
         None => FileEncryptionInfo {
+            document_identity: None,
             state: "plain".into(),
             envelope_version: None,
             profile_id: None,

@@ -426,7 +426,7 @@ pub async fn cmd_copy_multipart(
     source_folder_id: Option<i64>,
     target_folder_id: Option<i64>,
     message_id: i32,
-    prompt_handle: Option<u64>,
+    prompt_handle: Option<crate::crypto::prompt::PromptToken>,
 ) -> Result<i32, String> {
     cmd_manage_multipart(
         app,
@@ -447,7 +447,7 @@ pub async fn cmd_manage_multipart(
     source_folder_id: Option<i64>,
     target_folder_id: Option<i64>,
     message_id: i32,
-    prompt_handle: Option<u64>,
+    prompt_handle: Option<crate::crypto::prompt::PromptToken>,
     action: String,
 ) -> Result<i32, String> {
     let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -455,7 +455,7 @@ pub async fn cmd_manage_multipart(
     let _guard = MUTATION.lock().await;
     let state = app.state::<TelegramState>();
     let crypto = app.state::<CryptoState>();
-    let credentials = Credentials::capture(Some(&crypto), prompt_handle)?;
+    let credentials = Credentials::capture(Some(&crypto), prompt_handle.map(|token| token.0))?;
     let client = state
         .client
         .lock()
@@ -466,6 +466,8 @@ pub async fn cmd_manage_multipart(
     let peer = resolve_peer(&client, source_folder_id, &state.peer_cache).await?;
     let src = Scope {
         account: &account,
+        telegram: state.inner(),
+        lookup: crate::commands::flood::Operation::General,
         client: &client,
         peer: &peer,
         folder: source_folder_id,
@@ -487,6 +489,7 @@ pub async fn cmd_manage_multipart(
             let target = resolve_peer(&client, target_folder_id, &state.peer_cache).await?;
             let dst = Scope {
                 peer: &target,
+                lookup: crate::commands::flood::Operation::Upload(target_folder_id),
                 folder: target_folder_id,
                 ..src
             };

@@ -1715,5 +1715,30 @@
     "remove_secondary": "Permanenteng burahin ang naka-save na session na ito, ang mga lokal na database at ang vault? I-back up muna ang recovery bundle mo.",
     "remove_primary": "Alisin ang naka-save na session na ito? Mananatili sa device na ito ang mga database at vault.",
     "sign_out": "Mag-log out sa account na ito? Mananatili sa device na ito ang mga database at vault."
+  },
+  "transferLimits": {
+    "used": "Nagamit ngayong linggo",
+    "reserved": "Nakalaan",
+    "available": "Magagamit",
+    "reset": "Mare-reset sa {{date}}",
+    "quota": "Lumampas sa lingguhang quota",
+    "accounting": "Suriin ang talaan ng paggamit",
+    "media_wait": "Nilimitahan ng Telegram ang pagpapadala ng media",
+    "slow_mode": "Mabagal na mode sa chat na ito"
+  },
+  "recovery263": {
+    "newVault": "May bagong susi ang bagong vault. Kahit gamitin ulit ang lumang passphrase, hindi mabubuksan ang mga file ng dating vault.",
+    "found": "May mga naka-encrypt na file. Ibalik muna ang orihinal na vault.",
+    "credentialHelp": "Ang passphrase ng vault ay para sa vault na iyon. Para sa offline na pagbawi, gamitin ang passphrase ng file o ang orihinal na recovery bundle at ang recovery passphrase nito.",
+    "vaultMismatch": "Hindi ma-verify ng vault na ito ang file.",
+    "metadata": "Hindi mabasa ang metadata ng file",
+    "pending": "I-refresh ang folder at subukan ulit.",
+    "invalidCredential": "Suriin ang passphrase ng file o ang recovery bundle.",
+    "removeGroup": "Alisin lang ang grupo",
+    "removeGroupMessage": "Alisin ang “{{name}}”? Mananatili sa Telegram ang mga folder at file.",
+    "deleteChannel": "Burahin ang channel sa Telegram",
+    "deleteChannelMessage": "Permanenteng burahin sa Telegram ang “{{name}}” at lahat ng mensahe at file nito?",
+    "missingChannel": "Hindi nakita ang “{{name}}” sa Telegram. Alisin ang lokal na tala?",
+    "deleted": "Inalis ang “{{name}}”."
   }
 }

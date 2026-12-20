@@ -11,6 +11,8 @@ use std::{
 
 #[path = "native_e2e/archive_bounds.rs"]
 mod archive_bounds;
+#[path = "native_e2e/credential_transport.rs"]
+mod credential_transport;
 #[path = "native_e2e/encrypted_dav.rs"]
 mod encrypted_dav;
 #[path = "native_e2e/encrypted_moves.rs"]
@@ -2326,6 +2328,18 @@ fn connection_failures_retry_with_growing_waits_and_removed_transfers_expire() {
         .find(|job| job["id"] == "upload-3")
         .unwrap();
     assert!((46_200..=50_400).contains(&(flood["retryAt"].as_i64().unwrap() - now)));
+    // A cap on the upper endpoint must not lower the original safety margin.
+    // Exercise independently generated deadlines through the persisted queue.
+    for _ in 0..32 {
+        let row = app.ok(
+            json!({"command":"fail_transfer","id":"upload-3","error":"FLOOD_WAIT_42","now":now}),
+        );
+        let delay = row["retryAt"].as_i64().unwrap() - now;
+        assert!(
+            (46_200..=48_000).contains(&delay),
+            "unexpected delay {delay}"
+        );
+    }
 
     // A removed job cannot be recreated by a late update, but its tombstone
     // does not live forever.
@@ -6277,6 +6291,7 @@ fn configurable_weekly_quota_uses_the_saved_limit_and_releases_failed_transfer_h
     );
     let held = app.ok(json!({"command":"bandwidth_hold","bytes":65536,"upload":true}));
     assert_eq!(held["limit_bytes"], 131072);
+    assert_eq!(held["reserved_bytes"], 65536);
     assert_eq!(app.ok(json!({"command":"bandwidth_cancel"}))["up_bytes"], 0);
     app.ok(json!({"command":"bandwidth_hold","bytes":65536,"upload":true}));
     app.ok(json!({"command":"bandwidth_commit"}));

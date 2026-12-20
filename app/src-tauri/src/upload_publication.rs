@@ -197,7 +197,9 @@ pub(crate) async fn send(
     caption: String,
 ) -> Result<i32, String> {
     #[cfg(feature = "native-e2e")]
-    if let Some(result) = crate::native_e2e::upload_dedup::publish(&media, &caption) {
+    if let Some(result) = crate::native_e2e::flood_wait::send(&media, &caption)
+        .or_else(|| crate::native_e2e::upload_dedup::publish(&media, &caption))
+    {
         return result;
     }
     let Ok(id) = ATTEMPT.try_with(|attempt| attempt.id.get()) else {

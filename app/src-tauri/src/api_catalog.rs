@@ -126,6 +126,7 @@ pub fn file_from_message(message: &Message, folder_id: Option<i64>) -> Option<Ap
 pub(crate) async fn logical_file(
     account: &AccountGuard,
     client: &grammers_client::Client,
+    state: &TelegramState,
     message: &Message,
     folder_id: Option<i64>,
 ) -> Option<ApiFile> {
@@ -137,6 +138,7 @@ pub(crate) async fn logical_file(
     let file = crate::multipart::presentation::metadata(
         account,
         client,
+        state,
         folder_id,
         message,
         None,
@@ -522,7 +524,7 @@ pub async fn listing(
         .ok_or(CatalogError::NotConnected)?;
     let mut files = Vec::with_capacity(messages.rows.len());
     for message in messages.rows.iter() {
-        if let Some(row) = logical_file(account, &client, message, folder).await {
+        if let Some(row) = logical_file(account, &client, state, message, folder).await {
             files.push(row);
         }
     }

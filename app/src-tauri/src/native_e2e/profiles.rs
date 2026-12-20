@@ -217,6 +217,27 @@ impl Driver {
                 switch.await?;
                 Ok(json!({"upload":upload,"download":download,"status":status}))
             }
+            "group_delete" => {
+                crate::commands::folder_groups::cmd_delete_group(
+                    3,
+                    app.clone(),
+                    Some(text(&request, "owner")?.into()),
+                    app.state(),
+                )
+                .await?;
+                Ok(json!(true))
+            }
+            "folder_groups" => {
+                let rows = crate::commands::folder_groups::cmd_get_enriched_folders(
+                    app.clone(),
+                    app.state(),
+                )
+                .await?;
+                Ok(json!(rows
+                    .iter()
+                    .map(|row| (row.id, row.group_id))
+                    .collect::<Vec<_>>()))
+            }
             "list" => Ok(json!(auth::cmd_list_profiles(app).await?)),
             "logout" => Ok(json!(
                 auth::cmd_logout(app.clone(), app.state(), app.state()).await?

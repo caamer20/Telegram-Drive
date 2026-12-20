@@ -56,6 +56,26 @@ struct Remote {
     path: PathBuf,
     #[serde(skip)]
     fault: String,
+    #[serde(skip)]
+    reads: Vec<(&'static str, i32)>,
+}
+
+pub(crate) fn read_request(
+    stage: &'static str,
+    id: i32,
+) -> Result<(), grammers_mtsender::InvocationError> {
+    let Some(remote) = REMOTE.get() else {
+        return Ok(());
+    };
+    let mut remote = remote.lock().unwrap();
+    remote.reads.push((stage, id));
+    if matches!(
+        (remote.fault.as_str(), stage),
+        ("wait_reference", "lookup") | ("wait_probe", "probe") | ("wait_body", "body")
+    ) {
+        return Err(super::flood_wait::rpc("FLOOD_PREMIUM_WAIT_7200"));
+    }
+    Ok(())
 }
 impl Remote {
     fn file(&self, doc: i64) -> PathBuf {
@@ -157,6 +177,21 @@ pub(crate) fn read(peer: &Peer, message: &Message) -> Option<Result<Vec<u8>, Str
     })())
 }
 
+pub(crate) async fn after_acceptance() {
+    let path = {
+        let remote = REMOTE.get().unwrap().lock().unwrap();
+        if !matches!(
+            remote.fault.as_str(),
+            "cancel_after_accept" | "exit_after_accept"
+        ) {
+            return;
+        }
+        remote.path.join("accepted")
+    };
+    std::fs::write(path, b"accepted").unwrap();
+    std::future::pending::<()>().await;
+}
+
 pub(crate) fn publish(
     client: &Client,
     peer: &Peer,
@@ -171,6 +206,11 @@ pub(crate) fn publish(
         .ok_or("Missing fixture")?
         .lock()
         .map_err(error)?;
+    if (r.fault == "wait_part" && caption == "TDMP1_PART")
+        || (r.fault == "wait_manifest" && caption == "TDMP1")
+    {
+        return Err("SLOWMODE_WAIT_600".into());
+    }
     if random != 0 {
         if let Some(row) = r.rows.values().find(|row| row.random == random) {
             return Ok(row.message(client));
@@ -363,6 +403,13 @@ impl Driver {
             .transpose()?;
         let owner = Some("101".to_string());
         match action {
+            "read_events" => Ok(json!(std::mem::take(
+                &mut remote.lock().map_err(error)?.reads
+            ))),
+            "clock" => {
+                super::flood_wait::set_clock(request["now"].as_i64().ok_or("Expected clock")?);
+                Ok(json!(true))
+            }
             "encryption" => Ok(json!(
                 crate::crypto_commands::cmd_get_file_encryption_info(
                     app.clone(),
@@ -381,6 +428,8 @@ impl Driver {
             "download" => {
                 let revoke = request["revoke"].as_str();
                 let request = fs::DownloadFileRequest {
+                    expected_identity: None,
+                    expected_protection: request["expectedProtection"].as_str().map(str::to_owned),
                     owner_id: owner,
                     message_id: id,
                     folder_id: folder,
@@ -412,7 +461,17 @@ impl Driver {
                         result=&mut transfer=>return Err(format!("Transfer did not reach held read: {result:?}")),
                         _=async {while !reached.exists(){tokio::time::sleep(std::time::Duration::from_millis(20)).await;}}=>{}
                     }
-                    if revoke == "lock" {
+                    if revoke == "sibling_wait" {
+                        let owner = AccountGuard::open(&root, Some("101"))?;
+                        let wait = crate::commands::flood::Wait::from_error(
+                            &super::flood_wait::rpc("FLOOD_PREMIUM_WAIT_7200"),
+                        )
+                        .unwrap();
+                        app.state::<TelegramState>()
+                            .record_wait(&owner, crate::commands::flood::Operation::Download, wait)
+                            .await?;
+                        std::fs::remove_file(self.root.join("tdmp-hold")).map_err(error)?;
+                    } else if revoke == "lock" {
                         self.crypto.lock();
                     } else {
                         fs::cmd_cancel_transfer(
@@ -443,7 +502,7 @@ impl Driver {
                     vec![workspace::store::file_key(folder, id.into())],
                     dir,
                     request["consent"].as_bool(),
-                    prompt,
+                    prompt.map(Into::into),
                 )
                 .await?;
                 let verified = crate::file_export::cmd_verify_file_export(path.clone()).await?;
@@ -456,7 +515,7 @@ impl Driver {
                     folder,
                     target,
                     id,
-                    prompt
+                    prompt.map(Into::into)
                 )
                 .await?
             )),
@@ -551,12 +610,12 @@ impl Driver {
                     } else {
                         "standard"
                     });
-                let result = fs::cmd_upload_file(
+                let pending = fs::cmd_upload_file(
                     path,
                     folder,
                     request["id"].as_str().map(str::to_owned),
                     Some(mode.into()),
-                    prompt,
+                    prompt.map(Into::into),
                     Some(false),
                     None,
                     None,
@@ -568,8 +627,24 @@ impl Driver {
                     app.state(),
                     owner,
                     None,
-                )
-                .await?;
+                );
+                let result = if request["fault"] == "cancel_after_accept" {
+                    tokio::pin!(pending);
+                    let accepted = self.root.join("synthetic-telegram/accepted");
+                    tokio::select! {
+                        result=&mut pending => return Err(format!("Upload left before acceptance: {result:?}")),
+                        _=async {while !accepted.exists(){tokio::time::sleep(std::time::Duration::from_millis(10)).await;}}=>{}
+                    }
+                    fs::cmd_cancel_transfer(
+                        text(&request, "id")?.to_owned(),
+                        app.clone(),
+                        app.state(),
+                    )
+                    .await?;
+                    pending.await?
+                } else {
+                    pending.await?
+                };
                 Ok(json!(result.parse::<i32>().map_err(error)?))
             }
             "list" => Ok(json!(

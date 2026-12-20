@@ -555,6 +555,8 @@ impl Drop for UploadCancellation {
 }
 
 pub(super) struct UploadStreamSpec<'a> {
+    pub state: &'a crate::TelegramState,
+    pub folder: Option<i64>,
     pub total_bytes: u64,
     pub remote_name: String,
     pub checkpoint: Option<&'a ProtectedCheckpoint>,
@@ -571,6 +573,8 @@ pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
     traffic: crate::traffic::Traffic,
 ) -> Result<SentParts, String> {
     let UploadStreamSpec {
+        state,
+        folder,
         total_bytes,
         remote_name,
         checkpoint,
@@ -579,7 +583,12 @@ pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
         match resumable {
             Some(resumable) => {
                 let sink = crate::resumable_upload::PacedSink {
-                    sink: TelegramSink(client.clone()),
+                    sink: TelegramSink {
+                        client,
+                        state,
+                        account: &traffic.account,
+                        folder,
+                    },
                     traffic: traffic.clone(),
                 };
                 match resumable
@@ -608,7 +617,8 @@ pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
                 }
             }
             None => {
-                let mut reader = crate::traffic::Reader::new(reader, traffic.clone());
+                let mut reader =
+                    crate::traffic::Reader::new(reader, traffic.clone()).for_upload(state, folder);
                 #[cfg(feature = "native-e2e")]
                 if crate::native_e2e::upload_dedup::me().is_some() {
                     let file = crate::native_e2e::upload_dedup::transmit(
@@ -622,14 +632,19 @@ pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
                         resumed: false,
                     });
                 }
-                client
-                    .upload_stream(&mut reader, total_bytes as usize, remote_name)
-                    .await
-                    .map(|file| SentParts::Done {
-                        file,
-                        resumed: false,
-                    })
-                    .map_err(map_error)
+                TelegramSink {
+                    client,
+                    state,
+                    account: &traffic.account,
+                    folder,
+                }
+                .upload_stream(&mut reader, total_bytes as usize, remote_name)
+                .await
+                .map(|file| SentParts::Done {
+                    file,
+                    resumed: false,
+                })
+                .map_err(map_error)
             }
         }
     };

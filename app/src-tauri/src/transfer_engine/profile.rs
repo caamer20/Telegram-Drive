@@ -106,6 +106,10 @@ impl TransferEngine {
         tokens.clear();
         checkpoints.clear();
         *startup = None;
+        *self
+            .displayed_waits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.changes.notify_waiters();
         self.video_controls.notify_waiters();
         Ok(())

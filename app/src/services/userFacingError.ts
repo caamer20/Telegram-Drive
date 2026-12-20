@@ -5,7 +5,13 @@ const SAFE_ERROR_KEYS: Record<string, string> = {
   VAULT_LOCKED: 'settings.vault_is_locked',
   ENCRYPTED_SHARE_UNAVAILABLE: 'common.operation_failed',
   ENCRYPTED_PREVIEW_UNAVAILABLE: 'archive.failed_read',
-  WRONG_KEY_OR_CORRUPT: 'common.operation_failed',
+  WRONG_KEY_OR_CORRUPT: 'recovery263.vaultMismatch',
+  KEY_REQUIRED: 'activity.category_unlock',
+  ENCRYPTED_METADATA_INVALID: 'recovery263.metadata',
+  ENCRYPTED_HEADER_PENDING: 'recovery263.pending',
+  ENCRYPTED_HEADER_INVALID: 'activity.category_integrity',
+  DOCUMENT_CHANGED: 'activity.category_integrity',
+  ENCRYPTED_UNSUPPORTED_VERSION: 'protection_labels.newer_version',
 };
 
 function serializedError(error: unknown): string {
@@ -22,7 +28,8 @@ export function userFacingError(error: unknown, t: Translate): string {
   const code = raw.match(/^\[([A-Z0-9_]+)]/)?.[1];
   if (code && SAFE_ERROR_KEYS[code]) return t(SAFE_ERROR_KEYS[code]);
 
-  const floodWait = raw.match(/FLOOD_WAIT_?(\d+)/i)?.[1];
+  if (/^\[(?:KeyRequired|VaultLocked)\]/.test(raw)) return t('activity.category_unlock');
+  const floodWait = raw.match(/^(?:FLOOD_(?:PREMIUM_)?WAIT|SLOWMODE_WAIT)_(\d+)$/i)?.[1];
   if (floodWait) {
     return t('auth.flood_wait_msg', { seconds: Number(floodWait) });
   }

@@ -87,7 +87,7 @@ export function useFileUpload(
             if (protectionScopeRef.current === controller) protectionScopeRef.current = null;
         };
     }, [ownerId]);
-    const { confirm, promptSecret } = useConfirm();
+    const { confirm, promptSecret, credentialScope } = useConfirm();
     const [uploadQueue, setUploadQueue] = useState<QueueItem[]>([]);
     const [initialized, setInitialized] = useState(false);
     const [retryingFailed, setRetryingFailed] = useState(false);
@@ -530,6 +530,7 @@ export function useFileUpload(
         protectMetadata = settings.encryptionProtectMetadata,
     ): Promise<UploadProtectionIntent[] | null> => {
         requireCurrent();
+        const valid = credentialScope();
         const mode = requestedMode;
         const base: UploadProtectionIntent = {
             mode,
@@ -544,7 +545,7 @@ export function useFileUpload(
             message: t('settings.encryption_disclaimer_body'),
             variant: 'info',
         });
-        if (!accepted) return null;
+        if (!accepted || !valid()) return null;
         requireCurrent();
         // One masked request covers the whole batch; the value stays in memory
         // only long enough to stage a single-use token per file.
@@ -554,13 +555,14 @@ export function useFileUpload(
             confirmEntry: true,
             minBytes: 8,
         });
-        if (!passphrase) return null;
+        if (!passphrase || !valid()) return null;
         requireCurrent();
         try {
             const tokens = await Promise.all(
-                Array.from({ length: count }, () => invoke<number>('cmd_stage_file_passphrase', { passphrase })),
+                Array.from({ length: count }, () => invoke<string>('cmd_stage_file_passphrase', { passphrase })),
             );
             requireCurrent();
+            if (!valid()) return null;
             return tokens.map(promptToken => ({ ...base, promptToken }));
         } catch (error) {
             requireCurrent();
@@ -873,7 +875,7 @@ export function useFileUpload(
         retryingItemsRef.current.set(id, isCurrent);
         try {
             let protection = item.protection;
-            let promptToken: number | undefined;
+            let promptToken: string | undefined;
             if (protection?.mode === 'passphrase' || protection?.mode === 'vault_and_passphrase') {
                 const staged = await stageProtectionForFiles(1, protection.mode, failedOnly);
                 requireCurrent();
@@ -890,7 +892,7 @@ export function useFileUpload(
                     return result.retried ? 'queued' : 'skipped';
                 }
                 if (protection?.promptToken) {
-                    await supplyTransferPromptToken(id, protection.promptToken);
+                    await supplyTransferPromptToken(id, protection.promptToken, ownerId!);
                     requireCurrent();
                 }
                 await transferItemAction('retry', id, ownerId);

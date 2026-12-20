@@ -16,7 +16,11 @@ fn checkpoint(fixture: &Fixture) -> Value {
 }
 fn interrupt(fixture: &Fixture) -> Value {
     fixture.write("report.bin", vec![0x31; LARGE_UPLOAD_BYTES]);
-    settle(&fixture.path("report.bin"));
+    // Even an aged checkpoint must still refer to an older, settled source.
+    set_modified(
+        &fixture.path("report.bin"),
+        SystemTime::now() - Duration::from_secs(86_400),
+    );
     let mut app = Backend::start(&fixture.0);
     app.ok(json!({"command":"seed_account","owner":101}));
     app.ok(json!({"command":"vault_create","passphrase":"synthetic vault passphrase"}));
@@ -60,6 +64,32 @@ fn fresh(app: &mut Backend, fixture: &Fixture, previous: &Value) {
     app.ok(json!({"command":"upload_assemble","sink":"parts","fileId":result["fileId"],"totalParts":result["totalParts"],"destination":"result.tdenc"}));
     app.ok(json!({"command":"read_envelope","source":"result.tdenc","destination":"verified.bin"}));
     assert!(fixture.read("verified.bin") == fixture.read("report.bin"));
+}
+
+#[test]
+fn expired_protected_checkpoint_restarts_with_fresh_parts_on_an_unchanged_source() {
+    let fixture = Fixture::new();
+    let previous = interrupt(&fixture);
+    let query = json!({"command":"upload_session","source":"report.bin","protected":true});
+    // Age the disposable durable record, without advancing the scheduler's
+    // separate clock or changing the source, contents or proof.
+    let age_record = |seconds: i64| {
+        let created = previous["created_at"].as_i64().unwrap() - seconds;
+        sqlite::open(fixture.path("workspace/101/workspace.db")).unwrap()
+            .execute(format!("UPDATE workspace_records SET value=json_set(value,'$.created_at',{created},'$.updated_at',{created}) WHERE kind='upload-session-v1'"))
+            .unwrap();
+        let aged = checkpoint(&fixture);
+        assert_eq!(aged["source"], previous["source"]);
+        assert_eq!(aged["source_full_sha256"], previous["source_full_sha256"]);
+    };
+    age_record(11 * 3600);
+    let mut app = unlock(&fixture);
+    assert_eq!(app.ok(query.clone())["fileId"], previous["file_id"]);
+    app.stop();
+    age_record(12 * 3600 + 1);
+    let mut app = unlock(&fixture);
+    assert_eq!(app.ok(query), Value::Null);
+    fresh(&mut app, &fixture, &previous);
 }
 
 #[test]

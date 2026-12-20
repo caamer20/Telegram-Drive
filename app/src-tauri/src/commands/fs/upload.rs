@@ -170,7 +170,7 @@ pub async fn cmd_upload_file(
     folder_id: Option<i64>,
     transfer_id: Option<String>,
     protection_mode: Option<String>,
-    prompt_token: Option<u64>,
+    prompt_token: Option<crate::crypto::prompt::PromptToken>,
     protect_metadata: Option<bool>,
     video_upload_mode: Option<String>,
     video_filename_caption: Option<bool>,
@@ -192,7 +192,7 @@ pub async fn cmd_upload_file(
                 dedup_mode,
                 folder_id,
                 protection_mode,
-                prompt_token,
+                prompt_token: prompt_token.map(|token| token.0),
                 protect_metadata,
                 video_upload_mode,
                 video_filename_caption,
@@ -241,8 +241,12 @@ pub(crate) async fn upload_local_file(
         owner_id.as_deref(),
     )
     .await?;
-    crate::workspace::with_operation_account(&account, cmd_upload_file_owned(request, context))
-        .await
+    let operation = crate::commands::flood::Operation::Upload(request.options.folder_id);
+    let state = context.state.inner();
+    let result =
+        crate::workspace::with_operation_account(&account, cmd_upload_file_owned(request, context))
+            .await;
+    state.finish_operation(&account, operation, result).await
 }
 
 pub(super) async fn cmd_upload_file_inner(
@@ -364,7 +368,14 @@ pub(super) async fn cmd_upload_file_inner(
     }
     let client = client_opt.ok_or_else(|| "Client not connected".to_string())?;
     let respect = net_config.should_respect_flood_wait();
-    let ready = || state.wait_for_flood_cooldown(&transfer_account, &tid, respect);
+    let ready = || {
+        state.wait_for_operation(
+            &transfer_account,
+            crate::commands::flood::Operation::Upload(folder_id),
+            &tid,
+            respect,
+        )
+    };
     ready().await?;
     transfer_account.validate_client(&client).await?;
 
@@ -456,6 +467,8 @@ pub(super) async fn cmd_upload_file_inner(
             resumable.as_ref(),
             &mut reader,
             UploadStreamSpec {
+                state: &state,
+                folder: folder_id,
                 total_bytes: size,
                 remote_name: file_name.clone(),
                 checkpoint: None,
@@ -504,6 +517,9 @@ pub(super) async fn cmd_upload_file_inner(
                     &crate::desktop_video_upload::TelegramTransport {
                         client: &client,
                         peer: &peer,
+                        state: &state,
+                        account: &transfer_account,
+                        folder: folder_id,
                     },
                     crate::desktop_video_upload::VideoUploadContext {
                         account: &transfer_account,
@@ -536,7 +552,7 @@ pub(super) async fn cmd_upload_file_inner(
                     emit_upload_event(&app_handle, &tid, 100, size, size);
                     #[cfg(desktop)]
                     if !restarted && video_metadata.is_none() {
-                        Box::pin(source.index(&peer, posted_id, digest)).await;
+                        Box::pin(source.index(&peer, posted_id, digest, &state)).await;
                     }
                     #[cfg(not(desktop))]
                     crate::workspace::content_hash::index_publication(
@@ -551,7 +567,9 @@ pub(super) async fn cmd_upload_file_inner(
                 }
                 Err(err) => {
                     #[cfg(desktop)]
-                    if err == "Transfer cancelled"
+                    if err == crate::commands::flood::DEFERRED
+                        || err.starts_with("PERSISTENCE_ERROR:")
+                        || err == "Transfer cancelled"
                         || err.starts_with(crate::error_codes::ACCOUNT_CHANGED)
                         || err.starts_with("[VIDEO_SOURCE_CHANGED]")
                     {
@@ -568,11 +586,12 @@ pub(super) async fn cmd_upload_file_inner(
                         last_err = err;
                         break;
                     }
-                    if let Some(secs) = crate::commands::flood::seconds(&err) {
+                    if let Some(wait) = crate::commands::flood::Wait::parse(&err) {
                         wait_for_telegram_cooldown(
                             &app_handle,
                             "Upload",
-                            secs,
+                            folder_id,
+                            wait,
                             &transfer_account,
                             &tid,
                             attempt < max_retries,
@@ -701,7 +720,14 @@ async fn cmd_upload_file_encrypted(
     }
     let client = client_opt.ok_or_else(|| "Client not connected".to_string())?;
     let respect = net_config.should_respect_flood_wait();
-    let ready = || state.wait_for_flood_cooldown(&transfer_account, &tid, respect);
+    let ready = || {
+        state.wait_for_operation(
+            &transfer_account,
+            crate::commands::flood::Operation::Upload(folder_id),
+            &tid,
+            respect,
+        )
+    };
     ready().await?;
     transfer_account.validate_client(&client).await?;
 
@@ -794,6 +820,8 @@ async fn cmd_upload_file_encrypted(
             resumable.as_ref(),
             &mut encrypting_reader,
             UploadStreamSpec {
+                state: &state,
+                folder: folder_id,
                 total_bytes: ciphertext_size,
                 remote_name: remote_name.clone(),
                 checkpoint: checkpoint.as_ref(),
@@ -875,6 +903,13 @@ async fn cmd_upload_file_encrypted(
                             last_verified_at: None,
                         })
                     };
+                    let record = state
+                        .finish_operation(
+                            &transfer_account,
+                            crate::commands::flood::Operation::Upload(folder_id),
+                            record,
+                        )
+                        .await;
                     let registry_result = match record {
                         Ok(record) => {
                             let account = transfer_account.clone();
@@ -909,11 +944,12 @@ async fn cmd_upload_file_encrypted(
                         last_err = err;
                         break;
                     }
-                    if let Some(secs) = crate::commands::flood::seconds(&err) {
+                    if let Some(wait) = crate::commands::flood::Wait::parse(&err) {
                         wait_for_telegram_cooldown(
                             &app_handle,
                             "Protected upload",
-                            secs,
+                            folder_id,
+                            wait,
                             &transfer_account,
                             &tid,
                             attempt < max_retries,
@@ -957,7 +993,7 @@ pub async fn initiate_upload(
     folder_id: Option<i64>,
     transfer_id: Option<String>,
     protection_mode: Option<String>,
-    prompt_token: Option<u64>,
+    prompt_token: Option<crate::crypto::prompt::PromptToken>,
     protect_metadata: Option<bool>,
     video_upload_mode: Option<String>,
     video_filename_caption: Option<bool>,

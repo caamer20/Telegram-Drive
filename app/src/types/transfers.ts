@@ -15,7 +15,7 @@ export interface QueueItem {
   path: string;
   url?: string;
   folderId: number | null;
-  status: 'pending' | 'paused' | 'waiting_for_network' | 'downloading' | 'uploading' | 'success' | 'error' | 'cancelled' | 'waiting_for_unlock' | 'encrypting' | 'decrypting' | 'verifying';
+  status: 'pending' | 'paused' | 'waiting_for_network' | 'cooldown' | 'downloading' | 'uploading' | 'success' | 'error' | 'cancelled' | 'waiting_for_unlock' | 'encrypting' | 'decrypting' | 'verifying';
   error?: string;
   errorCategory?: import('../services/transferActivity').TransferErrorCategory | null;
   retryAt?: number;
@@ -53,6 +53,7 @@ export interface DropUploadResult {
 }
 
 export interface DownloadItem {
+  expectedIdentity?: string;
     ownerId?: string;
   id: string;
   /** Original queue creation time in milliseconds; absent on legacy entries. */
@@ -73,5 +74,5 @@ export interface DownloadItem {
   downloadOutcome?: DownloadOutcome;
   protectionMode?: 'vault' | 'passphrase' | 'vault_and_passphrase';
   /** In-memory only. Never persist this single-use credential handle. */
-  promptToken?: number;
+  promptToken?: string;
 }

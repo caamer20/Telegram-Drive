@@ -29,7 +29,6 @@ const AccessibilityFixtures = import.meta.env.DEV
 import { Toaster, toast } from "sonner";
 import { useTheme } from "./context/ThemeContext";
 import { CrashReportingConsent } from "./components/shared/CrashReportingConsent";
-import { TelegramCooldownBanner } from "./components/shared/TelegramCooldownBanner";
 const WhatsNewDialog = React.lazy(() => import("./components/shared/WhatsNewDialog").then(m => ({ default: m.WhatsNewDialog })));
 import { useSettings } from "./context/SettingsContext";
 import { useTranslation } from "react-i18next";
@@ -272,7 +271,6 @@ function AppContent() {
         onDismiss={dismissUpdate}
       />
       <Toaster theme={theme} position="bottom-center" />
-      <TelegramCooldownBanner />
       {persistenceStatus === 'error' && (
         <div className="fixed inset-x-4 top-4 z-[400] mx-auto flex max-w-xl items-center justify-between gap-3 rounded-lg border border-app-danger/30 bg-app-surface-raised px-4 py-3 text-sm text-app-text shadow-xl" role="alert">
           <span>{t('common.operation_failed')}</span>

@@ -110,7 +110,7 @@ where
     crate::db::with_connection(database, move |connection| {
         account.validate()?;
         crate::folder_layout::activate(connection, &root, account.owner)?;
-        edit(connection)
+        account.commit(|| edit(connection))
     })
     .await
 }
@@ -226,24 +226,28 @@ pub async fn cmd_delete_group(
 ) -> Result<(), String> {
     let database = db_pool.inner().clone();
     edit_layout(app, owner_id, database, move |conn| {
-        // Delete group
-        let mut stmt = conn
-            .prepare("DELETE FROM groups WHERE id = ?")
-            .map_err(|e| e.to_string())?;
-        stmt.bind((1, group_id as i64)).map_err(|e| e.to_string())?;
-        stmt.next().map_err(|e| e.to_string())?;
-
-        // Foreign key with SET NULL will automatically set group_id to NULL in folder_metadata,
-        // but we can also set it explicitly just in case.
-        let mut update_stmt = conn
-            .prepare("UPDATE folder_metadata SET group_id = NULL WHERE group_id = ?")
-            .map_err(|e| e.to_string())?;
-        update_stmt
-            .bind((1, group_id as i64))
-            .map_err(|e| e.to_string())?;
-        update_stmt.next().map_err(|e| e.to_string())?;
-
-        Ok(())
+        crate::db::transaction(conn, || {
+            // Explicitly unassign before removal, including legacy databases
+            // without foreign key enforcement. A stale request rolls back both.
+            let mut update = conn
+                .prepare("UPDATE folder_metadata SET group_id = NULL WHERE group_id = ?")
+                .map_err(|e| e.to_string())?;
+            update
+                .bind((1, i64::from(group_id)))
+                .map_err(|e| e.to_string())?;
+            update.next().map_err(|e| e.to_string())?;
+            let mut delete = conn
+                .prepare("DELETE FROM groups WHERE id = ?")
+                .map_err(|e| e.to_string())?;
+            delete
+                .bind((1, i64::from(group_id)))
+                .map_err(|e| e.to_string())?;
+            delete.next().map_err(|e| e.to_string())?;
+            if conn.change_count() != 1 {
+                return Err("The selected group no longer exists".into());
+            }
+            Ok(())
+        })
     })
     .await
 }

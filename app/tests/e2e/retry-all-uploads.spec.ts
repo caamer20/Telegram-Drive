@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { desktopFixture, nativeCalls } from './desktop-413-fixture';
+import { desktopFixture, expectNoCredentialPersistence, fullWidthHandles, nativeCalls } from './desktop-413-fixture';
 
 // Shipped App/providers; native transport is controlled. The matching native
 // process/SQLite journeys verify eligibility and durable retry separately.
@@ -125,6 +125,33 @@ for (const action of ['Pause', 'Cancel']) {
     expect((await states(page)).find((item: any) => item.id === 'first').status).toBe(action === 'Pause' ? 'paused' : 'cancelled');
   });
 }
+
+test('Retry all failed keeps full-width handles bound to their protected uploads without saving credentials', async ({ page }) => {
+  const failures = [
+    job('private-a', 'failed', { protectionMode: 'passphrase' }),
+    job('private-b', 'failed', { protectionMode: 'vault_and_passphrase', queuePosition: 1 }),
+  ];
+  await desktopFixture(page, {
+    transfers: failures, promptHandles: fullWidthHandles, vault: { exists: true, is_unlocked: true },
+  });
+  await openTransfers(page);
+  await retryAll(page).click();
+  const phrases = ['synthetic-retry-first', 'synthetic-retry-second'];
+  for (const phrase of phrases) {
+    await page.getByRole('dialog', { name: 'Keep your encryption credentials safe' })
+      .getByRole('button', { name: 'Confirm', exact: true }).click();
+    const secret = page.getByRole('dialog', { name: 'Encrypted with File Passphrase' });
+    const inputs = secret.locator('input[type=password]');
+    await expect(inputs).toHaveCount(2);
+    for (const input of await inputs.all()) await input.fill(phrase);
+    await secret.getByRole('button', { name: 'Confirm', exact: true }).click();
+  }
+  await expect(page.getByText('Queued: 2 · Skipped: 0 · Failed: 0 · Not attempted: 0', { exact: true })).toBeVisible();
+  const retries = (await nativeCalls(page, command)).map((call: any) => call.args);
+  expect(retries).toEqual(failures.map(({ id }, index) => ({ id, ownerId: '101', promptToken: fullWidthHandles[index] })));
+  expect(await nativeCalls(page, 'cmd_stage_file_passphrase')).toHaveLength(2);
+  await expectNoCredentialPersistence(page, [...phrases, ...fullWidthHandles]);
+});
 
 test('protected retries receive fresh per-file tokens and cancellation stops remaining prompts', async ({ page }) => {
   await desktopFixture(page, { transfers: [job('secret-a', 'failed', { protectionMode: 'passphrase', protectMetadata: true }), job('secret-b', 'failed', { protectionMode: 'vault_and_passphrase' }), job('secret-c', 'failed', { protectionMode: 'passphrase' }), job('later')] }); await openTransfers(page);

@@ -245,6 +245,10 @@ impl TdmpManifest {
 #[derive(Clone, Copy)]
 pub(crate) struct Scope<'a> {
     pub account: &'a AccountGuard,
+    pub telegram: &'a crate::TelegramState,
+    /// Reference lookups follow the initiating operation. Reading any
+    /// actual document bytes always needs the download allowance.
+    pub lookup: crate::commands::flood::Operation,
     pub client: &'a Client,
     pub peer: &'a Peer,
     pub folder: Option<i64>,

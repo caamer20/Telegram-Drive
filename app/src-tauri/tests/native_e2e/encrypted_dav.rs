@@ -3,6 +3,151 @@ use serde_json::json;
 use std::{fs, time::Duration};
 
 const PASS: &str = "synthetic WebDAV vault passphrase";
+
+async fn put(client: &reqwest::Client, root: &str, folder: &str) -> u16 {
+    client
+        .put(format!("{root}/{folder}/new.bin"))
+        .body("staged payload")
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+fn wait_drive() -> (Fixture, Backend, reqwest::Client, String) {
+    let (fixture, mut app, _, mut seed) = encrypted_drive();
+    seed["folders"] = json!([{"id":null,"name":"Saved Messages"},{"id":10,"name":"Other"}]);
+    app.ok(seed);
+    let token = "d".repeat(64);
+    let start = json!({"command":"start_webdav","token":token,"writeEnabled":true,
+        "catalogFixture":true,"encryptedFixture":true,"exposeUnlockedEncrypted":true});
+    let root = format!("{}/dav/{token}", app.ok(start)["url"].as_str().unwrap());
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .no_proxy()
+        .build()
+        .unwrap();
+    (fixture, app, client, root)
+}
+
+const DAV_CLOCK: i64 = 1_900_000_000_000;
+const SAVED: &str = "Saved%20Messages";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webdav_put_honors_media_wait_without_replaying_the_part_or_blocking_reads() {
+    let (fixture, mut app, client, root) = wait_drive();
+    app.ok(json!({"command":"dav_wait","now":DAV_CLOCK,"stage":"part","error":"FLOOD_PREMIUM_WAIT_7400"}));
+    assert_eq!(put(&client, &root, SAVED).await, 502);
+    let snapshot = app.ok(json!({"command":"dav_wait"}));
+    assert_eq!(
+        snapshot["calls"],
+        json!([["peer", DAV_CLOCK], ["part", DAV_CLOCK]])
+    );
+    assert_eq!(snapshot["sent"], 0);
+    let until = snapshot["waits"]["upload"].as_i64().unwrap();
+    assert!(until >= DAV_CLOCK + 7_400_000);
+    app.ok(json!({"command":"dav_wait","now":until-1}));
+    assert_eq!(put(&client, &root, "Other").await, 502);
+    assert_eq!(
+        app.ok(json!({"command":"dav_wait"}))["calls"],
+        snapshot["calls"]
+    );
+    let download = client
+        .get(format!("{root}/{SAVED}/private-e2e-document.bin"))
+        .header("Range", "bytes=0-5")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), 206);
+    assert_eq!(&download.bytes().await.unwrap()[..], &[0, 1, 2, 3, 4, 5]);
+    app.ok(json!({"command":"dav_wait","now":until}));
+    assert_eq!(put(&client, &root, SAVED).await, 201);
+    assert_eq!(app.ok(json!({"command":"dav_wait"}))["sent"], 1);
+    app.stop();
+    assert_eq!(
+        fs::read_dir(fixture.path("webdav-staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webdav_put_limits_slow_mode_to_the_destination_and_never_replays_an_uncertain_send() {
+    let (_fixture, mut app, client, root) = wait_drive();
+    app.ok(
+        json!({"command":"dav_wait","now":DAV_CLOCK,"stage":"send","error":"SLOWMODE_WAIT_105"}),
+    );
+    assert_eq!(put(&client, &root, SAVED).await, 502);
+    let snapshot = app.ok(json!({"command":"dav_wait"}));
+    assert_eq!(snapshot["calls"].as_array().unwrap().len(), 3);
+    let until = snapshot["waits"]["saved"].as_i64().unwrap();
+    assert!(until >= DAV_CLOCK + 105_000);
+    // A rejected send invalidates this folder. Supply the next complete
+    // remote listing so a subsequent PUT can reconcile the destination.
+    app.ok(json!({"command":"api_seed_catalog","folders":[
+        {"id":null,"name":"Saved Messages"},{"id":10,"name":"Other"}
+    ],"files":[]}));
+    assert_eq!(put(&client, &root, SAVED).await, 502);
+    assert_eq!(
+        app.ok(json!({"command":"dav_wait"}))["calls"],
+        snapshot["calls"]
+    );
+    assert_eq!(put(&client, &root, "Other").await, 201);
+    app.ok(json!({"command":"dav_wait","now":until,"stage":"send","error":"dropped"}));
+    assert_eq!(put(&client, &root, SAVED).await, 502);
+    let snapshot = app.ok(json!({"command":"dav_wait"}));
+    assert_eq!(snapshot["sent"], 1);
+    assert_eq!(snapshot["calls"].as_array().unwrap().len(), 9, "{snapshot}");
+    assert_eq!(snapshot["calls"][8], json!(["send", until]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webdav_download_wait_blocks_new_remote_gets_but_permits_a_put() {
+    let (_fixture, mut app, client, root) = wait_drive();
+    let folder = format!("{root}/{SAVED}/");
+    assert_eq!(dav_propfind(&client, &folder).await.0, 207);
+    app.ok(json!({"command":"dav_wait","now":DAV_CLOCK,"stage":"get","error":"FLOOD_PREMIUM_WAIT_7444"}));
+    let get = || {
+        client
+            .get(format!("{folder}private-e2e-document.bin"))
+            .header("Range", "bytes=0-5")
+            .send()
+    };
+    assert_eq!(get().await.unwrap().status(), 502);
+    let snapshot = app.ok(json!({"command":"dav_wait"}));
+    let until = snapshot["waits"]["download"].as_i64().unwrap();
+    assert!(until >= DAV_CLOCK + 7_444_000);
+    assert_eq!(get().await.unwrap().status(), 502);
+    assert_eq!(put(&client, &root, "Other").await, 201);
+    app.ok(json!({"command":"dav_wait","now":until}));
+    assert_eq!(get().await.unwrap().status(), 206);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webdav_peer_wait_survives_a_server_restart_and_defers_the_whole_account() {
+    let (_fixture, mut app, client, root) = wait_drive();
+    app.ok(json!({"command":"dav_wait","now":DAV_CLOCK,"stage":"peer","error":"FLOOD_WAIT_99999"}));
+    assert_eq!(put(&client, &root, SAVED).await, 502);
+    let snapshot = app.ok(json!({"command":"dav_wait"}));
+    assert_eq!(snapshot["calls"], json!([["peer", DAV_CLOCK]]));
+    let until = snapshot["waits"]["account"].as_i64().unwrap();
+    assert!(until >= DAV_CLOCK + 99_999_000);
+    let token = "e".repeat(64);
+    let url = app.ok(
+        json!({"command":"start_webdav","token":token,"writeEnabled":true,
+        "catalogFixture":true,"encryptedFixture":true}),
+    );
+    let root = format!("{}/dav/{token}", url["url"].as_str().unwrap());
+    assert_eq!(put(&client, &root, "Other").await, 502);
+    assert_eq!(
+        app.ok(json!({"command":"dav_wait"}))["calls"],
+        snapshot["calls"]
+    );
+    app.ok(json!({"command":"dav_wait","now":until}));
+    assert_eq!(put(&client, &root, "Other").await, 201);
+}
 fn encrypted_drive() -> (Fixture, Backend, Vec<u8>, serde_json::Value) {
     let fixture = Fixture::new();
     fixture.write(".integration-home", b"");

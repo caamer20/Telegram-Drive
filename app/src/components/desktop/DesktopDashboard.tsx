@@ -41,6 +41,7 @@ import { Files } from 'lucide-react';
 import { useTelegramConnection } from '../../hooks/useTelegramConnection';
 import { useFileOperations } from '../../hooks/useFileOperations';
 import { useFileUpload } from '../../hooks/useFileUpload';
+import { TelegramCooldownBanner } from '../shared/TelegramCooldownBanner';
 import { useFileDownload } from '../../hooks/useFileDownload';
 import { useFileSharing } from '../../hooks/useFileSharing';
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts';
@@ -83,7 +84,11 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
     const [workspaceInitialTab, setWorkspaceInitialTab] = useState<WorkspaceHubTab>('library');
     const [workspaceInitialQuery, setWorkspaceInitialQuery] = useState('');
     useEffect(() => {
-        const organize = (event: Event) => setWorkspaceKeys((event as CustomEvent<{ keys: string[] }>).detail.keys);
+        const organize = (event: Event) => {
+            setWorkspaceInitialTab('library');
+            setWorkspaceInitialQuery('');
+            setWorkspaceKeys((event as CustomEvent<{ keys: string[] }>).detail.keys);
+        };
         window.addEventListener(ORGANIZE_FILES_EVENT, organize);
         return () => window.removeEventListener(ORGANIZE_FILES_EVENT, organize);
     }, []);
@@ -186,9 +191,11 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
     }, [accountId, activeFolderId, activeSmartView, queryClient]);
     useEffect(() => {
         let disposed = false;
-        let stop: (() => void) | undefined;
-        void listen('vault-locked', () => {
+        let revision = 0;
+        const refreshAccess = () => {
             if (disposed) return;
+            const request = ++revision;
+            clearImageMemoryCaches();
             fileLoadScopeRef.current.generation++;
             fileLoadSequenceRef.current++;
             const keepPlain = (file: TelegramFile | null) => file?.encryption_state === 'encrypted_unlocked' ? null : file;
@@ -202,14 +209,19 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             setMoveRequest(null);
             setFolderSyncProgress({ active: false, count: 0 });
             void queryClient.cancelQueries({ queryKey: ['files'] }).then(() => {
-                if (disposed) return;
+                if (disposed || revision !== request) return;
                 queryClient.setQueriesData<TelegramFile[]>({ queryKey: ['files'] }, files =>
                     files?.filter(file => file.encryption_state !== 'encrypted_unlocked'));
                 void queryClient.invalidateQueries({ queryKey: ['files'] });
             });
-        }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
-        return () => { disposed = true; stop?.(); };
-    }, [queryClient]);
+        };
+        // Import can replace an already unlocked vault. The boolean alone cannot detect that.
+        const listeners = ['vault-locked', 'vault-unlocked'].map(event => listen(event, refreshAccess));
+        return () => {
+            disposed = true;
+            listeners.forEach(listener => void listener.then(stop => stop()));
+        };
+    }, [accountId, queryClient]);
     const [cardScale, setCardScale] = useState(1.0);
     const sortField: SortField = settings.fileSortField;
     const sortDirection: SortDirection = settings.fileSortDirection;
@@ -361,9 +373,10 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         }
     }, [accountId, activeFolderId, activeSmartView, handleSyncFolders, queryClient]);
 
-    const { data: bandwidth } = useQuery({
+    const { data: bandwidth, isError: accountingUnavailable } = useQuery({
         queryKey: ['bandwidth'],
         queryFn: () => invoke<BandwidthStats>('cmd_get_bandwidth'),
+        retry: false,
         refetchInterval: 5000,
         enabled: !!store
     });
@@ -420,7 +433,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             || localPreview || showSettings || showMoveModal || shareFile || showRemoteUpload || showHelp
             || showShortcuts || showFirstFileGuide || renameFolder || renameFileTarget || bulkShareLinks || bulkShareLoading
             || internalDrag || selectedIds.length || workspaceKeys !== null || searchTerm
-            || uploadQueue.some(item => ['pending', 'uploading', 'downloading', 'encrypting', 'verifying'].includes(item.status))
+            || uploadQueue.some(item => ['pending', 'cooldown', 'uploading', 'downloading', 'encrypting', 'verifying'].includes(item.status))
             || downloadQueue.some(item => ['pending', 'cooldown', 'downloading', 'decrypting', 'verifying'].includes(item.status))),
         setSupporterOfferTrigger,
     );
@@ -964,6 +977,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         >
             <div className="desktop-shell relative flex h-screen w-full overflow-hidden bg-app-canvas">
                 <SyncDashboard />
+                {accountId && <TelegramCooldownBanner key={accountId} ownerId={accountId} uploads={uploadQueue} downloads={downloadQueue} />}
 
             <ExternalDropBlocker
                 currentFolderName={currentViewName}
@@ -1063,7 +1077,8 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 isConnected={isConnected}
                 onSync={() => void handleManualSync()}
                 onLogout={handleLogout}
-                bandwidth={bandwidth || null}
+                bandwidth={accountingUnavailable ? null : bandwidth ?? null}
+                accountingUnavailable={accountingUnavailable}
                 onAssignFolderToGroup={handleAssignFolderToGroup}
                 onCreateGroup={handleCreateGroup}
                 onUpdateGroup={handleUpdateGroup}
@@ -1134,7 +1149,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                     activeFolderId={activeFolderId}
                     onFileClick={handleFileClick}
                     onDelete={handleDelete}
-                    onDownload={(file) => queueDownload(file.id, file.name, sourceFolder(file, activeFolderId), file.size)}
+                    onDownload={(file) => queueDownload(file.id, file.name, sourceFolder(file, activeFolderId), file.size, file.encryption_state ?? file.encryption?.state)}
                     onPreview={handlePreview}
                     onManualUpload={handleManualUpload}
                     onFolderUpload={handleFolderUpload}
@@ -1163,7 +1178,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 <LazyFeatureBoundary key={`preview:${previewFileKey(previewFile)}`}>
                     <LazyPreviewModal
                         file={previewFile}
-                        onDownload={() => queueDownload(previewFile.id, previewFile.name, sourceFolder(previewFile, activeFolderId), previewFile.size)}
+                        onDownload={() => queueDownload(previewFile.id, previewFile.name, sourceFolder(previewFile, activeFolderId), previewFile.size, previewFile.encryption_state ?? previewFile.encryption?.state)}
                         activeFolderId={sourceFolder(previewFile, activeFolderId)}
                         localPath={localPreview?.key === previewFileKey(previewFile) ? localPreview.path : undefined}
                         onClose={() => setPreviewFile(null)}
@@ -1199,6 +1214,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 <LazyFeatureBoundary nonModal>
                     <LazyTransferCenter
                         openRequest={transferCenterOpenRequest}
+                        strictOrder={settings.strictUploadOrder}
                         uploads={uploadQueue}
                         downloads={downloadQueue}
                         folders={folders}
@@ -1277,7 +1293,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
 
             <DesktopAdBanner
                 suppressed={
-                    uploadQueue.some(item => ['pending', 'uploading', 'downloading', 'encrypting', 'verifying'].includes(item.status))
+                    uploadQueue.some(item => ['pending', 'cooldown', 'uploading', 'downloading', 'encrypting', 'verifying'].includes(item.status))
                     || downloadQueue.some(item => ['pending', 'cooldown', 'downloading', 'decrypting', 'verifying'].includes(item.status))
                     || Boolean(previewFile || playingFile || pdfFile || archiveViewFile || showSettings || showMoveModal || shareFile || showRemoteUpload || showHelp || supporterOfferTrigger || !settings.driveTourSeen)
                 }

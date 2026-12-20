@@ -1715,5 +1715,30 @@
     "remove_secondary": "Diese gespeicherte Sitzung, die lokalen Datenbanken und den Tresor endgültig löschen? Sichern Sie zuerst Ihr Wiederherstellungspaket.",
     "remove_primary": "Diese gespeicherte Sitzung entfernen? Die Datenbanken und der Tresor bleiben auf diesem Gerät.",
     "sign_out": "Von diesem Konto abmelden? Die Datenbanken und der Tresor bleiben auf diesem Gerät."
+  },
+  "transferLimits": {
+    "used": "Diese Woche verbraucht",
+    "reserved": "Reserviert",
+    "available": "Verfügbar",
+    "reset": "Zurücksetzung am {{date}}",
+    "quota": "Wochenlimit überschritten",
+    "accounting": "Datenverbrauch prüfen",
+    "media_wait": "Telegram begrenzt Medienübertragungen",
+    "slow_mode": "Langsamer Modus in diesem Chat"
+  },
+  "recovery263": {
+    "newVault": "Ein neuer Tresor hat einen neuen Schlüssel. Die alte Passphrase öffnet damit keine früheren Tresordateien.",
+    "found": "Verschlüsselte Dateien gefunden. Stellen Sie zuerst den ursprünglichen Tresor wieder her.",
+    "credentialHelp": "Die Tresorpassphrase öffnet den zugehörigen Tresor. Nutzen Sie offline die Dateipassphrase oder das ursprüngliche Wiederherstellungspaket mit seiner Wiederherstellungspassphrase.",
+    "vaultMismatch": "Dieser Tresor konnte die Datei nicht prüfen.",
+    "metadata": "Dateimetadaten nicht lesbar",
+    "pending": "Ordner aktualisieren und erneut versuchen.",
+    "invalidCredential": "Dateipassphrase oder Wiederherstellungspaket prüfen.",
+    "removeGroup": "Nur Gruppe entfernen",
+    "removeGroupMessage": "„{{name}}“ entfernen? Ordner und Dateien bleiben in Telegram.",
+    "deleteChannel": "Telegram-Kanal löschen",
+    "deleteChannelMessage": "„{{name}}“ mit allen Nachrichten und Dateien in Telegram endgültig löschen?",
+    "missingChannel": "„{{name}}“ wurde in Telegram nicht gefunden. Lokalen Eintrag entfernen?",
+    "deleted": "„{{name}}“ entfernt."
   }
 }

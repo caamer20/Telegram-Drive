@@ -1,3 +1,4 @@
+import { RetryTime } from '../../shared/RetryTime';
 import { transferError } from '../../../services/transferError';
 import { useEffect, useMemo, useState } from 'react';
 import { RetryFailedUploadsButton } from '../../shared/RetryFailedUploadsButton';
@@ -12,6 +13,7 @@ import { stopControlShortcuts } from './useTopBarController';
 
 interface TransferCenterProps {
   openRequest?: number;
+  strictOrder?: boolean;
   uploads: QueueItem[];
   downloads: DownloadItem[];
   folders?: TelegramFolder[];
@@ -151,9 +153,11 @@ function TransferRow({
         <div className="min-w-0 flex-1">
           <p className="truncate text-ui font-medium text-app-text" title={name}>{name}</p>
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            <Badge tone={isSkipped(item) ? 'neutral' : statusTone(item.status)}>{t(isSkipped(item) ? 'downloadCollision.skipped' : statusKey(item.status))}</Badge>
+            <Badge tone={isSkipped(item) ? 'neutral' : statusTone(item.status)}>{t(isSkipped(item) ? 'downloadCollision.skipped' : statusKey(item.status === 'cooldown' && item.errorCategory === 'network' ? 'waiting_for_network' : item.status))}</Badge>
             {speed && <span className="text-metadata tabular-nums text-app-text-secondary">{speed}/s</span>}
           </div>
+          {'orderBlocked' in item && item.orderBlocked === true && <p className="text-metadata text-app-text-secondary">{t('settings.strict_upload_order')} · {t('settings.strict_upload_order_desc')}</p>}
+          {item.status === 'cooldown' && item.retryAt && <p className="text-metadata text-app-text-secondary"><RetryTime at={item.retryAt} /></p>}
           {(item.error || item.errorCategory) && <p className="mt-1 break-words text-metadata text-app-danger" role={item.status === 'error' ? 'alert' : 'status'}>{transferError(item, t)}</p>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -234,6 +238,7 @@ function TransferQueueSection({
 
 export function TransferCenter({
   openRequest = 0,
+  strictOrder,
   uploads,
   downloads,
   folders = [],
@@ -255,7 +260,14 @@ export function TransferCenter({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(true);
   const [sortOrder, setSortOrder] = useState<TransferSortOrder>('oldest');
-  const sortedUploads = useMemo(() => sortTransfers(uploads, sortOrder), [uploads, sortOrder]);
+  const sortedUploads = useMemo(() => {
+    if (!strictOrder) return sortTransfers(uploads, sortOrder);
+    const head = uploads.filter(item => !['success', 'cancelled'].includes(item.status))
+      .sort((a,b) => (a.queuePosition ?? Infinity) - (b.queuePosition ?? Infinity))[0];
+    const blocked = head && ['cooldown','paused','error','waiting_for_unlock','waiting_for_network'].includes(head.status);
+    return sortTransfers(uploads.map(item => blocked && item.status === 'pending'
+      ? { ...item, orderBlocked: true } : item), sortOrder);
+  }, [uploads, sortOrder, strictOrder]);
   const sortedDownloads = useMemo(() => sortTransfers(downloads, sortOrder), [downloads, sortOrder]);
   useEffect(() => {
     if (openRequest > 0) setExpanded(true);
@@ -280,8 +292,8 @@ export function TransferCenter({
     [t('activity.in_progress'), activeCount],
     [t('activity.attention'), attentionCount],
     [t('activity.status_paused'), pausedCount],
-    [t('activity.status_waiting_for_network'), items.filter(item => item.status === 'waiting_for_network').length],
-    [t('activity.status_cooldown'), downloads.filter(item => item.status === 'cooldown').length],
+    [t('activity.status_waiting_for_network'), items.filter(item => item.status === 'waiting_for_network' || (item.status === 'cooldown' && item.errorCategory === 'network')).length],
+    [t('activity.status_cooldown'), items.filter(item => item.status === 'cooldown' && item.errorCategory !== 'network').length],
     [t('activity.status_completed'), completedCount],
     [t('downloadCollision.skipped'), skippedCount],
     [t('activity.status_cancelled'), items.filter(item => item.status === 'cancelled').length],

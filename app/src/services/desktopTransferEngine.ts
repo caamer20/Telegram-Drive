@@ -31,6 +31,7 @@ export interface DesktopTransferJob {
     url?: string;
     folderId: number | null;
     messageId?: number;
+    expectedIdentity?: string;
     filename: string;
     savePath?: string;
     collisionPolicy?: DownloadCollisionPolicy;
@@ -48,6 +49,7 @@ export interface DesktopTransferJob {
     totalBytes: number;
     speedBytesPerSec: number;
     error?: string;
+    reason?: string;
     errorCategory?: import('./transferActivity').TransferErrorCategory | null;
     retryAt?: number;
     queuePosition: number;
@@ -65,11 +67,12 @@ interface DesktopTransferRequest {
     url?: string;
     folderId: number | null;
     messageId?: number;
+    expectedIdentity?: string;
     filename: string;
     savePath?: string;
     collisionPolicy?: DownloadCollisionPolicy;
     protectionMode?: string;
-    promptToken?: number;
+    promptToken?: string;
     protectMetadata?: boolean;
     dedupMode?: UploadDedupMode;
     videoUploadMode?: VideoUploadMode;
@@ -82,7 +85,6 @@ interface DesktopTransferRequest {
 const uploadStatus = (status: TransferStatus): QueueItem['status'] => {
     if (status === 'completed') return 'success';
     if (status === 'failed') return 'error';
-    if (status === 'cooldown') return 'waiting_for_network';
     return status;
 };
 
@@ -126,6 +128,7 @@ export const transferJobToDownloadItem = (job: DesktopTransferJob): DownloadItem
     createdAt: job.createdAt,
     ownerId: job.ownerId ?? undefined,
     messageId: job.messageId || 0,
+    expectedIdentity: job.expectedIdentity,
     filename: job.filename,
     folderId: job.folderId,
     status: downloadStatus(job.status),
@@ -169,6 +172,7 @@ export const downloadItemToTransferRequest = (item: DownloadItem): DesktopTransf
     kind: 'download',
     folderId: item.folderId,
     messageId: item.messageId,
+    expectedIdentity: item.expectedIdentity,
     filename: item.filename,
     savePath: item.savePath,
     collisionPolicy: item.collisionPolicy ?? 'keep_both',
@@ -214,7 +218,7 @@ export async function transferItemAction(
 }
 
 /** Recheck strict failed-upload eligibility in the native mutation lock. */
-export async function retryFailedUpload(id: string, ownerId: string, promptToken?: number): Promise<{ job: DesktopTransferJob; retried: boolean }> {
+export async function retryFailedUpload(id: string, ownerId: string, promptToken?: string): Promise<{ job: DesktopTransferJob; retried: boolean }> {
     return invoke<{ job: DesktopTransferJob; retried: boolean }>('cmd_transfer_retry_failed_upload', { id, ownerId, promptToken });
 }
 
@@ -234,8 +238,8 @@ export async function clearTerminalTransfers(
     return invoke<string[]>('cmd_transfer_clear_terminal', { direction, includeFailedAndCancelled, ownerId });
 }
 
-export async function supplyTransferPromptToken(id: string, promptToken: number): Promise<void> {
-    await invoke('cmd_transfer_supply_prompt_token', { id, promptToken });
+export async function supplyTransferPromptToken(id: string, promptToken: string, ownerId: string): Promise<void> {
+    await invoke('cmd_transfer_supply_prompt_token', { id, promptToken, ownerId });
 }
 
 export async function listenToDesktopTransfers(

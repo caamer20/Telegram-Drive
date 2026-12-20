@@ -232,7 +232,7 @@ pub(super) async fn run(
                             None,
                             None,
                             Some(if protected { "passphrase" } else { "standard" }.into()),
-                            prompt,
+                            prompt.map(Into::into),
                             Some(true),
                             Some("file".into()),
                             None,
@@ -284,8 +284,13 @@ pub(super) async fn run(
         }
         Some("inspect") => {
             let mut files = Vec::new();
-            let mut reader =
-                crate::commands::fs::InventoryMetadataReader::new(&account, &client, None, None);
+            let mut reader = crate::commands::fs::InventoryMetadataReader::new(
+                &account,
+                &client,
+                state.inner(),
+                None,
+                None,
+            );
             for row in rows.iter().filter(|r| !r.is_null()) {
                 let msg = message(&client, row);
                 let entry = crate::api_catalog::file_from_message(&msg, None)

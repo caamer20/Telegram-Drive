@@ -56,3 +56,42 @@ for (const total of [500, 501]) {
     expect(body.transfers).toHaveLength(500);
   });
 }
+
+test('activity displays the effective wait and shares only recognized safe reasons', async ({page}) => {
+  const retryAt = Date.now() + 7200000;
+  const job = { ownerId:'101', direction:'upload', kind:'local_upload', protectionMode:'vault', filename:'secret-name', progress:10, updatedAt:Date.now() };
+  await desktopFixture(page, {activityJobs:[
+    {...job,id:'protected',status:'cooldown',retryAt,errorCategory:'rate_limit',reason:'media_wait'},
+    {...job,id:'another',status:'failed',errorCategory:'other',reason:'untrusted-private-reason',error:'secret-error'},
+  ]});
+  await page.goto('/');
+  await page.getByRole('button', { name:'Your library',exact:true }).click();
+  await page.getByRole('navigation',{name:'Library views'}).getByRole('button',{name:'Activity',exact:true}).click();
+  const item=page.locator('article').filter({hasText:'Next attempt'});
+  await expect(item.locator('time')).toBeVisible();
+  await page.getByRole('button',{name:'Preview diagnostic report'}).click();
+  const data=await page.getByRole('textbox',{name:'Diagnostic report preview'}).inputValue();
+  expect(JSON.parse(data).transfers[0]).toMatchObject({reason:'media_wait',retryAt});
+  expect(data).not.toMatch(/secret-|untrusted-private|ownerId/);
+});
+
+test('Activity gets a new file credential for a dual-mode download with a different vault', async ({page}) => {
+  await desktopFixture(page, {
+    encryptionReady:true, vaultState:'unlocked',
+    fileAccess:{state:'encrypted_key_missing',protection_mode:'vault_and_passphrase'},
+    activityJobs:[{id:'other-vault',ownerId:'101',status:'waiting_for_unlock',direction:'download',kind:'download',
+      protectionMode:'vault_and_passphrase',messageId:24,folderId:12,progress:0,updatedAt:1,filename:'secret sentinel'}],
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'Your library',exact:true}).click();
+  await page.getByRole('navigation',{name:'Library views'}).getByRole('button',{name:'Activity',exact:true}).click();
+  const item=page.locator('article').filter({hasText:'Protected'});
+  await item.getByRole('button',{name:'Retry this file',exact:true}).click();
+  const dialog = page.getByRole('dialog',{name:'Encrypted with File Passphrase'});
+  await dialog.locator('input[type=password]').fill('private fixture');
+  await dialog.getByRole('button',{name:'Confirm'}).click();
+  await expect.poll(async () => (await nativeCalls(page,'cmd_transfer_retry')).length).toBe(1);
+  expect((await nativeCalls(page,'cmd_get_file_encryption_info'))[0].args).toMatchObject({messageId:24,folderId:12,ownerId:'101'});
+  expect((await nativeCalls(page,'cmd_transfer_supply_prompt_token'))[0].args).toMatchObject({ownerId:'101',id:'other-vault',promptToken:expect.stringMatching(/^\d{16,20}$/)});
+  await expect(page.getByText('secret sentinel')).toHaveCount(0);
+});

@@ -25,6 +25,7 @@ pub(crate) fn require_ordinary(media: &Media, caption: &str) -> Result<(), Strin
 pub(crate) async fn metadata(
     account: &AccountGuard,
     client: &Client,
+    telegram: &crate::TelegramState,
     folder: Option<i64>,
     message: &Message,
     key: Option<&SecretKey>,
@@ -57,25 +58,36 @@ pub(crate) async fn metadata(
     }
     let scope = Scope {
         account,
+        telegram,
+        lookup: crate::commands::flood::Operation::Download,
         client,
         peer,
         folder,
     };
-    if let Ok(manifest) = scope.manifest(message, key, None).await {
-        file.file_ext = std::path::Path::new(&manifest.original_name)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(str::to_owned);
-        file.name = manifest.original_name;
-        file.size = manifest.total_plaintext_size;
-        file.mime_type = Some(manifest.mime_type);
-        file.encryption_state = if manifest.encrypted {
-            "encrypted_unlocked"
-        } else {
-            "plain"
+    match scope.manifest(message, key, None).await {
+        Ok(manifest) => {
+            file.file_ext = std::path::Path::new(&manifest.original_name)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_owned);
+            file.name = manifest.original_name;
+            file.size = manifest.total_plaintext_size;
+            file.mime_type = Some(manifest.mime_type);
+            file.encryption_state = if manifest.encrypted {
+                "encrypted_unlocked"
+            } else {
+                "plain"
+            }
+            .into();
+            file.part_count = Some(manifest.parts.len());
         }
-        .into();
-        file.part_count = Some(manifest.parts.len());
+        Err(error)
+            if error == crate::commands::flood::DEFERRED
+                || error.starts_with("PERSISTENCE_ERROR") =>
+        {
+            file.encryption_state = "encrypted_verifying".into();
+        }
+        Err(_) => {}
     }
     file
 }

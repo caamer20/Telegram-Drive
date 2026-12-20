@@ -1,5 +1,5 @@
 import i18n from '../i18n';
-import { useState, useEffect, useCallback, createContext, useContext, ReactNode } from 'react';
+import { useState, useRef, useEffect, useCallback, createContext, useContext, ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { type as osType } from '@tauri-apps/plugin-os';
 import { listen } from '@tauri-apps/api/event';
@@ -20,6 +20,7 @@ interface EncryptionContextType {
     capabilities: EncryptionCapabilities | null;
     settings: EncryptionSettings | null;
     vaultStatus: VaultStatus | null;
+    vaultRevision: number;
     inventory: CryptoInventory | null;
     capabilityState: EncryptionCapabilityState;
     capabilityError: string | null;
@@ -45,6 +46,7 @@ export function EncryptionProvider({ children }: { children: ReactNode }) {
     const { settings: appSettings, isLoaded: appSettingsLoaded } = useSettings();
     const [capabilities, setCapabilities] = useState<EncryptionCapabilities | null>(null);
     const [settings, setSettings] = useState<EncryptionSettings | null>(null);
+    const [vaultRevision, setVaultRevision] = useState(0);
     const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
     const [inventory, setInventory] = useState<CryptoInventory | null>(null);
     const [capabilityState, setCapabilityState] = useState<EncryptionCapabilityState>('loading');
@@ -77,20 +79,25 @@ export function EncryptionProvider({ children }: { children: ReactNode }) {
         }
     }, []);
 
+    const statusRequest = useRef(0);
     const refreshVaultStatus = useCallback(async () => {
+        const request = ++statusRequest.current;
         try {
             const status = await invoke<VaultStatus>('cmd_get_vault_status');
-            setVaultStatus(status);
+            if (statusRequest.current === request) setVaultStatus(status);
         } catch {
-            setVaultStatus(null);
+            if (statusRequest.current === request) setVaultStatus(null);
         }
     }, []);
 
+    const inventoryRequest = useRef(0);
     const refreshInventory = useCallback(async () => {
+        const request = ++inventoryRequest.current;
         try {
-            setInventory(await invoke<CryptoInventory>('cmd_get_crypto_inventory'));
+            const next = await invoke<CryptoInventory>('cmd_get_crypto_inventory');
+            if (inventoryRequest.current === request) setInventory(next);
         } catch {
-            setInventory(null);
+            if (inventoryRequest.current === request) setInventory(null);
         }
     }, []);
 
@@ -159,20 +166,19 @@ export function EncryptionProvider({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         let cancelled = false;
-        let unlisten: (() => void) | undefined;
-        listen('vault-locked', () => {
-            if (!cancelled) void refreshVaultStatus();
-        }).then(dispose => {
-            if (cancelled) dispose();
-            else unlisten = dispose;
-        }).catch(() => {
-            // Capability diagnostics surface backend mismatches elsewhere.
-        });
+        const listeners = ['vault-locked', 'vault-unlocked', 'account-switched'].map(event => listen(event, () => {
+            if (cancelled) return;
+            setVaultRevision(previous => previous + 1);
+            setVaultStatus(null);
+            setInventory(null);
+            void refreshVaultStatus();
+            void refreshInventory();
+        }));
         return () => {
             cancelled = true;
-            unlisten?.();
+            listeners.forEach(listener => void listener.then(stop => stop()).catch(() => {}));
         };
-    }, [refreshVaultStatus]);
+    }, [refreshVaultStatus, refreshInventory]);
 
     const unlockVault = useCallback(async (passphrase: string): Promise<number> => {
         const sessionId = await invoke<number>('cmd_unlock_vault', { passphrase });
@@ -244,6 +250,7 @@ export function EncryptionProvider({ children }: { children: ReactNode }) {
         capabilities,
         settings,
         vaultStatus,
+        vaultRevision,
         inventory,
         capabilityState,
         capabilityError,

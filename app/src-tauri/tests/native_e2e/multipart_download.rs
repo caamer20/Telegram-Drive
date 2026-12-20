@@ -7,6 +7,116 @@ use super::{
 fn cmd(action: &str, id: i32) -> Value {
     json!({"command":"multipart_fixture","action":action,"id":id})
 }
+
+const WAIT_START: i64 = 1_900_000_000_000;
+
+fn set_time(app: &mut Backend, offset: i64) {
+    app.ok(json!({"command":"multipart_fixture","action":"clock","now":WAIT_START+offset}));
+}
+
+#[test]
+fn multipart_wait_stops_manifest_probes_and_reference_batches_without_exposing_slices() {
+    for fault in ["wait_probe", "wait_reference"] {
+        let fixture = Fixture::new();
+        fixture.write("one.bin", synthetic_bytes(700 * 1024, 31));
+        fixture.write("two.bin", synthetic_bytes(700 * 1024, 43));
+        let (mut app, _) = prepare(&fixture);
+        set_time(&mut app, 0);
+        app.ok(json!({"command":"vault_create","passphrase":"synthetic vault password"}));
+        assert_eq!(app.ok(upload("one.bin", true)), 4);
+        assert_eq!(app.ok(upload("two.bin", true)), 8);
+        app.ok(cmd("read_events", 0));
+        let mut list = cmd("list", 0);
+        list["fault"] = json!(fault);
+        let reply = app.ok(list);
+        let rows = reply["files"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let events = app.ok(cmd("read_events", 0));
+        let expected_calls = if fault == "wait_probe" { 1 } else { 2 };
+        assert_eq!(
+            events.as_array().unwrap().len(),
+            expected_calls,
+            "{fault}: {events}"
+        );
+        for row in rows {
+            assert_eq!(row["encryption_state"], "encrypted_verifying");
+            assert_eq!(row["is_multipart"], true);
+            assert!(row["part_count"].is_null());
+            assert!(!row["name"].as_str().unwrap().contains(".bin"));
+        }
+        set_time(&mut app, 7_199_999);
+        assert_eq!(app.ok(cmd("list", 0))["files"].as_array().unwrap().len(), 2);
+        assert_eq!(app.ok(cmd("read_events", 0)), json!([]));
+        set_time(&mut app, 7_210_000);
+        let files = app.ok(cmd("list", 0))["files"].clone();
+        assert_eq!(files.as_array().unwrap().len(), 2);
+        assert!(files
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["encryption_state"] == "encrypted_unlocked"));
+    }
+}
+
+#[test]
+fn multipart_active_download_obeys_a_sibling_wait_before_issuing_any_more_slice_reads() {
+    let fixture = Fixture::new();
+    let bytes = synthetic_bytes(700 * 1024, 37);
+    fixture.write("one.bin", &bytes);
+    fixture.write("download.bin", b"original");
+    let (mut app, _) = prepare(&fixture);
+    set_time(&mut app, 0);
+    assert_eq!(app.ok(upload("one.bin", false)), 4);
+    app.ok(cmd("read_events", 0));
+    fixture.write("tdmp-hold", b"1");
+    let mut download = cmd("download", 4);
+    download["revoke"] = json!("sibling_wait");
+    let reply = app.request(download);
+    let reads = app.ok(cmd("read_events", 0));
+    assert_eq!(
+        reads.as_array().unwrap().last().unwrap(),
+        &json!(["body", 1]),
+        "{reads}"
+    );
+    assert_eq!(reply["ok"], false);
+    assert!(reply["error"]
+        .as_str()
+        .unwrap()
+        .contains("TELEGRAM_COOLDOWN"));
+    assert_eq!(fixture.read("download.bin"), b"original");
+    assert!(!std::fs::read_dir(&fixture.0)
+        .unwrap()
+        .flatten()
+        .any(|p| p.path().extension().is_some_and(|ext| ext == "tdpart")));
+    set_time(&mut app, 7_210_000);
+    app.ok(cmd("download", 4));
+    assert!(fixture.read("download.bin") == bytes);
+}
+
+#[test]
+fn multipart_body_rpc_wait_blocks_an_independent_manifest_read_until_the_deadline() {
+    let fixture = Fixture::new();
+    fixture.write("one.bin", synthetic_bytes(700 * 1024, 37));
+    let (mut app, _) = prepare(&fixture);
+    set_time(&mut app, 0);
+    assert_eq!(app.ok(upload("one.bin", false)), 4);
+    let mut download = cmd("download", 4);
+    download["fault"] = json!("wait_body");
+    let error = app.failure(download);
+    assert!(error.contains("TELEGRAM_COOLDOWN"), "{error}");
+    app.ok(cmd("read_events", 0));
+    assert_eq!(
+        app.ok(cmd("list", 0))["files"][0]["encryption_state"],
+        "encrypted_verifying"
+    );
+    assert_eq!(app.ok(cmd("read_events", 0)), json!([]));
+    assert!(!fixture.path("download.bin").exists());
+    set_time(&mut app, 7_210_000);
+    assert_eq!(
+        app.ok(cmd("list", 0))["files"][0]["encryption_state"],
+        "plain"
+    );
+}
 fn registrations(root: &Path) -> usize {
     let db = sqlite::open(root.join("workspace/101/workspace.db")).unwrap();
     let mut count = db

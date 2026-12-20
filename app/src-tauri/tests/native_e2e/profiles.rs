@@ -66,6 +66,36 @@ fn manifest(root: &Path) -> Value {
 }
 
 #[test]
+fn removing_a_group_requires_the_correct_account_and_keeps_the_folder_across_restart() {
+    let (fixture, _) = install_legacy();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(action("boot"));
+    assert_eq!(app.ok(action("folder_groups")), json!([[907, 3]]));
+    app.failure(targeted("group_delete", "202"));
+    assert_eq!(app.ok(action("folder_groups")), json!([[907, 3]]));
+    app.ok(targeted("group_delete", "101"));
+    assert_eq!(app.ok(action("folder_groups")), json!([[907, null]]));
+    app.stop();
+
+    let mut app = Backend::start(&fixture.0);
+    app.ok(action("boot"));
+    assert_eq!(app.ok(action("folder_groups")), json!([[907, null]]));
+    let state = app.ok(action("snapshot"));
+    assert_eq!(state["records"]["groups"], json!([]));
+    assert_eq!(
+        state["records"]["folder_metadata"],
+        json!(["Private folder"])
+    );
+    assert_eq!(
+        state["records"]["encrypted_files"],
+        json!(["historic.tdenc"])
+    );
+    // A stale confirmation cannot report success after another removal.
+    app.failure(targeted("group_delete", "101"));
+    assert_eq!(app.ok(action("folder_groups")), json!([[907, null]]));
+}
+
+#[test]
 fn profile_upgrade_adopts_legacy_paths_and_decrypts_existing_data_after_restart() {
     let (fixture, root) = install_legacy();
     let inodes = LEGACY.map(|f| fs::metadata(root.join(f)).unwrap().ino());

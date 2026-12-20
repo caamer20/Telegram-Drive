@@ -1,4 +1,5 @@
 import i18n from '../i18n';
+import { sanitizeDisplayName } from '../utils/displayName';
 import { useState, useEffect, useRef, useCallback, useContext } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { Store } from '@tauri-apps/plugin-store';
@@ -28,6 +29,9 @@ export function useTelegramConnection(onLogoutParent: () => void) {
         displayFolders(next);
     }, []);
     const [groups, setGroups] = useState<FolderGroup[]>([]);
+    const currentGroups = useRef(groups);
+    currentGroups.current = groups;
+    const confirmingRemoval = useRef(false);
     const [activeFolderId, setActiveFolderId] = useState<number | null>(null);
     const [store, setStore] = useState<Store | null>(null);
     const [isSyncing, setIsSyncing] = useState(false);
@@ -326,36 +330,41 @@ export function useTelegramConnection(onLogoutParent: () => void) {
     };
 
     const handleFolderDelete = async (folderId: number, folderName: string) => {
-        if (!isCurrent() || !await confirm({
-            title: "Delete Folder",
-            message: `Are you sure you want to delete "${folderName}"?\nThis will delete the channel on Telegram.`,
-            confirmText: i18n.t("files.delete"),
-            variant: 'danger'
-        })) return;
-
+        const stillSelected = () => isCurrent() && currentFolders.current.some(folder =>
+            folder.id === folderId && folder.name === folderName);
+        if (confirmingRemoval.current || !stillSelected()) return;
+        confirmingRemoval.current = true;
+        const name = sanitizeDisplayName(folderName);
         try {
-            if (!isCurrent()) return;
+            if (!await confirm({
+                title: t('recovery263.deleteChannel'),
+                message: t('recovery263.deleteChannelMessage', { name }),
+                confirmText: t('recovery263.deleteChannel'),
+                variant: 'danger',
+            }) || !stillSelected()) return;
             await invoke('cmd_delete_folder', { folderId, ownerId: folderSession.owner });
             if (!isCurrent()) return;
             await rememberFolders(currentFolders.current.filter(f => f.id !== folderId));
             if (isCurrent() && activeFolderId === folderId) await handleSetActiveFolderId(null);
-            if (isCurrent()) toast.success(`Folder "${folderName}" deleted.`);
+            if (isCurrent()) toast.success(t('recovery263.deleted', { name }));
         } catch (e: unknown) {
             if (!isCurrent()) return;
             if ((e instanceof Error ? e.message : e) === `Folder/Chat ${folderId} not found`) {
                 if (await confirm({
-                    title: "Folder Not Found",
-                    message: `Folder "${folderName}" not found on Telegram (it may have been deleted externally).\nRemove from this app?`,
-                    confirmText: "Remove",
-                    variant: 'info'
+                    title: t('accounts.remove'),
+                    message: t('recovery263.missingChannel', { name }),
+                    confirmText: t('accounts.remove'),
+                    variant: 'info',
                 })) {
-                    if (!isCurrent()) return;
+                    if (!stillSelected()) return;
                     await handleSyncFolders();
                     if (isCurrent() && activeFolderId === folderId && !currentFolders.current.some(f => f.id === folderId)) await handleSetActiveFolderId(null);
                 }
             } else {
                 toast.error(userFacingError(e, t));
             }
+        } finally {
+            confirmingRemoval.current = false;
         }
     };
 
@@ -439,14 +448,31 @@ export function useTelegramConnection(onLogoutParent: () => void) {
         }
     };
 
-    const handleDeleteGroup = async (groupId: number) => {
+    const handleDeleteGroup = async (selected: FolderGroup) => {
+        const stillSelected = () => isCurrent() && currentGroups.current.some(group =>
+            group.id === selected.id && group.name === selected.name);
+        if (confirmingRemoval.current || !stillSelected()) return false;
+        confirmingRemoval.current = true;
         try {
-            await invoke('cmd_delete_group', { groupId });
-            setGroups(prev => prev.filter(g => g.id !== groupId));
-            setFolders(prev => prev.map(f => f.group_id === groupId ? { ...f, group_id: null } : f));
-            toast.success("Group deleted.");
+            if (!await confirm({
+                title: t('recovery263.removeGroup'),
+                message: t('recovery263.removeGroupMessage', { name: sanitizeDisplayName(selected.name) }),
+                confirmText: t('recovery263.removeGroup'),
+                variant: 'danger',
+            }) || !stillSelected()) return false;
+            await invoke('cmd_delete_group', { groupId: selected.id, ownerId: folderSession.owner });
+            if (!isCurrent()) return false;
+            setGroups(prev => prev.filter(group => group.id !== selected.id));
+            await rememberFolders(currentFolders.current.map(folder =>
+                folder.group_id === selected.id ? { ...folder, group_id: null } : folder));
+            if (!isCurrent()) return false;
+            toast.success(t('recovery263.deleted', { name: sanitizeDisplayName(selected.name) }));
+            return true;
         } catch (e) {
-            toast.error(userFacingError(e, t));
+            if (isCurrent()) toast.error(userFacingError(e, t));
+            return false;
+        } finally {
+            confirmingRemoval.current = false;
         }
     };
 

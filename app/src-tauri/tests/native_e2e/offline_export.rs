@@ -372,10 +372,252 @@ fn offline_export_recovers_legacy_ciphertext_without_installing_a_vault_or_overw
     corrupt["destination"] = json!("failed.bin");
     app.failure(corrupt);
     assert!(!f.0.join("failed.bin").exists());
-    assert!(std::fs::read_dir(&f.0)
-        .unwrap()
-        .flatten()
-        .all(|e| !e.file_name().to_string_lossy().ends_with(".tdpart")));
+    assert_no_recovery_stage(&f);
+}
+
+fn assert_no_recovery_stage(fixture: &Fixture) {
+    for entry in std::fs::read_dir(&fixture.0).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        assert!(
+            !name.ends_with(".tdpart")
+                && !name.contains(".exporting")
+                && !name.ends_with(".td-sync-tmp")
+                && !name.ends_with(".removing"),
+            "unexpected unpublished recovery output"
+        );
+    }
+}
+
+#[test]
+fn offline_export_recovers_current_bundle_after_interruption_without_changing_an_existing_vault() {
+    let source = Fixture::new();
+    let original: Vec<u8> = (0..2_100_019).map(|i| (i % 251) as u8).collect();
+    source.write("original.bin", &original);
+    let mut app = Backend::start(&source.0);
+    app.ok(json!({"command":"vault_create","passphrase":"original fixture vault password"}));
+    app.ok(json!({"command":"fixture_encrypt","source":"original.bin","destination":"copy.tdenc"}));
+    app.ok(json!({"command":"vault_export","passphrase":"different fixture recovery password"}));
+    app.stop();
+
+    let target = Fixture::new();
+    let ciphertext = source.read("copy.tdenc");
+    let bundle = source.read("recovery.bundle");
+    target.write("copy.tdenc", &ciphertext);
+    target.write("old.bundle", &bundle);
+    let mut app = Backend::start(&target.0);
+    // Reusing the vault passphrase on a fresh installation cannot recreate the old key.
+    app.ok(json!({"command":"vault_create","passphrase":"original fixture vault password"}));
+    app.ok(json!({"command":"vault_export","passphrase":"different fixture recovery password"}));
+    let vault = target.read("crypto.vault");
+    let recover = json!({"command":"offline_recover_file","source":"copy.tdenc",
+        "destination":"restored.bin","bundle":"old.bundle","passphrase":"different fixture recovery password"});
+    let mut unrelated = recover.clone();
+    unrelated["bundle"] = json!("recovery.bundle");
+    assert!(app.failure(unrelated).contains("KEY_OR_PASSPHRASE_INVALID"));
+    let mut wrong_password = recover.clone();
+    wrong_password["passphrase"] = json!("original fixture vault password");
+    app.failure(wrong_password);
+    // A cut-off copy still contains complete chunks that can reach the staging file.
+    target.write("interrupted.tdenc", &ciphertext[..ciphertext.len() - 33]);
+    let mut interrupted = recover.clone();
+    interrupted["source"] = json!("interrupted.tdenc");
+    app.failure(interrupted);
+    assert!(!target.path("restored.bin").exists());
+    assert_no_recovery_stage(&target);
+    assert_eq!(target.read("crypto.vault"), vault);
+    app.stop();
+
+    let mut app = Backend::start(&target.0);
+    app.ok(recover.clone());
+    assert!(app.failure(recover).contains("DESTINATION_EXISTS"));
+    assert_eq!(target.read("restored.bin"), original);
+    assert_eq!(target.read("copy.tdenc"), ciphertext);
+    assert_eq!(target.read("old.bundle"), bundle);
+    assert_eq!(target.read("crypto.vault"), vault);
+    app.ok(json!({"command":"vault_unlock","passphrase":"original fixture vault password"}));
+}
+
+fn pause_signed_out_restore(
+    f: &Fixture,
+    phase: &str,
+    original: Option<&[u8]>,
+) -> (Backend, Value, PathBuf) {
+    let vectors = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-support/crypto-vectors");
+    for (vector, name) in [
+        ("v3.9.8-recovery.bin", "recovery.bin"),
+        ("v3.9.8-vault.bin", "crypto.vault"),
+    ] {
+        f.write(name, std::fs::read(vectors.join(vector)).unwrap());
+    }
+    if let Some(bytes) = original {
+        f.write("original.bin", bytes);
+        let mut app = Backend::start(&f.0);
+        app.ok(
+            json!({"command":"vault_unlock","passphrase":"public v3.9.8 vault fixture passphrase"}),
+        );
+        app.ok(
+            json!({"command":"fixture_encrypt","source":"original.bin","destination":"copy.tdenc"}),
+        );
+        app.stop();
+    } else {
+        f.write(
+            "copy.tdenc",
+            std::fs::read(vectors.join("v3.9.8-envelope.tdenc")).unwrap(),
+        );
+    }
+    f.write(".unrelated.tdpart", b"user bytes");
+    f.write(&format!("pause-recovery-{phase}"), b"");
+    let mut app = Backend::start(&f.0);
+    let request = json!({"command":"offline_recover_file","source":"copy.tdenc",
+        "destination":"restored.bin","bundle":"recovery.bin",
+        "passphrase":"public v3.9.8 recovery fixture passphrase"});
+    writeln!(app.input, "{request}").unwrap();
+    app.input.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(value) = std::fs::read_to_string(f.path("recovery-paused")) {
+            if !value.is_empty() {
+                return (app, request, PathBuf::from(value));
+            }
+        }
+        assert!(Instant::now() < deadline, "restore never reached {phase}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn signed_out_restore_recovers_after_process_death_before_and_after_publication() {
+    let expected: Vec<u8> = (0..2_100_019).map(|i| (i % 251) as u8).collect();
+    for phase in ["writing", "published"] {
+        let f = Fixture::new();
+        let (app, request, stage) = pause_signed_out_restore(&f, phase, Some(&expected));
+        let originals = [
+            "copy.tdenc",
+            "recovery.bin",
+            "crypto.vault",
+            ".unrelated.tdpart",
+        ]
+        .map(|name| (name, f.read(name)));
+        if phase == "writing" {
+            let partial = std::fs::read(&stage).unwrap();
+            assert!(!partial.is_empty() && partial.len() < expected.len());
+            assert!(expected.starts_with(&partial));
+            assert!(!f.path("restored.bin").exists());
+        } else {
+            assert_eq!(f.read("restored.bin"), expected);
+        }
+        drop(app); // Kill the blocked child without running its cleanup handlers.
+        std::fs::remove_file(f.path(&format!("pause-recovery-{phase}"))).unwrap();
+        let mut restarted = Backend::start(&f.0);
+        if phase == "writing" {
+            restarted.ok(request);
+        } else {
+            assert!(restarted.failure(request).contains("DESTINATION_EXISTS"));
+        }
+        assert_eq!(f.read("restored.bin"), expected);
+        assert_eq!(f.read("original.bin"), expected);
+        for (name, bytes) in originals {
+            assert_eq!(f.read(name), bytes);
+        }
+        assert!(
+            !stage.exists(),
+            "abandoned decrypted partial survived retry"
+        );
+        assert!(
+            !stage.parent().unwrap().exists(),
+            "owned stage survived retry"
+        );
+    }
+}
+
+#[test]
+fn signed_out_restore_rejects_in_place_changes_to_unpublished_plaintext() {
+    let f = Fixture::new();
+    let (mut app, request, stage) = pause_signed_out_restore(&f, "writing", None);
+    let size = std::fs::metadata(&stage).unwrap().len();
+    let mut writer = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stage)
+        .unwrap();
+    writer.write_all(&[0xff]).unwrap();
+    writer.sync_all().unwrap();
+    drop(writer);
+    assert_eq!(std::fs::metadata(&stage).unwrap().len(), size);
+    std::fs::remove_file(f.path("pause-recovery-writing")).unwrap();
+    let response = app.replies.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(response["ok"], false, "modified plaintext was published");
+    assert!(!f.path("restored.bin").exists() && !stage.exists());
+    app.ok(request);
+    assert_eq!(f.read("restored.bin")[0], 0);
+}
+
+#[test]
+fn signed_out_restore_partials_are_never_offered_as_sync_uploads() {
+    let f = Fixture::new();
+    let (app, _, stage) = pause_signed_out_restore(&f, "writing", None);
+    drop(app);
+    assert!(std::fs::metadata(&stage).unwrap().len() > 0);
+    // Map a folder containing the interrupted recovery exactly as it was left.
+    let sync = Fixture::new();
+    let mapped = sync_folder(&sync);
+    let dir = stage.parent().unwrap();
+    std::fs::rename(dir, mapped.join(dir.file_name().unwrap())).unwrap();
+    std::fs::write(mapped.join("ordinary.txt"), b"normal upload").unwrap();
+    let mut client = Backend::start(&sync.0);
+    client.ok(json!({"command":"database"}));
+    let pair = client.ok(json!({"command":"sync_seed_pair","folder":"library"}))["pairId"].clone();
+    for scan in ["full", "incremental"] {
+        let plan = client
+            .ok(json!({"command":"sync_cycle","scanner":scan,"pairId":pair,"remoteFiles":[]}));
+        assert_eq!(
+            plan["localFiles"], 1,
+            "picked up recovery data during {scan}"
+        );
+        assert_eq!(planned(&plan), planned_pairs(&[("ordinary.txt", "upload")]));
+    }
+}
+
+#[test]
+fn signed_out_restore_preserves_foreign_replacements_and_late_collisions() {
+    for scenario in ["replaced", "collision", "after_crash"] {
+        let f = Fixture::new();
+        let (mut app, request, stage) = pause_signed_out_restore(&f, "writing", None);
+        let flag = f.path("pause-recovery-writing");
+        if scenario == "collision" {
+            f.write("restored.bin", b"created during recovery");
+            std::fs::remove_file(flag).unwrap();
+            assert_eq!(
+                app.replies.recv_timeout(Duration::from_secs(20)).unwrap()["ok"],
+                false
+            );
+            assert_eq!(f.read("restored.bin"), b"created during recovery");
+            assert!(!stage.exists());
+        } else {
+            if scenario == "after_crash" {
+                app.child.kill().unwrap();
+                app.child.wait().unwrap();
+            }
+            std::fs::rename(&stage, f.path("moved-by-owner")).unwrap();
+            std::fs::write(&stage, b"a different user file").unwrap();
+            std::fs::remove_file(flag).unwrap();
+            if scenario == "after_crash" {
+                let mut restarted = Backend::start(&f.0);
+                restarted.ok(request);
+                assert_eq!(f.read("restored.bin").len(), 1_048_593);
+            } else {
+                assert_eq!(
+                    app.replies.recv_timeout(Duration::from_secs(20)).unwrap()["ok"],
+                    false
+                );
+                assert!(!f.path("restored.bin").exists());
+            }
+            assert_eq!(std::fs::read(&stage).unwrap(), b"a different user file");
+            assert!(f.path("moved-by-owner").exists());
+        }
+        assert_eq!(f.read(".unrelated.tdpart"), b"user bytes");
+    }
 }
 
 #[test]

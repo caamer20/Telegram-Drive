@@ -10,7 +10,7 @@ use dav_server::fs::{
 };
 use dav_server::memls::MemLs;
 use dav_server::DavHandler;
-use futures::stream;
+use futures::{stream, TryFutureExt};
 use grammers_client::types::{Media, Peer};
 use grammers_client::InputMessage;
 use grammers_tl_types as tl;
@@ -26,7 +26,8 @@ mod encrypted;
 use encrypted::{Consent, EncryptedRead, Exposure};
 
 use crate::bandwidth::{BandwidthManager, BandwidthReservation};
-use crate::commands::utils::{media_size, resolve_peer};
+use crate::commands::flood::{Operation, Wait};
+use crate::commands::utils::{map_error, media_size, resolve_peer};
 use crate::commands::{
     create_folder_inner, delete_folder_inner, rename_folder_inner, TelegramState,
 };
@@ -70,25 +71,52 @@ fn io_error(error: std::io::Error) -> FsError {
         _ => FsError::GeneralFailure,
     }
 }
-fn telegram_error(error: grammers_mtsender::InvocationError) -> FsError {
-    inventory_error(error.to_string())
+/// DAV clients own their request retry policy. Never hold a staging file or a
+/// connection open for a Telegram wait, even when interactive auto-wait is on.
+async fn admit(
+    state: &TelegramState,
+    account: &AccountGuard,
+    operation: Operation,
+) -> FsResult<()> {
+    state
+        .wait_for_operation(account, operation, "", false)
+        .await
+        .map_err(inventory_error)
 }
-pub(crate) async fn retry_upload<T, F, Fut>(
+
+async fn remember_wait(
+    state: &TelegramState,
+    account: &AccountGuard,
+    operation: Operation,
+    error: &str,
+) -> FsResult<()> {
+    if let Some(wait) = Wait::parse(error) {
+        state
+            .record_wait(account, operation, wait)
+            .await
+            .map_err(inventory_error)?;
+        return Err(FsError::IsRemote);
+    }
+    Ok(())
+}
+
+pub(crate) async fn retry_upload<T, F, Fut, Validation>(
     attempts: u32,
     mut upload: F,
-    validate: impl Fn() -> FsResult<()>,
+    validate: impl Fn() -> Validation,
     base_ms: u64,
     max_ms: u64,
 ) -> FsResult<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = FsResult<T>>,
+    Validation: std::future::Future<Output = FsResult<()>>,
 {
     for attempt in 0..=attempts {
-        validate()?;
+        validate().await?;
         match upload().await {
             Ok(value) => {
-                validate()?;
+                validate().await?;
                 return Ok(value);
             }
             Err(
@@ -101,6 +129,9 @@ where
                 if attempt == attempts {
                     return Err(error);
                 }
+                // A typed wait recorded by upload_stream takes precedence over
+                // an ordinary, bounded network retry.
+                validate().await?;
                 tokio::time::sleep(Duration::from_millis(crate::vpn_optimizer::backoff_ms(
                     attempt, base_ms, max_ms,
                 )))
@@ -138,6 +169,7 @@ async fn scoped_dav_request<T>(
 }
 
 async fn protected_media(
+    state: &TelegramState,
     account: &AccountGuard,
     client: &grammers_client::Client,
     folder: Option<i64>,
@@ -146,6 +178,10 @@ async fn protected_media(
     caption: &str,
 ) -> FsResult<bool> {
     use crate::crypto::policy::{ensure_plaintext_media, PlaintextError, PlaintextUse};
+    if matches!(media, Media::Document(d) if crate::workspace::envelope_cache::suspected_envelope(d.name(), caption))
+    {
+        admit(state, account, Operation::Download).await?;
+    }
     match ensure_plaintext_media(
         account,
         client,
@@ -159,7 +195,10 @@ async fn protected_media(
     {
         Ok(()) => Ok(false),
         Err(PlaintextError::Protected(_)) => Ok(true),
-        Err(PlaintextError::Unknown(_)) => Err(FsError::Forbidden),
+        Err(PlaintextError::Unknown(error)) => {
+            remember_wait(state, account, Operation::Download, &error).await?;
+            Err(FsError::Forbidden)
+        }
     }
 }
 
@@ -455,6 +494,19 @@ impl TelegramDavFs {
         result
     }
 
+    async fn telegram<T>(
+        &self,
+        operation: Operation,
+        request: impl std::future::Future<Output = Result<T, String>>,
+    ) -> FsResult<T> {
+        let account = self.account()?;
+        admit(&self.state, &account, operation).await?;
+        self.state
+            .finish_operation(&account, operation, request.await)
+            .await
+            .map_err(inventory_error)
+    }
+
     async fn client(&self) -> FsResult<grammers_client::Client> {
         #[cfg(feature = "native-e2e")]
         if let Some(error) = &self.remote_error {
@@ -474,11 +526,11 @@ impl TelegramDavFs {
                     .await
                     .clone()
                     .ok_or(FsError::GeneralFailure)?;
-                access
-                    .account
-                    .validate_client(&client)
-                    .await
-                    .map_err(|_| FsError::Forbidden)?;
+                admit(&self.state, &access.account, Operation::General).await?;
+                if let Err(error) = access.account.validate_client(&client).await {
+                    remember_wait(&self.state, &access.account, Operation::General, &error).await?;
+                    return Err(FsError::Forbidden);
+                }
                 Ok::<_, FsError>(client)
             })
             .await?;
@@ -508,6 +560,7 @@ impl TelegramDavFs {
         }
         let account = self.account()?;
         let ticket = crate::file_inventory::RevisionTicket::capture(&account);
+        admit(&self.state, &account, Operation::General).await?;
         let folders = match crate::api_catalog::folders(&account, &self.state).await {
             Ok(folders) => folders.as_ref().clone(),
             // Preserve the offline Saved Messages root, without inventing a
@@ -518,7 +571,14 @@ impl TelegramDavFs {
                     name: "Saved Messages".into(),
                 }]
             }
-            Err(crate::api_catalog::CatalogError::Account(_)) => return Err(FsError::Forbidden),
+            Err(crate::api_catalog::CatalogError::Account(error)) => {
+                remember_wait(&self.state, &account, Operation::General, &error).await?;
+                return Err(FsError::Forbidden);
+            }
+            Err(crate::api_catalog::CatalogError::Remote(error)) => {
+                remember_wait(&self.state, &account, Operation::General, &error).await?;
+                return Err(FsError::IsRemote);
+            }
             Err(_) => return Err(FsError::IsRemote),
         };
         let mut raw_folders: Vec<_> = folders
@@ -632,9 +692,12 @@ impl TelegramDavFs {
                 .await;
         }
         let client = self.client().await?;
-        let listing = crate::file_inventory::messages(&account, &self.state, folder_id)
-            .await
-            .map_err(inventory_error)?;
+        let listing = self
+            .telegram(
+                Operation::General,
+                crate::file_inventory::messages(&account, &self.state, folder_id),
+            )
+            .await?;
         let mut messages = listing.rows.iter();
         let mut raw_files = Vec::new();
         while raw_files.len() < MAX_LISTED_FILES {
@@ -645,8 +708,14 @@ impl TelegramDavFs {
                 continue;
             };
             if crate::multipart::kind(message) != crate::multipart::Kind::Ordinary {
-                if let Some(file) =
-                    crate::api_catalog::logical_file(&account, &client, message, folder_id).await
+                if let Some(file) = crate::api_catalog::logical_file(
+                    &account,
+                    &client,
+                    &self.state,
+                    message,
+                    folder_id,
+                )
+                .await
                 {
                     raw_files.push(DavFolderFile {
                         message_id: message.id(),
@@ -660,6 +729,7 @@ impl TelegramDavFs {
                 continue;
             }
             let encrypted = protected_media(
+                &self.state,
                 &account,
                 &client,
                 folder_id,
@@ -825,6 +895,7 @@ impl TelegramDavFs {
         let media = message.media().ok_or(FsError::NotFound)?;
         let account = self.account()?;
         if protected_media(
+            &self.state,
             &account,
             &client,
             folder_id,
@@ -858,7 +929,7 @@ impl TelegramDavFs {
         }
     }
 
-    async fn preflight_mutation(&self, path: &str) -> FsResult<()> {
+    async fn preflight_mutation(&self, path: &str, destination: bool) -> FsResult<()> {
         let parts = path_segments(path);
         if parts.len() == 2
             && crate::multipart::classify(parts[1], parts[1]) != crate::multipart::Kind::Ordinary
@@ -874,6 +945,13 @@ impl TelegramDavFs {
         }) = self.writable_node(path).await?
         {
             self.fetch_media(folder_id, message_id).await?;
+        }
+        // dav-server may remove an overwrite target before invoking copy/move.
+        // Refuse a deferred destination before that first side effect.
+        if destination {
+            if let Ok((_, folder)) = self.folder_for_path(path).await {
+                admit(&self.state, &self.account()?, Operation::Upload(folder)).await?;
+            }
         }
         Ok(())
     }
@@ -891,6 +969,9 @@ impl TelegramDavFs {
             return Err(FsError::Forbidden);
         }
         let (_, folder_id) = self.folder_for_path(target_path).await?;
+        let account = self.account()?;
+        let operation = Operation::Upload(folder_id);
+        admit(&self.state, &account, operation).await?;
         let existing = self.writable_node(target_path).await?;
         if let Some(DavNode::File {
             folder_id,
@@ -911,10 +992,14 @@ impl TelegramDavFs {
         let mut reservation = BandwidthReservation::upload(self.bandwidth.clone(), size)
             .map_err(|_| FsError::InsufficientStorage)?;
         let client = self.client().await?;
-        let peer = resolve_peer(&client, folder_id, &self.state.peer_cache)
-            .await
-            .map_err(inventory_error)?;
-        let account = self.account()?;
+        let peer = self
+            .telegram(operation, async {
+                #[cfg(feature = "native-e2e")]
+                crate::native_e2e::dav_wait::call("peer")
+                    .map_err(crate::commands::utils::map_error)?;
+                resolve_peer(&client, folder_id, &self.state.peer_cache).await
+            })
+            .await?;
         let (uploaded, digest) = retry_upload(
             self.network.retry_attempts(),
             || async {
@@ -927,36 +1012,75 @@ impl TelegramDavFs {
                         account: self.account()?,
                         direction: crate::traffic::Direction::Upload,
                     },
-                );
+                )
+                .for_upload(&self.state, folder_id);
                 let mut file =
                     crate::workspace::content_hash::DigestReader::new(file).exclude_name(&filename);
-                client
+                let uploaded = async {
+                    #[cfg(feature = "native-e2e")]
+                    if crate::native_e2e::dav_wait::active() {
+                        return crate::native_e2e::dav_wait::upload(&mut file, filename.clone())
+                            .await;
+                    }
+                    crate::resumable_upload::TelegramSink {
+                        client: &client,
+                        state: &self.state,
+                        account: &account,
+                        folder: folder_id,
+                    }
                     .upload_stream(&mut file, size as usize, filename.clone())
                     .await
-                    .map(|uploaded| (uploaded, file.finish(size)))
-                    .map_err(|error| match io_error(error) {
-                        FsError::GeneralFailure => FsError::IsRemote,
-                        error => error,
-                    })
+                }
+                .await;
+                match uploaded {
+                    Ok(uploaded) => Ok((uploaded, file.finish(size))),
+                    Err(error) => {
+                        if let Some(wait) = Wait::from_error(&error) {
+                            self.state
+                                .record_wait(&account, operation, wait)
+                                .await
+                                .map_err(inventory_error)?;
+                            return Err(FsError::IsRemote);
+                        }
+                        Err(match io_error(error) {
+                            FsError::GeneralFailure => FsError::IsRemote,
+                            error => error,
+                        })
+                    }
+                }
             },
-            || self.account().map(|_| ()),
+            || async {
+                self.account()?;
+                admit(&self.state, &account, operation).await
+            },
             self.network.retry_base_backoff_ms(),
             self.network.retry_max_backoff_ms(),
         )
         .await?;
         self.account()?;
+        admit(&self.state, &account, operation).await?;
         // send_message generates a new random_id on every invocation. A lost
         // reply cannot safely be retried here: invalidate and let a fresh listing
         // reconcile the remote result before a user retries the PUT.
-        let sent = match client
-            .send_message(&peer, InputMessage::new().text("").file(uploaded))
-            .await
-        {
+        let result = async {
+            #[cfg(feature = "native-e2e")]
+            if crate::native_e2e::dav_wait::active() {
+                return crate::native_e2e::dav_wait::send(&client, &filename, size);
+            }
+            client
+                .send_message(&peer, InputMessage::new().text("").file(uploaded))
+                .await
+        }
+        .await;
+        let sent = match result {
             Ok(sent) => sent,
             Err(error) => {
+                let error = map_error(error);
+                let wait = remember_wait(&self.state, &account, operation, &error).await;
                 crate::file_inventory::changed(&self.account()?, folder_id, &[])
                     .map_err(inventory_error)?;
-                return Err(telegram_error(error));
+                wait?;
+                return Err(inventory_error(error));
             }
         };
         crate::file_inventory::changed(&self.account()?, folder_id, &[])
@@ -971,16 +1095,25 @@ impl TelegramDavFs {
             ..
         }) = existing
         {
-            if let Ok(old_peer) = resolve_peer(&client, old_folder, &self.state.peer_cache).await {
+            if let Ok(old_peer) = self
+                .telegram(
+                    Operation::General,
+                    resolve_peer(&client, old_folder, &self.state.peer_cache),
+                )
+                .await
+            {
                 self.account()?;
-                if let Err(error) = client.delete_messages(&old_peer, &[old_message]).await {
-                    log::error!(
-                        "WebDAV replacement uploaded as message {} but old message {} could not be deleted: {}",
-                        sent.id(),
-                        old_message,
-                        error
-                    );
-                    return Err(telegram_error(error));
+                if let Err(error) = self
+                    .telegram(
+                        Operation::General,
+                        client
+                            .delete_messages(&old_peer, &[old_message])
+                            .map_err(map_error),
+                    )
+                    .await
+                {
+                    log::error!("WebDAV replacement uploaded but old message could not be deleted");
+                    return Err(error);
                 }
                 crate::workspace::remote_changes::record_and_invalidate(
                     &self.account()?,
@@ -1016,9 +1149,12 @@ impl TelegramDavFs {
         }
         self.fetch_media(*folder_id, *message_id).await?;
         let client = self.client().await?;
-        let peer = resolve_peer(&client, *folder_id, &self.state.peer_cache)
-            .await
-            .map_err(inventory_error)?;
+        let peer = self
+            .telegram(
+                Operation::General,
+                resolve_peer(&client, *folder_id, &self.state.peer_cache),
+            )
+            .await?;
         self.account()?;
         #[cfg(feature = "native-e2e")]
         if self.fixture_catalog {
@@ -1026,10 +1162,13 @@ impl TelegramDavFs {
                 .ok_or(FsError::Forbidden)?
                 .map_err(inventory_error);
         }
-        client
-            .delete_messages(&peer, &[*message_id])
-            .await
-            .map_err(telegram_error)?;
+        self.telegram(
+            Operation::General,
+            client
+                .delete_messages(&peer, &[*message_id])
+                .map_err(map_error),
+        )
+        .await?;
         crate::workspace::remote_changes::record_and_invalidate(
             &self.account()?,
             vec![crate::workspace::remote_changes::Change::Delete {
@@ -1046,27 +1185,31 @@ impl TelegramDavFs {
         &self,
         client: &grammers_client::Client,
         peer: &Peer,
+        folder: Option<i64>,
         message_id: i32,
         new_name: String,
     ) -> FsResult<()> {
         let input_peer = peer_to_input_peer(peer)?;
         self.account()?;
-        client
-            .invoke(&tl::functions::messages::EditMessage {
-                peer: input_peer,
-                id: message_id,
-                no_webpage: false,
-                invert_media: false,
-                message: Some(new_name),
-                media: None,
-                reply_markup: None,
-                entities: None,
-                schedule_date: None,
-                quick_reply_shortcut_id: None,
-                schedule_repeat_period: None,
-            })
-            .await
-            .map_err(telegram_error)?;
+        self.telegram(
+            Operation::Upload(folder),
+            client
+                .invoke(&tl::functions::messages::EditMessage {
+                    peer: input_peer,
+                    id: message_id,
+                    no_webpage: false,
+                    invert_media: false,
+                    message: Some(new_name),
+                    media: None,
+                    reply_markup: None,
+                    entities: None,
+                    schedule_date: None,
+                    quick_reply_shortcut_id: None,
+                    schedule_repeat_period: None,
+                })
+                .map_err(map_error),
+        )
+        .await?;
         Ok(())
     }
 
@@ -1097,13 +1240,23 @@ impl TelegramDavFs {
         self.folder_for_path(from).await?;
         let (_, target_folder_id) = self.folder_for_path(to).await?;
         let client = self.client().await?;
-        let source_peer = resolve_peer(&client, source_folder_id, &self.state.peer_cache)
-            .await
-            .map_err(inventory_error)?;
+        let operation = Operation::Upload(target_folder_id);
+        let source_peer = self
+            .telegram(
+                operation,
+                resolve_peer(&client, source_folder_id, &self.state.peer_cache),
+            )
+            .await?;
 
         if move_file && source_folder_id == target_folder_id {
-            self.edit_message_name(&client, &source_peer, message_id, new_name.clone())
-                .await?;
+            self.edit_message_name(
+                &client,
+                &source_peer,
+                target_folder_id,
+                message_id,
+                new_name.clone(),
+            )
+            .await?;
             crate::workspace::remote_changes::record_and_invalidate(
                 &self.account()?,
                 vec![crate::workspace::remote_changes::Change::Rename {
@@ -1115,14 +1268,21 @@ impl TelegramDavFs {
             .await
             .map_err(|_| FsError::GeneralFailure)?;
         } else {
-            let target_peer = resolve_peer(&client, target_folder_id, &self.state.peer_cache)
-                .await
-                .map_err(inventory_error)?;
+            let target_peer = self
+                .telegram(
+                    operation,
+                    resolve_peer(&client, target_folder_id, &self.state.peer_cache),
+                )
+                .await?;
             self.account()?;
-            let forwarded = client
-                .forward_messages(&target_peer, &[message_id], &source_peer)
-                .await
-                .map_err(telegram_error)?;
+            let forwarded = self
+                .telegram(
+                    operation,
+                    client
+                        .forward_messages(&target_peer, &[message_id], &source_peer)
+                        .map_err(map_error),
+                )
+                .await?;
             // The copy exists even if a subsequent edit or source deletion fails.
             crate::file_inventory::changed(&self.account()?, target_folder_id, &[])
                 .map_err(inventory_error)?;
@@ -1132,16 +1292,25 @@ impl TelegramDavFs {
                 .next()
                 .map(|message| message.id())
                 .ok_or(FsError::GeneralFailure)?;
-            self.edit_message_name(&client, &target_peer, new_message_id, new_name.clone())
-                .await?;
+            self.edit_message_name(
+                &client,
+                &target_peer,
+                target_folder_id,
+                new_message_id,
+                new_name.clone(),
+            )
+            .await?;
             crate::file_inventory::changed(&self.account()?, target_folder_id, &[new_message_id])
                 .map_err(inventory_error)?;
             if move_file {
                 self.account()?;
-                client
-                    .delete_messages(&source_peer, &[message_id])
-                    .await
-                    .map_err(telegram_error)?;
+                self.telegram(
+                    Operation::General,
+                    client
+                        .delete_messages(&source_peer, &[message_id])
+                        .map_err(map_error),
+                )
+                .await?;
                 crate::workspace::remote_changes::record_and_invalidate(
                     &self.account()?,
                     vec![
@@ -1238,6 +1407,7 @@ impl DavFileSystem for TelegramDavFs {
             let (client, media, metadata) = self.fetch_media(folder_id, message_id).await?;
             Ok(Box::new(TelegramDavFile::Read {
                 account: self.account()?,
+                state: self.state.clone(),
                 client,
                 media,
                 position: 0,
@@ -1313,9 +1483,11 @@ impl DavFileSystem for TelegramDavFs {
             }
             let name = validate_portable_name(segments[0])?;
             let client = self.client().await?;
-            create_folder_inner(&name, &client, &self.state.peer_cache)
-                .await
-                .map_err(inventory_error)?;
+            self.telegram(
+                Operation::General,
+                create_folder_inner(&name, &client, &self.state.peer_cache),
+            )
+            .await?;
             crate::workspace::remote_changes::folders_changed(&self.account()?)
                 .map_err(inventory_error)?;
             Ok(())
@@ -1347,9 +1519,11 @@ impl DavFileSystem for TelegramDavFs {
                 return Err(FsError::Exists);
             }
             let client = self.client().await?;
-            delete_folder_inner(folder_id, &client, &self.state.peer_cache)
-                .await
-                .map_err(inventory_error)?;
+            self.telegram(
+                Operation::General,
+                delete_folder_inner(folder_id, &client, &self.state.peer_cache),
+            )
+            .await?;
             crate::workspace::remote_changes::folders_changed(&self.account()?)
                 .map_err(inventory_error)?;
             Ok(())
@@ -1392,9 +1566,11 @@ impl DavFileSystem for TelegramDavFs {
             }
             let new_name = validate_portable_name(segments[0])?;
             let client = self.client().await?;
-            rename_folder_inner(folder_id, &new_name, &client, &self.state.peer_cache)
-                .await
-                .map_err(inventory_error)?;
+            self.telegram(
+                Operation::General,
+                rename_folder_inner(folder_id, &new_name, &client, &self.state.peer_cache),
+            )
+            .await?;
             crate::workspace::remote_changes::folders_changed(&self.account()?)
                 .map_err(inventory_error)?;
             Ok(())
@@ -1424,6 +1600,7 @@ enum TelegramDavFile {
     },
     Read {
         account: AccountGuard,
+        state: Arc<TelegramState>,
         client: grammers_client::Client,
         media: Media,
         position: u64,
@@ -1545,6 +1722,7 @@ impl DavFile for TelegramDavFile {
             }
             let Self::Read {
                 account,
+                state,
                 client,
                 media,
                 position,
@@ -1563,7 +1741,7 @@ impl DavFile for TelegramDavFile {
             let wanted = remaining.min(count as u64) as usize;
             let mut reservation = BandwidthReservation::download(bandwidth.clone(), wanted as u64)
                 .map_err(|_| FsError::InsufficientStorage)?;
-            let bytes = read_media_range(client, media, *position, wanted, || {
+            let bytes = read_media_range(state, account, client, media, *position, wanted, || {
                 account.validate().map_err(|_| FsError::Forbidden)
             })
             .await?;
@@ -1817,14 +1995,20 @@ pub async fn webdav_handler(
             else {
                 return Either::Right(HttpResponse::BadRequest().finish());
             };
-            if path_segments(&path).len() == 2
-                && auth
+            if path_segments(&path).len() == 2 {
+                let destination =
+                    request.request.method().as_str() == "PUT" || target == Some(encoded);
+                match auth
                     .fs
-                    .with_account(auth.fs.preflight_mutation(&path))
+                    .with_account(auth.fs.preflight_mutation(&path, destination))
                     .await
-                    .is_err()
-            {
-                return Either::Right(HttpResponse::Forbidden().finish());
+                {
+                    Ok(()) => {}
+                    Err(FsError::IsRemote) => {
+                        return Either::Right(HttpResponse::BadGateway().finish())
+                    }
+                    Err(_) => return Either::Right(HttpResponse::Forbidden().finish()),
+                }
             }
         }
     }
@@ -2023,6 +2207,8 @@ fn peer_to_input_peer(peer: &Peer) -> FsResult<tl::enums::InputPeer> {
 }
 
 async fn read_media_range(
+    state: &TelegramState,
+    account: &AccountGuard,
     client: &grammers_client::Client,
     media: &Media,
     start: u64,
@@ -2039,10 +2225,12 @@ async fn read_media_range(
     let mut output = Vec::with_capacity(count);
     while output.len() < count {
         validate()?;
-        let Some(chunk) = downloader
-            .next()
+        admit(state, account, Operation::Download).await?;
+        let result = downloader.next().await.map_err(map_error);
+        let Some(chunk) = state
+            .finish_operation(account, Operation::Download, result)
             .await
-            .map_err(|error| inventory_error(error.to_string()))?
+            .map_err(inventory_error)?
         else {
             break;
         };

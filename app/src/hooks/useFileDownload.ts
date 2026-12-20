@@ -1,3 +1,4 @@
+import { downloadCredential } from '../services/downloadCredential';
 import i18n from '../i18n';
 import { useState, useEffect, useRef } from 'react';
 import { useActionScope } from './useActionScope';
@@ -69,7 +70,7 @@ export function useFileDownload(
     downloadQueueRef.current = downloadQueue;
     androidNetworkAvailableRef.current = androidNetworkAvailable;
     const { settings, updateSetting } = useSettings();
-    const { confirm, chooseDownloadCollision, promptSecret } = useConfirm();
+    const { confirm, chooseDownloadCollision, promptSecret, credentialScope } = useConfirm();
     const lastDownloadDirectoryRef = useRef<string | null>(null);
     const webDavTipShownRef = useRef(settings.downloadWebdavTipSeen);
 
@@ -371,46 +372,23 @@ export function useFileDownload(
     const prepareDesktopCredential = async (
         messageId: number,
         folderId: number | null,
-        batch?: { passphrase?: string; declined?: boolean },
+        { batch, expectedMode, valid = credentialScope(), selectedState }: {
+            batch?: { passphrase?: string; declined?: boolean };
+            expectedMode?: string;
+            valid?: () => boolean;
+            selectedState?: TelegramFile['encryption_state'];
+        },
     ) => {
-        requireCurrent();
-        const encryptionInfo = await invoke<FileEncryptionInfo>('cmd_get_file_encryption_info', {
-            messageId,
-            folderId,
-            ownerId,
-        });
-        requireCurrent();
-        const protectionMode = encryptionInfo.protection_mode;
-        if (encryptionInfo.state === 'plain') {
-            return { protectionMode, promptToken: undefined };
-        }
-        if (protectionMode === 'vault') {
-            const vault = await invoke<VaultStatus>('cmd_get_vault_status').catch(() => null);
-            requireCurrent();
-            if (!vault?.is_unlocked) {
-                toast.warning(t('settings.vault_is_locked'));
-                return null;
-            }
-            return { protectionMode, promptToken: undefined };
-        }
-        let needsPassphrase = protectionMode === 'passphrase';
-        if (protectionMode === 'vault_and_passphrase') {
-            const vault = await invoke<VaultStatus>('cmd_get_vault_status').catch(() => null);
-            requireCurrent();
-            needsPassphrase = !vault?.is_unlocked;
-        }
-        if (!needsPassphrase) return { protectionMode, promptToken: undefined };
-        if (batch?.declined) return null;
-        const passphrase = batch?.passphrase ?? await requestFilePassphrase(protectionMode);
-        if (!passphrase) {
-            if (batch) batch.declined = true;
+        try {
+            return await downloadCredential({ messageId, folderId, ownerId }, promptSecret, () => {
+                requireCurrent();
+                if (!valid()) throw new Error('[VAULT_LOCKED]');
+            }, batch, expectedMode, selectedState);
+        } catch (error) {
+            if (!isCurrent() || !valid()) return null;
+            toast.warning(userFacingError(error, t));
             return null;
         }
-        if (batch) batch.passphrase = passphrase;
-        requireCurrent();
-        const promptToken = await invoke<number>('cmd_stage_file_passphrase', { passphrase });
-        requireCurrent();
-        return { protectionMode, promptToken };
     };
 
     const processItem = async (item: DownloadItem) => {
@@ -467,7 +445,7 @@ export function useFileDownload(
                     } : i));
                     return;
                 }
-                promptToken = await invoke<number>('cmd_stage_file_passphrase', { passphrase });
+                promptToken = await invoke<string>('cmd_stage_file_passphrase', { passphrase });
                 if (!isCurrent()) return;
             }
 
@@ -614,7 +592,10 @@ export function useFileDownload(
         }
     };
 
-    const queueDownload = async (messageId: number, filename: string, folderId: number | null, fileSize?: number) => {
+    const queueDownload = async (
+        messageId: number, filename: string, folderId: number | null,
+        fileSize?: number, selectedState?: TelegramFile['encryption_state'],
+    ) => {
         requireCurrent();
         const actionOwnerId = ownerId;
         const cleanName = sanitizeFilename(filename);
@@ -633,7 +614,7 @@ export function useFileDownload(
         if (!isAndroidPlatform && !savePath) {
             const selected = await pickWithFallback(
                 () => save({ defaultPath: cleanName }),
-                () => queueDownload(messageId, filename, folderId, fileSize),
+                () => queueDownload(messageId, filename, folderId, fileSize, selectedState),
                 { errorTitle: 'Save dialog failed' },
             );
             if (!selected) return;
@@ -652,7 +633,7 @@ export function useFileDownload(
         if (!collisionPolicy) return;
         if (!isCurrent() || ownerRef.current !== actionOwnerId) throw new Error("ACCOUNT_CHANGED");
         const credential = !isAndroidPlatform
-            ? await prepareDesktopCredential(messageId, folderId)
+            ? await prepareDesktopCredential(messageId, folderId, { selectedState })
             : undefined;
         if (!isAndroidPlatform && !credential) return;
         const newItem: DownloadItem = {
@@ -665,6 +646,7 @@ export function useFileDownload(
             totalBytes: fileSize,
             savePath,
             collisionPolicy,
+            expectedIdentity: credential?.expectedIdentity,
             protectionMode: credential?.protectionMode,
             promptToken: credential?.promptToken,
         };
@@ -711,18 +693,25 @@ export function useFileDownload(
                 };
             });
             const prepared: DownloadItem[] = [];
+            const valid = credentialScope();
             const batch: { passphrase?: string; declined?: boolean } = {};
-            for (const item of newItems) {
+            for (const [index, item] of newItems.entries()) {
                 if (!isCurrent() || ownerRef.current !== actionOwnerId) throw new Error("ACCOUNT_CHANGED");
-                const credential = await prepareDesktopCredential(item.messageId, item.folderId, batch);
+                const file = files[index];
+                const credential = await prepareDesktopCredential(item.messageId, item.folderId, {
+                    batch, valid, selectedState: file.encryption_state ?? file.encryption?.state,
+                });
+                if (!valid()) return;
                 requireCurrent();
                 if (credential) prepared.push({
                     ...item,
+                    expectedIdentity: credential.expectedIdentity,
                     protectionMode: credential.protectionMode,
                     promptToken: credential.promptToken,
                 });
             }
             batch.passphrase = undefined;
+            if (!prepared.length) return;
             await enqueueDownloadItems(prepared);
             toast.info(i18n.t('transfer_copy.queued_downloads',{count:prepared.length}));
         };
@@ -858,12 +847,12 @@ export function useFileDownload(
         if (!isAndroidPlatform) {
             const item = downloadQueue.find(candidate => ownsItem(candidate) && candidate.id === id);
             if (!item) return;
-            if (item.status === 'waiting_for_unlock') {
-                const credential = await prepareDesktopCredential(item.messageId, item.folderId);
+            if (item.status === 'waiting_for_unlock' || item.protectionMode) {
+                const credential = await prepareDesktopCredential(item.messageId, item.folderId, { expectedMode: item.protectionMode });
                 requireCurrent();
                 if (!credential) return;
                 if (credential.promptToken) {
-                    await supplyTransferPromptToken(id, credential.promptToken);
+                    await supplyTransferPromptToken(id, credential.promptToken, item.ownerId!);
                     requireCurrent();
                 }
             }

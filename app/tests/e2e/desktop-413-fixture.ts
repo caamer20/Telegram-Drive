@@ -1,4 +1,18 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+
+// Different native handles that collapse to the same JavaScript Number.
+export const fullWidthHandles = ['18446744073709551537', '18446744073709551538'] as const;
+
+export async function expectNoCredentialPersistence(page: Page, secrets: readonly string[]) {
+  const leaked = await page.evaluate(values => {
+    const { stores, calls } = (window as any).__desktopTest;
+    // Include writes that were later cleared, but not transient transfer IPC.
+    const writes = calls.filter((call: { command: string }) => call.command === 'plugin:store|set');
+    const saved = JSON.stringify([localStorage, sessionStorage, stores, writes]);
+    return values.some(value => saved.includes(value));
+  }, secrets);
+  expect(leaked).toBe(false);
+}
 
 /** Real application entry point and providers; only the native/service boundary is simulated.
  * These browser journeys do not validate SQLite, Keychain, Telegram, or payment cryptography.
@@ -22,6 +36,9 @@ export async function desktopFixture(page: Page, options: {
   holdEncryptionCapabilities?: boolean;
   holdPassphraseStaging?: boolean;
   vault?: { exists: boolean; is_unlocked: boolean };
+  fileAccess?: { state: string; protection_mode: string };
+  promptHandle?: string;
+  promptHandles?: readonly string[];
   failNativeDrop?: boolean;
   nativeDrag?: boolean;
   holdRetry?: boolean;
@@ -52,6 +69,7 @@ export async function desktopFixture(page: Page, options: {
     const settingsGate = new Promise<void>(resolve => { releaseSettings = resolve; });
     let releasePassphrases: (() => void) | undefined;
     const passphraseGate = new Promise<void>(resolve => { releasePassphrases = resolve; });
+    const promptHandles = options.promptHandles?.slice();
     let releaseEncryptionCapabilities: (() => void) | undefined;
     const encryptionCapabilitiesGate = new Promise<void>(resolve => { releaseEncryptionCapabilities = resolve; });
     const state = {
@@ -165,7 +183,13 @@ export async function desktopFixture(page: Page, options: {
             jobs.forEach((job: any) => state.emit('transfer-upserted', job));
             return jobs;
           }
-          if (command === 'cmd_stage_file_passphrase') { if (state.holdPassphraseStaging) await passphraseGate; return ++state.nextPromptToken; }
+          if (command === 'cmd_stage_file_passphrase') {
+            if (state.holdPassphraseStaging) await passphraseGate;
+            if (!promptHandles) return options.promptHandle ?? ++state.nextPromptToken;
+            const handle = promptHandles.shift();
+            if (!handle) throw new Error('Unexpected credential request');
+            return handle;
+          }
           if (command === 'cmd_transfer_retry_failed_upload') {
             if (state.holdRetry) await retryGate;
             if (args.ownerId !== state.owner) throw new Error('ACCOUNT_CHANGED');
@@ -226,7 +250,7 @@ export async function desktopFixture(page: Page, options: {
             return { ...result, complete: true };
           }
           if (command === 'cmd_get_preview' || command === 'cmd_workspace_asset') return image;
-          if (command === 'cmd_get_bandwidth') return { uploaded: 0, downloaded: 0, upload_speed: 0, download_speed: 0 };
+          if (command === 'cmd_get_bandwidth') return { up_bytes: 0, down_bytes: 0, reserved_bytes: 0, limit_bytes: 250 * 1024 ** 3, period: 'weekly', date: '2026-12-14' };
           if (command === 'cmd_get_supporter_status') { if (state.holdSupporter) await supporterGate; return status(); }
           if (command === 'cmd_refresh_supporter') { if (state.supporterRefreshFails) throw new Error('Network offline'); return status(); }
           if (command === 'cmd_begin_supporter_checkout') throw new Error('Checkout forbidden in browser fixtures');
@@ -245,7 +269,7 @@ export async function desktopFixture(page: Page, options: {
           }
           if (command === 'cmd_lock_vault') { state.vault.is_unlocked = false; state.emit('vault-locked', {}); return; }
           if (command === 'cmd_get_encryption_settings' || command === 'cmd_update_encryption_settings') return args.settings ?? { default_mode: 'none' };
-          if (command === 'cmd_get_file_encryption_info') return { state: 'plain', protection_mode: 'none' };
+          if (command === 'cmd_get_file_encryption_info') return options.fileAccess ?? { state: 'plain', protection_mode: 'none' };
           if (command === 'cmd_get_api_settings') return { enabled: false, running: false, port: 14201 };
           if (command === 'cmd_get_webdav_settings') return { enabled: false, running: false, port: 14202 };
           if (command === 'cmd_get_offline_cache_status') return { files: [], total_bytes: 0, max_bytes: 1_000_000_000 };

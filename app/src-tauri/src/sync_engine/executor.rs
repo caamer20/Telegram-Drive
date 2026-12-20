@@ -1,6 +1,11 @@
 use crate::{
     bandwidth::BandwidthManager,
-    commands::{self, fs::DownloadFileRequest, utils::flood_wait_seconds, TelegramState},
+    commands::{
+        self,
+        flood::{Operation, DEFERRED},
+        fs::DownloadFileRequest,
+        TelegramState,
+    },
     crypto::state::CryptoState,
     db::DbConnection,
     sync_engine::{
@@ -14,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 use tauri::{Emitter, Manager};
 
@@ -218,48 +222,44 @@ async fn reserve_temporary_download(path: &Path) -> Result<(), String> {
         })
 }
 
-async fn with_flood_wait<F, Fut, T>(
+pub(super) async fn with_flood_wait<F, Fut, T>(
     app: &tauri::AppHandle,
     account: &crate::workspace::AccountGuard,
+    scope: Operation,
     mut operation: F,
 ) -> Result<T, String>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
 {
-    let mut attempt = 0u32;
+    let telegram = app.state::<TelegramState>();
+    let mut shutdown = app.state::<SyncEngine>().subscribe_shutdown()?;
+    let mut attempt = 0;
     loop {
         account.validate()?;
-        if *app.state::<SyncEngine>().subscribe_shutdown()?.borrow() {
+        if *shutdown.borrow() {
             return Err("Folder sync shutdown requested".into());
         }
-        match crate::workspace::with_operation_account(account, operation()).await {
-            Ok(value) => return Ok(value),
-            Err(error) => {
-                if attempt >= 5 {
-                    return Err(error);
-                }
-                let Some(server_wait) = flood_wait_seconds(&error) else {
-                    return Err(error);
-                };
-                let exponential = 1u64 << attempt.min(8);
-                let wait = server_wait.max(exponential);
-                log::warn!("Folder sync hit FLOOD_WAIT; retrying in {wait}s");
-                let mut shutdown = app.state::<SyncEngine>().subscribe_shutdown()?;
-                if *shutdown.borrow() {
-                    return Err("Folder sync shutdown requested".into());
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
-                    changed = shutdown.changed() => {
-                        if changed.is_err() || *shutdown.borrow() {
-                            return Err("Folder sync shutdown requested".to_string());
-                        }
-                    }
-                }
-                attempt += 1;
-            }
+        let respect = app
+            .try_state::<Arc<NetworkConfig>>()
+            .is_none_or(|network| network.should_respect_flood_wait());
+        tokio::select! {
+            biased;
+            _ = shutdown.changed() => return Err("Folder sync shutdown requested".into()),
+            ready = telegram.wait_for_operation(account, scope, "", respect) => ready?,
         }
+        let result = crate::workspace::with_operation_account(account, operation()).await;
+        let outcome = telegram.finish_operation(account, scope, result).await;
+        // A protected header can defer a scan under a different scope.
+        // Never restart the outer operation without an applicable deadline.
+        if !matches!(&outcome, Err(reason) if reason == DEFERRED)
+            || !respect
+            || attempt >= 5
+            || telegram.operation_deadline(account, scope).await? == 0
+        {
+            return outcome;
+        }
+        attempt += 1;
     }
 }
 
@@ -317,6 +317,7 @@ async fn upload(
                     url: None,
                     folder_id: Some(pair.channel_id),
                     message_id: None,
+                    expected_identity: None,
                     filename: display_name(relative_path),
                     save_path: None,
                     collision_policy: Default::default(),
@@ -347,28 +348,33 @@ async fn upload(
     }
 
     let (message_id, publication_proof) =
-        crate::upload_publication::capture_proof(with_flood_wait(app, account, || {
-            // Keep the upload state off the stack of every enclosing future
-            // while preserving the account, retry and publication-proof scopes.
-            Box::pin(commands::fs::upload_local_file(
-                commands::fs::LocalUpload {
-                    path: path.clone(),
-                    transfer_id: Some(transfer_id.clone()),
-                    sync_path: Some(relative_path.to_string()),
-                    options: commands::fs::UploadOptions {
-                        folder_id: Some(pair.channel_id),
-                        protection_mode: protection_mode.clone(),
-                        prompt_token: None,
-                        protect_metadata: Some(true),
-                        video_upload_mode: Some("file".to_string()),
-                        video_filename_caption: None,
-                        dedup_mode: None,
+        crate::upload_publication::capture_proof(with_flood_wait(
+            app,
+            account,
+            Operation::Upload(Some(pair.channel_id)),
+            || {
+                // Keep the upload state off the stack of every enclosing future
+                // while preserving the account, retry and publication-proof scopes.
+                Box::pin(commands::fs::upload_local_file(
+                    commands::fs::LocalUpload {
+                        path: path.clone(),
+                        transfer_id: Some(transfer_id.clone()),
+                        sync_path: Some(relative_path.to_string()),
+                        options: commands::fs::UploadOptions {
+                            folder_id: Some(pair.channel_id),
+                            protection_mode: protection_mode.clone(),
+                            prompt_token: None,
+                            protect_metadata: Some(true),
+                            video_upload_mode: Some("file".to_string()),
+                            video_filename_caption: None,
+                            dedup_mode: None,
+                        },
                     },
-                },
-                commands::fs::TransferContext::from_app(app),
-                Some(account.owner.to_string()),
-            ))
-        }))
+                    commands::fs::TransferContext::from_app(app),
+                    Some(account.owner.to_string()),
+                ))
+            },
+        ))
         .await;
     let message_id = message_id?;
     let message_id = message_id
@@ -455,7 +461,7 @@ pub(crate) async fn delete_remote(
     message_id: i32,
     account: &crate::workspace::AccountGuard,
 ) -> Result<(), String> {
-    with_flood_wait(app, account, || {
+    with_flood_wait(app, account, Operation::General, || {
         commands::fs::cmd_delete_file(
             message_id,
             Some(channel_id),
@@ -490,7 +496,7 @@ async fn verify_remote_precondition(
     let message = client
         .get_messages_by_id(&peer, &[message_id])
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(commands::utils::map_error)?
         .into_iter()
         .flatten()
         .next()
@@ -503,6 +509,7 @@ async fn verify_remote_precondition(
 }
 
 struct SyncDownload<'a> {
+    expected_identity: Option<&'a str>,
     message_id: i32,
     relative_path: &'a str,
     total_bytes: u64,
@@ -518,6 +525,7 @@ async fn download(
     account: &crate::workspace::AccountGuard,
 ) -> Result<String, String> {
     let SyncDownload {
+        expected_identity,
         message_id,
         relative_path,
         total_bytes,
@@ -572,6 +580,7 @@ async fn download(
                         url: None,
                         folder_id: Some(pair.channel_id),
                         message_id: Some(message_id),
+                        expected_identity: expected_identity.map(str::to_owned),
                         filename: display_name(relative_path),
                         // This is our exclusively reserved internal staging
                         // file, never the user destination.
@@ -598,6 +607,8 @@ async fn download(
         },
         _ => {
             let request = DownloadFileRequest {
+                expected_identity: expected_identity.map(str::to_owned),
+                expected_protection: None,
                 owner_id: Some(account.owner.to_string()),
                 // This is our exclusively reserved internal staging file, never the user destination.
                 collision_policy: commands::download_destination::DownloadCollisionPolicy::Replace,
@@ -607,7 +618,7 @@ async fn download(
                 transfer_id: Some(transfer_id),
                 prompt_token: None,
             };
-            with_flood_wait(app, account, || {
+            with_flood_wait(app, account, Operation::Download, || {
                 commands::fs::cmd_download_file(
                     DownloadFileRequest { ..request.clone() },
                     app.clone(),
@@ -900,6 +911,7 @@ pub async fn execute(
                                 app,
                                 pair,
                                 SyncDownload {
+                                    expected_identity: remote.publication_identity.as_deref(),
                                     message_id,
                                     relative_path: &path,
                                     total_bytes: remote.file_size,
@@ -940,13 +952,15 @@ pub async fn execute(
                     expected_remote_hash,
                     ..
                 } => {
-                    match verify_remote_precondition(
-                        app,
-                        pair,
-                        message_id,
-                        &expected_remote_hash,
-                        account,
-                    )
+                    match with_flood_wait(app, account, Operation::General, || {
+                        verify_remote_precondition(
+                            app,
+                            pair,
+                            message_id,
+                            &expected_remote_hash,
+                            account,
+                        )
+                    })
                     .await
                     {
                         Ok(()) => delete_remote(app, pair.channel_id, message_id, account).await,

@@ -57,7 +57,7 @@ pub(crate) async fn mutation_messages(
     client
         .get_messages_by_id(peer, ids)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(crate::commands::utils::map_error)
 }
 pub(crate) async fn forward(
     client: &Client,
@@ -261,6 +261,8 @@ async fn delete_remote(
     use crate::multipart::{self, Kind, Scope};
     let scope = Scope {
         account,
+        telegram: state,
+        lookup: crate::commands::flood::Operation::General,
         client: &client,
         peer: &peer,
         folder: folder_id,

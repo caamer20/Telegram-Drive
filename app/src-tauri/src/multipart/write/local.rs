@@ -164,7 +164,8 @@ impl SectionReader<'_> {
         let name = part_name(&self.group.uuid, index, protected);
         let id = format!("slice:{}:{index}", self.group.uuid);
         let mut section = HashReader::new((&mut self.source).take(length), Some(&mut self.whole));
-        let (mut receipt, data) = if let Some(saved) = journal::get::<Receipt>(scope, &id).await? {
+        let mut saved = journal::get::<Receipt>(scope, &id).await?;
+        let (mut receipt, data) = if let Some(saved) = saved.take_if(|saved| !saved.refused) {
             // Exact byte verification precedes skipping or reconciling the
             // saved object. Size and mtime cannot prove that a file is unchanged.
             let mut buffer = Zeroizing::new(vec![0u8; 1024 * 1024]);
@@ -173,6 +174,7 @@ impl SectionReader<'_> {
             }
             (saved, None)
         } else {
+            let prior_token = saved.as_ref().map(|s| s.token);
             let (data, mut receipt, header) = if protected {
                 let mut stream = fs::protected_upload_stream_off_worker(
                     &mut section,
@@ -190,15 +192,25 @@ impl SectionReader<'_> {
                     &mut stream.reader,
                     stream.ciphertext_size,
                     &name,
+                    prior_token,
                 )
                 .await?;
                 (data, receipt, Some(sha(&stream.header)))
             } else {
-                let (data, receipt) = transmit(scope, writer, &mut section, length, &name).await?;
+                let (data, receipt) =
+                    transmit(scope, writer, &mut section, length, &name, prior_token).await?;
                 (data, receipt, None)
             };
+            let digest = commitment(self.key, &section.digest(length)?)?;
+            if let Some(previous) = saved {
+                if previous.name != name
+                    || !matches!(previous.proof, Proof::Slice { commitment, .. } if commitment == digest)
+                {
+                    return Err("Multipart source changed after a refused publication".into());
+                }
+            }
             receipt.proof = Proof::Slice {
-                commitment: commitment(self.key, &section.digest(length)?)?,
+                commitment: digest,
                 header,
             };
             (receipt, Some(data))
@@ -308,6 +320,14 @@ pub(crate) async fn upload(
     };
     let tid = request.transfer_id.as_deref().unwrap_or_default();
     let state = app.state::<TelegramState>();
+    state
+        .wait_for_operation(
+            account,
+            Operation::Upload(request.options.folder_id),
+            tid,
+            false,
+        )
+        .await?;
     let client = state
         .client
         .lock()
@@ -319,6 +339,8 @@ pub(crate) async fn upload(
     let peer = crate::commands::utils::resolve_peer(&client, folder, &state.peer_cache).await?;
     let scope = Scope {
         account,
+        telegram: state.inner(),
+        lookup: Operation::Upload(folder),
         client: &client,
         peer: &peer,
         folder,

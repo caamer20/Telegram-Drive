@@ -25,7 +25,7 @@ Organize, transfer, preview, stream, sync, and share the files you keep in Saved
 Telegram Drive turns Telegram's familiar file storage into a focused, desktop-style workspace. The app connects directly to Telegram with credentials you provide; it does not run a separate file-storage or relay service. Every application feature is available without payment.
 
 > [!IMPORTANT]
-> Telegram Drive is an independent project and is not affiliated with Telegram FZ-LLC. Telegram provides unlimited cloud storage with no fixed total storage quota, subject to Telegram’s account, service, and rate limits. Telegram Drive caps each stored object at 2 GB. Desktop 4.6.0 introduces [TDMP1 splitting](Docs/TDMP1_FORMAT.md) for larger manual uploads. Earlier builds and Folder Sync retain the per-file limit. Keep an independent backup of important files.
+> Telegram Drive is an independent project and is not affiliated with Telegram FZ-LLC. Telegram provides unlimited cloud storage with no fixed total storage quota, subject to Telegram’s account, service, and rate limits. Telegram Drive caps each stored object at 2 GB. Desktop 4.6.0 introduced [TDMP1 splitting](Docs/TDMP1_FORMAT.md) for larger manual uploads. Earlier builds and Folder Sync retain the per-file limit. Keep an independent backup of important files.
 
 ## Contents
 
@@ -55,7 +55,7 @@ Telegram Drive turns Telegram's familiar file storage into a focused, desktop-st
 
 ## Download and install
 
-[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. The source tree can include features still in development for desktop 4.6.0. Android / Google TV **4.1.3** ships separately.
+[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. This source tree targets desktop **4.7.0** and may be ahead of the published installers. Android / Google TV **4.1.3** ships separately.
 
 | Platform | Download | Notes |
 | --- | --- | --- |
@@ -223,7 +223,7 @@ The following operations fail closed for encrypted objects while retaining their
 - Remote rename of encrypted Telegram media.
 - Plaintext-to-encrypted migration, decrypt-in-place migration, rekey/slot-management UI, and full format migration.
 
-In desktop 4.6.0, [WebDAV protected reads](WEBDAV_GUIDE.md#reading-protected-files) are off by default. If you enable **Read protected files while unlocked**, a local client with the private link can read names and plaintext for single-document files the active vault can authenticate. Locking the vault or switching accounts revokes open reads. Your client may keep copies it already received. Use the desktop app for multipart files.
+On desktop, [WebDAV protected reads](WEBDAV_GUIDE.md#reading-protected-files) are off by default. If you enable **Read protected files while unlocked**, a local client with the private link can read names and plaintext for single-document files the active vault can authenticate. Locking the vault or switching accounts revokes open reads. Your client may keep copies it already received. Use the desktop app for multipart files.
 
 TDENC2-protected audio, video, and PDF content can stream in supported in-app viewers while the vault is unlocked. The session-scoped credential is revoked when the vault locks, and the app does not publish a persistent plaintext copy. Download and authenticate other encrypted files before opening them in another application.
 
@@ -315,6 +315,7 @@ Do not expose these ports to a LAN or the internet. See the [REST API endpoint r
 | [Changelog](CHANGELOG.md) | Release notes, compatibility information, and upgrade history |
 | [Privacy Policy](PRIVACY.md) | Local data, Telegram data flow, crash reporting, sponsors, sharing, and supporter privacy |
 | [Verified file exports](Docs/VERIFIED_FILE_EXPORTS.md) | Keep a local copy and recover it before signing in |
+| [Transfer and vault troubleshooting](Docs/TRANSFER_AND_VAULT_TROUBLESHOOTING.md) | Preserve encrypted files, check Telegram waits and report problems safely |
 | [Incident and release recovery](Docs/INCIDENT_AND_RELEASE_RECOVERY.md) | Operational owners, containment, safe recovery and evidence for resuming release |
 | [Portable organization backup design](Docs/WORKSPACE_PORTABILITY.md) | Proposed encrypted format, merge preview and backward-compatible restore acceptance |
 | [Security Policy](SECURITY.md) | Private vulnerability reporting, redaction guidance, and responsible testing boundaries |

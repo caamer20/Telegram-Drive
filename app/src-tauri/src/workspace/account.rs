@@ -569,7 +569,10 @@ impl AccountGuard {
         {
             return self.validate_client_owner(user.bare_id());
         }
-        let user = client.get_me().await.map_err(|e| e.to_string())?;
+        let user = client
+            .get_me()
+            .await
+            .map_err(crate::commands::utils::map_error)?;
         self.validate_client_owner(user.bare_id())
     }
 

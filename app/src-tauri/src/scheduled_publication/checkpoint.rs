@@ -140,14 +140,17 @@ pub(super) async fn remember(peer: PeerId, id: i32) -> Result<(), String> {
     // Only Telegram's deferred-video path needs an update cursor. Ordinary
     // sends still make a single SendMedia call. Do not consume the session's cursor.
     let snapshot = receipt_lookup(async {
-        let client = engine.scheduled_client(&account).await?;
+        let client = engine.scheduled_client(&account, folder_id).await?;
         client
             .invoke(&tl::functions::updates::GetState {})
             .await
             .map_err(map_error)
     })
     .await;
-    if let Ok(state) = snapshot {
+    if let Ok(state) = engine
+        .scheduled_snapshot(&account, folder_id, snapshot)
+        .await
+    {
         // A conversion may race the server cursor snapshot. Keep its final
         // ID with the cursor so a restart can recover either way.
         if let Ok(observed) = super::recent_delivery(peer, id) {

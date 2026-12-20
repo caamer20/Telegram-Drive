@@ -1,10 +1,11 @@
 import { SettingsRow, SettingsToggle } from './SettingsControls';
 import i18n from '../../i18n';
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Shield, Lock, Key, Clock, Download, Upload, Eye, EyeOff, FileDown, FileUp, AlertTriangle, RefreshCw, Copy, HelpCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { useSettings } from '../../context/SettingsContext';
+import { useActionScope } from '../../hooks/useActionScope';
 import { useEncryption } from '../../hooks/useEncryption';
 import { EncryptionTransparencyDialog } from './EncryptionTransparencyDialog';
 import { requireAndroidReauthentication } from '../../services/androidReauthentication';
@@ -14,6 +15,7 @@ import type { UploadProtectionPreference } from '../../types/settings';
 
 function RecoveryDrillPanel({ encryption, onComplete }: { encryption: ReturnType<typeof useEncryption>; onComplete: () => void }) {
     const { t } = useTranslation();
+    const capture = useActionScope(String(encryption.vaultRevision));
     const [stage, setStage] = useState<'export' | 'verify'>('export');
     const [recoveryPassphrase, setRecoveryPassphrase] = useState('');
     const [bundle, setBundle] = useState('');
@@ -24,12 +26,14 @@ function RecoveryDrillPanel({ encryption, onComplete }: { encryption: ReturnType
 
     const createBundle = async () => {
         if (recoveryPassphrase.length < 8) return;
+        const isCurrent = capture();
         setBusy(true);
         try {
             await requireAndroidReauthentication(t('protection_labels.auth_export'));
+            if (!isCurrent()) return;
             setBundle(await encryption.exportRecovery(recoveryPassphrase));
         } catch (error) {
-            toast.error(t('recovery_copy.export_failed', { error: recoveryError(error, t) }));
+            if (isCurrent()) toast.error(t('recovery_copy.export_failed', { error: recoveryError(error, t) }));
         } finally {
             setBusy(false);
         }
@@ -37,12 +41,15 @@ function RecoveryDrillPanel({ encryption, onComplete }: { encryption: ReturnType
 
     const verifyRecovery = async () => {
         if (!verifyBundle.trim() || !verifyPassphrase) return;
+        const isCurrent = capture();
         setBusy(true);
         try {
             await requireAndroidReauthentication(t('protection_labels.auth_check'));
+            if (!isCurrent()) return;
             // Verification only: the vault file, its passphrase and its keys
             // are left exactly as they are.
             const result = await encryption.verifyRecovery(verifyBundle.trim(), verifyPassphrase);
+            if (!isCurrent()) return;
             if (!result.complete) {
                 toast.error(t('recovery_copy.bundle_mismatch'));
                 return;
@@ -50,7 +57,7 @@ function RecoveryDrillPanel({ encryption, onComplete }: { encryption: ReturnType
             onComplete();
             toast.success(t('recovery_copy.drill_passed'));
         } catch (error) {
-            toast.error(t('recovery_copy.test_failed', { error: recoveryError(error, t) }));
+            if (isCurrent()) toast.error(t('recovery_copy.test_failed', { error: recoveryError(error, t) }));
         } finally {
             setBusy(false);
         }
@@ -87,6 +94,7 @@ function RecoveryDrillPanel({ encryption, onComplete }: { encryption: ReturnType
 
 function ExportRecoverySection({ encryption }: { encryption: ReturnType<typeof useEncryption> }) {
     const { t } = useTranslation();
+    const capture = useActionScope(String(encryption.vaultRevision));
     const [showExport, setShowExport] = useState(false);
     const [exportPassphrase, setExportPassphrase] = useState('');
     const [exportedBundle, setExportedBundle] = useState<string | null>(null);
@@ -94,14 +102,17 @@ function ExportRecoverySection({ encryption }: { encryption: ReturnType<typeof u
 
     const handleExport = async () => {
         if (!exportPassphrase) return;
+        const isCurrent = capture();
         setExporting(true);
         try {
             await requireAndroidReauthentication(t('protection_labels.auth_export'));
+            if (!isCurrent()) return;
             const bundle = await encryption.exportRecovery(exportPassphrase);
+            if (!isCurrent()) return;
             setExportedBundle(bundle);
             toast.success(t('settings.export_success'));
         } catch (e) {
-            toast.error(t('settings.export_failed', { error: recoveryError(e, t) }));
+            if (isCurrent()) toast.error(t('settings.export_failed', { error: recoveryError(e, t) }));
         } finally {
             setExporting(false);
         }
@@ -173,6 +184,8 @@ function ImportRecoverySection({ encryption, vaultUnlocked }: { encryption: Retu
     const [vaultPassphrase, setVaultPassphrase] = useState('');
     const [confirmVaultPassphrase, setConfirmVaultPassphrase] = useState('');
     const [importing, setImporting] = useState(false);
+    const pending = useRef<AbortController | null>(null);
+    useLayoutEffect(() => () => pending.current?.abort(), []);
     // An unlocked vault keeps its passphrase. Otherwise the restored vault
     // needs one chosen here; the bundle passphrase is never reused silently.
     const needsVaultPassphrase = !vaultUnlocked;
@@ -189,31 +202,39 @@ function ImportRecoverySection({ encryption, vaultUnlocked }: { encryption: Retu
                 return;
             }
         }
+        pending.current?.abort();
+        const request = new AbortController();
+        pending.current = request;
+        const { signal } = request;
         const accepted = await confirm({
+            signal,
             title: t('settings.import_recovery_bundle'),
             message: t('settings.import_recovery_confirmation'),
             confirmText: t('settings.import'),
             variant: 'danger',
         });
-        if (!accepted) return;
+        if (!accepted || signal.aborted) return;
         setImporting(true);
         try {
             await requireAndroidReauthentication(t('protection_labels.auth_import'));
+            if (signal.aborted) return;
             const options = { vaultPassphrase: needsVaultPassphrase ? vaultPassphrase : undefined };
             try {
                 await encryption.importRecovery(importBundle.trim(), importPassphrase, options);
             } catch (error) {
+                if (signal.aborted) return;
                 const message = String(error);
                 if (!message.includes('RECOVERY_BUNDLE_MISMATCH')) throw error;
                 // The bundle lacks keys this vault uses. Replacing them is a
                 // separate, explicit decision; the old vault file is archived.
                 const replace = await confirm({
+                    signal,
                     title: t('settings.import_recovery_bundle'),
                     message: t('action_errors.replace_keys'),
                     confirmText: t('settings.import'),
                     variant: 'danger',
                 });
-                if (!replace) return;
+                if (!replace || signal.aborted) return;
                 await encryption.importRecovery(importBundle.trim(), importPassphrase, { ...options, allowKeyReplacement: true });
             }
             toast.success(t('settings.import_success'));
@@ -223,7 +244,7 @@ function ImportRecoverySection({ encryption, vaultUnlocked }: { encryption: Retu
             setVaultPassphrase('');
             setConfirmVaultPassphrase('');
         } catch (e) {
-            toast.error(t('settings.import_failed', { error: recoveryError(e, t) }));
+            if (!signal.aborted) toast.error(t('settings.import_failed', { error: recoveryError(e, t) }));
         } finally {
             setImporting(false);
         }
@@ -294,9 +315,14 @@ function ImportRecoverySection({ encryption, vaultUnlocked }: { encryption: Retu
 }
 
 export function EncryptionSettingsSection({ vaultOnly = false }: { vaultOnly?: boolean } = {}) {
+    const encryption = useEncryption();
+    // Reset passphrase fields, drill results and pending confirmations on lock or replacement.
+    return <VaultSettings key={encryption.vaultRevision} encryption={encryption} vaultOnly={vaultOnly} />;
+}
+
+function VaultSettings({ encryption, vaultOnly }: { encryption: ReturnType<typeof useEncryption>; vaultOnly: boolean }) {
     const { t } = useTranslation();
     const { settings, updateSetting, updateSettings } = useSettings();
-    const encryption = useEncryption();
     const [passphrase, setPassphrase] = useState('');
     const [confirmPassphrase, setConfirmPassphrase] = useState('');
     const [showPassphrase, setShowPassphrase] = useState(false);
@@ -314,6 +340,10 @@ export function EncryptionSettingsSection({ vaultOnly = false }: { vaultOnly?: b
     const caps = encryption.capabilities;
     const cryptoReady = encryption.capabilityState === 'ready' && caps?.core_available === true && encryption.vaultStatus !== null;
     const recoveryAvailable = cryptoReady && caps?.features.recovery === true;
+    const { refreshInventory } = encryption;
+    useEffect(() => {
+        if (cryptoReady && !vaultExists) void refreshInventory();
+    }, [cryptoReady, refreshInventory, vaultExists]);
     // A drill counts only for the vault it was run against. Drills recorded
     // before the vault identity existed stay valid.
     const vaultId = encryption.vaultStatus?.vault_id ?? '';
@@ -531,6 +561,11 @@ export function EncryptionSettingsSection({ vaultOnly = false }: { vaultOnly?: b
                     {!vaultExists ? (
                         /* Create Vault */
                         <div className="space-y-3">
+                            <div className="space-y-1 rounded-lg border border-app-warning/30 bg-app-warning/5 p-3 text-sm text-app-text">
+                                {(encryption.inventory?.total_files ?? 0) > 0 && <p className="font-semibold">{t('recovery263.found')}</p>}
+                                <p>{t('recovery263.newVault')}</p>
+                            </div>
+                            {recoveryAvailable && <ImportRecoverySection encryption={encryption} vaultUnlocked={false} />}
                             <p className="text-xs text-telegram-subtext">
                                 {t('settings.vault_create_prompt')}
                             </p>
@@ -581,7 +616,7 @@ export function EncryptionSettingsSection({ vaultOnly = false }: { vaultOnly?: b
                         /* Unlocked Vault */
                         <div className="space-y-3">
                             <p className="text-xs text-app-text">
-                                {t('settings.vault_is_unlocked')}
+                                {t('ui_copy.unlocked_session')}
                             </p>
                             <button
                                 onClick={handleLock}
@@ -670,7 +705,7 @@ export function EncryptionSettingsSection({ vaultOnly = false }: { vaultOnly?: b
                             </button>
                         </div>
                     )}
-                    {recoveryAvailable && (!vaultExists || !vaultUnlocked) && (
+                    {recoveryAvailable && vaultExists && !vaultUnlocked && (
                         <div className="border-t border-telegram-border/30 pt-3">
                             <ImportRecoverySection encryption={encryption} vaultUnlocked={false} />
                         </div>

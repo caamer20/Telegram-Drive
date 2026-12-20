@@ -348,8 +348,11 @@ pub async fn cmd_cleanup_process(
             || account.validate(),
             || async {
                 if virtual_file {
+                    let state = app.state::<crate::TelegramState>();
                     let scope = Scope {
                         account: &account,
+                        telegram: state.inner(),
+                        lookup: crate::commands::flood::Operation::General,
                         client: &client,
                         peer: &peer,
                         folder,

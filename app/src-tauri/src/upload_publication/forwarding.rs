@@ -149,6 +149,8 @@ pub(crate) async fn forward(
     target: &Peer,
     source: &Peer,
     mut expected: CopyIntent,
+    state: &crate::TelegramState,
+    folder: Option<i64>,
 ) -> Result<i32, String> {
     account.validate()?;
     if source.id().bot_api_dialog_id() != expected.source
@@ -167,7 +169,7 @@ pub(crate) async fn forward(
             save(account, expected).await?;
         }
     }
-    account.validate()?;
+    state.flood_owners.admit_upload(account, folder).await?;
     let id = send_forward(client, target, source, expected.message).await?;
     account.validate()?;
     if queued() {

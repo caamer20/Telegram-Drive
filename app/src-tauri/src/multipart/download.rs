@@ -4,7 +4,7 @@ use super::{read::Resolved, stream_reassembled, Object, Scope, StreamOptions};
 use crate::{
     bandwidth::BandwidthManager,
     commands::{
-        download_destination::{self, DownloadCollisionPolicy, DownloadOutcome},
+        download_destination::{self, DownloadOutcome},
         fs,
     },
     crypto::{
@@ -184,11 +184,15 @@ pub(crate) async fn download(
     scope: &Scope<'_>,
     message: &Message,
     destination: &Path,
-    policy: DownloadCollisionPolicy,
-    tid: &str,
-    prompt: Option<u64>,
+    request: &fs::DownloadFileRequest,
 ) -> Result<String, String> {
+    let tid = request.transfer_id.as_deref().unwrap_or_default();
+    let policy = request.collision_policy;
+    let prompt = request.prompt_token;
     let object = Object::of(message, scope)?;
+    if !object.name.ends_with(".tdenc") {
+        request.verify_protection(None)?;
+    }
     let flags = app.state::<TelegramState>().cancelled_transfers.clone();
     let token = tid.to_owned();
     let auth = Authorization::new(app, object.name.ends_with(".tdenc"), prompt, move || {
@@ -198,6 +202,12 @@ pub(crate) async fn download(
         Ok(())
     })?;
     let input = auth.resolve(scope, message, app).await?;
+    request.verify_protection(match (input.needs_vault, input.needs_prompt) {
+        (true, true) => Some("vault_and_passphrase"),
+        (true, false) => Some("vault"),
+        (false, true) => Some("passphrase"),
+        _ => None,
+    })?;
     let digest = input.manifest.full_sha256.clone();
     let length = input.manifest.total_plaintext_size;
     let parent = destination

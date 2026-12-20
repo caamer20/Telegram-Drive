@@ -1,6 +1,6 @@
 # Desktop release authorization
 
-The desktop source branch can be reviewed and pushed while the 4.6.0 release hold remains active. A version tag starts the release workflow. An RC tag can publish a public prerelease. Source publication does not authorize either action.
+The desktop source branch can be reviewed and pushed while the release hold remains active. A version tag starts the release workflow. An RC tag can publish a public prerelease. Source publication does not authorize either action.
 
 ## Owner controls before a release
 

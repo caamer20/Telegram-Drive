@@ -224,9 +224,11 @@ impl CryptoState {
             Kind::Create | Kind::Unlock | Kind::Import => {
                 let session_id = Self::new_unique_handle(&inner.sessions);
                 let wrapping_key = prepared.vault.wrapping_key()?.clone();
-                if matches!(kind, Kind::Import) {
-                    inner.sessions.clear();
-                }
+                // Only the committed session may consume a freshly staged credential.
+                // A failed preparation above must leave the active session intact.
+                inner.sessions.clear();
+                inner.operation_handles.clear();
+                inner.prompt_secrets.clear();
                 inner
                     .sessions
                     .insert(session_id, SessionInfo { wrapping_key });
@@ -491,7 +493,6 @@ impl CryptoState {
 
     /// Authorize an atomic publication, including a passphrase-only
     /// operation that started without an unlocked vault. Lock revokes both.
-    #[cfg(desktop)]
     pub(crate) fn with_vault_generation<T>(
         &self,
         generation: u64,

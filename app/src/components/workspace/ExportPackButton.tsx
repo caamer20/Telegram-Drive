@@ -81,7 +81,7 @@ export default function ExportPackButton({ ownerId, pack, selection, disabled }:
             }
             const destination = await open({ directory: true, multiple: false });
             if (typeof destination !== 'string' || !isCurrent()) return;
-            let promptToken: number | undefined;
+            let promptToken: string | undefined;
             if (protectedParts.length === 1) {
                 const { credential } = await import('../../services/multipart');
                 const file = protectedParts[0];

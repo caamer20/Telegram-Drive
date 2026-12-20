@@ -1722,5 +1722,30 @@
     "remove_secondary": "Eliminare definitivamente questa sessione salvata, i database locali e il vault? Prima fai una copia di sicurezza del pacchetto di recupero.",
     "remove_primary": "Rimuovere questa sessione salvata? I database e il vault restano su questo dispositivo.",
     "sign_out": "Uscire da questo account? I database e il vault restano su questo dispositivo."
+  },
+  "transferLimits": {
+    "used": "Uso settimanale",
+    "reserved": "Riservato",
+    "available": "Disponibile",
+    "reset": "Ripristino il {{date}}",
+    "quota": "Quota settimanale superata",
+    "accounting": "Verifica il conteggio del traffico",
+    "media_wait": "Telegram ha limitato i trasferimenti multimediali",
+    "slow_mode": "Modalità lenta in questa chat"
+  },
+  "recovery263": {
+    "newVault": "Una nuova cassaforte usa una nuova chiave. Riutilizzare la vecchia passphrase non sblocca i file della cassaforte precedente.",
+    "found": "Trovati file cifrati. Ripristina prima la cassaforte originale.",
+    "credentialHelp": "La passphrase della cassaforte apre quella cassaforte. Per il recupero offline usa la passphrase del file o il pacchetto di recupero originale con la sua passphrase di recupero.",
+    "vaultMismatch": "Questa cassaforte non ha potuto verificare il file.",
+    "metadata": "Metadati del file illeggibili",
+    "pending": "Aggiorna la cartella e riprova.",
+    "invalidCredential": "Controlla la passphrase del file o il pacchetto di recupero.",
+    "removeGroup": "Rimuovi solo il gruppo",
+    "removeGroupMessage": "Rimuovere «{{name}}»? Cartelle e file restano in Telegram.",
+    "deleteChannel": "Elimina il canale Telegram",
+    "deleteChannelMessage": "Eliminare definitivamente «{{name}}» e tutti i suoi messaggi e file da Telegram?",
+    "missingChannel": "«{{name}}» non è stato trovato su Telegram. Rimuovere la voce locale?",
+    "deleted": "«{{name}}» rimosso."
   }
 }

@@ -79,4 +79,6 @@ The release workflow does not publish to the Arch User Repository. AUR publicati
 
 ## Rollback
 
-Install a previously downloaded release package with the appropriate package tool. Do not delete the application data directory as part of a package rollback. If the issue is AppImage-only, the native distribution package is the preferred temporary alternative while retaining the same data and entitlement identifiers.
+For an AppImage-only problem, try the native distribution package of the **same version** first. Preserve the application data and entitlement identifiers. Back up the profile privately before changing versions.
+
+Do not open a newer transfer queue in v4.6.0 while it has active Telegram waits or unresolved downloads. The older scheduler cannot enforce the separate wait records. Rewriting a download in that version discards the selected document identity. See the [compatibility results](ISSUE_263_VERIFICATION.md#compatibility-and-rollback). Use a reviewed forward fix when compatibility is uncertain. Never delete application data to make a downgrade work.

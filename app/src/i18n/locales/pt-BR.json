@@ -1722,5 +1722,30 @@
     "remove_secondary": "Excluir permanentemente esta sessão salva, os bancos de dados locais e o cofre? Primeiro faça uma cópia de segurança do pacote de recuperação.",
     "remove_primary": "Remover esta sessão salva? Os bancos de dados e o cofre permanecem neste dispositivo.",
     "sign_out": "Sair desta conta? Os bancos de dados e o cofre permanecem neste dispositivo."
+  },
+  "transferLimits": {
+    "used": "Uso nesta semana",
+    "reserved": "Reservado",
+    "available": "Disponível",
+    "reset": "Reinicia em {{date}}",
+    "quota": "Cota semanal excedida",
+    "accounting": "Confira o registro de consumo de dados",
+    "media_wait": "O Telegram limitou a transferência de mídia",
+    "slow_mode": "Modo lento nesta conversa"
+  },
+  "recovery263": {
+    "newVault": "Um novo cofre usa uma nova chave. Reutilizar a senha antiga não abre os arquivos do cofre anterior.",
+    "found": "Há arquivos criptografados. Restaure o cofre original primeiro.",
+    "credentialHelp": "A senha do cofre abre esse cofre. Para recuperar offline, use a senha do arquivo ou o pacote de recuperação original com a senha de recuperação dele.",
+    "vaultMismatch": "Este cofre não conseguiu verificar o arquivo.",
+    "metadata": "Metadados do arquivo ilegíveis",
+    "pending": "Atualize a pasta e tente novamente.",
+    "invalidCredential": "Confira a senha do arquivo ou o pacote de recuperação.",
+    "removeGroup": "Remover só o grupo",
+    "removeGroupMessage": "Remover “{{name}}”? As pastas e os arquivos continuam no Telegram.",
+    "deleteChannel": "Excluir canal do Telegram",
+    "deleteChannelMessage": "Excluir permanentemente “{{name}}” e todas as mensagens e arquivos desse canal no Telegram?",
+    "missingChannel": "“{{name}}” não foi encontrado no Telegram. Remover o registro local?",
+    "deleted": "“{{name}}” removido."
   }
 }
