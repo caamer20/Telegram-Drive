@@ -36,14 +36,34 @@ async function main() {
   if (options.token !== undefined && !/^[a-fA-F0-9]{32}$/.test(options.token)) throw new Error('Invalid smoke run token');
   if (options.bundleType !== undefined && !['app', 'appimage', 'deb', 'rpm', 'nsis', 'msi'].includes(options.bundleType)) throw new Error('Invalid expected bundle type');
   const executable = fs.realpathSync(options.executable);
+  // Only a completed cleanup permits another cold launch. A failed probe
+  // must still leave a result for the other journey and fail the whole job.
+  const results = {};
+  for (const probe of ['qr', 'folder']) {
+    const token = probe === 'qr' ? options.token : '0' + randomBytes(16).toString('hex').slice(1);
+    const result = await launch(options, executable, probe, token);
+    if (result.error) {
+      console.error(`[packaged-smoke] ${probe} IPC failed: ${result.error.message}`);
+    } else {
+      results[probe] = result.ready;
+      console.log(`[packaged-smoke] ${probe} IPC passed.`);
+    }
+  }
+  const { qr, folder } = results;
+  if (!qr || !folder) throw new Error('Packaged application readiness failed.');
+  if (qr.version !== folder.version || qr.bundle_type !== folder.bundle_type) throw new Error('Packaged application changed between probes');
+  console.log(`[packaged-smoke] Startup readiness passed for ${path.basename(executable)} (${qr.version}, bundle ${qr.bundle_type ?? 'unchecked'}), QR and folder IPC in separate profiles.`);
+}
+async function launch(options, executable, probe, suppliedToken) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-drive-packaged-smoke-'));
   fs.chmodSync(root, 0o700);
   // Keep the normal suffix alpha-leading (124 random bits). Explicit numeric
   // nonces are escaped for D-Bus; the authentication token itself is unchanged.
-  const token = options.token ?? ('a' + randomBytes(16).toString('hex').slice(1));
+  const token = suppliedToken ?? ('a' + randomBytes(16).toString('hex').slice(1));
   const identifier = `com.cameronamer.telegramdrive.smoke.${/^\d/.test(token) ? 'r' : ''}${token}`;
-  fs.writeFileSync(path.join(root, '.packaged-startup-smoke'), `${token}\n`, { mode: 0o600 });
+  fs.writeFileSync(path.join(root, '.packaged-startup-smoke'), `${token}\n${probe}\n`, { mode: 0o600 });
   const environment = { ...process.env, TELEGRAM_DRIVE_STARTUP_SMOKE_ROOT: root, TELEGRAM_DRIVE_STARTUP_SMOKE_TOKEN: token, TELEGRAM_DRIVE_SMOKE_DISPOSABLE_USER: '1',
+    TELEGRAM_DRIVE_STARTUP_SMOKE_PROBE: probe,
     XDG_DATA_HOME: path.join(root, 'data'), XDG_CONFIG_HOME: path.join(root, 'config'), XDG_CACHE_HOME: path.join(root, 'cache'), TMPDIR: path.join(root, 'tmp'), TMP: path.join(root, 'tmp'), TEMP: path.join(root, 'tmp') };
   // Windows KnownFolder resolution belongs to the disposable OS account.
   // Replacing its profile variables can make SHGetKnownFolderPath fail.
@@ -75,18 +95,17 @@ async function main() {
           if (typeof value[name] !== 'string' || path.basename(value[name]) !== identifier) throw new Error(`Readiness ${name} is not the isolated Tauri profile`);
         }
         // Preserve the authenticated profile paths for cleanup even if a
-        // legacy app reports healthy local services before testing folder IPC.
+        // legacy app reports healthy local services before exercising IPC.
         ready = value;
-        if (value.folder_ipc_ready !== true) throw new Error('Packaged application did not confirm folder IPC readiness');
+        if (value[`${probe}_ipc_ready`] !== true) throw new Error(`Packaged application did not confirm ${probe} IPC readiness`);
         if (options.bundleType && value.bundle_type !== options.bundleType) throw new Error(`Runtime bundle type ${value.bundle_type ?? 'unknown'} does not match ${options.bundleType}`);
         break;
       }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    if (!ready || exited) throw failure || new Error(`Application readiness not reached${exited ? ' before early exit' : ' before deadline'}\n${output}`);
+    if (!ready || exited) throw failure || new Error(`${probe} IPC application readiness not reached${exited ? ' before early exit' : ' before deadline'}\n${output}`);
   } catch (error) {
     startupError = error;
-    throw error;
   } finally {
     let naturalExit;
     try {
@@ -122,11 +141,11 @@ async function main() {
       }
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     } catch (cleanupError) {
-      if (!startupError) throw cleanupError;
-      console.error(`[packaged-smoke] Cleanup also failed: ${cleanupError.message}`);
+      if (startupError) console.error(`[packaged-smoke] ${probe} IPC failed: ${startupError.message}`);
+      throw cleanupError;
     }
-    if (!startupError && naturalExit) throw new Error(`Application exited naturally before controlled smoke shutdown\n${output}`);
+    if (!startupError && naturalExit) startupError = new Error(`Application exited naturally before controlled smoke shutdown\n${output}`);
   }
-  console.log(`[packaged-smoke] Startup readiness passed for ${path.basename(executable)} (${ready.version}, bundle ${ready.bundle_type ?? 'unchecked'}), isolated profile ${identifier}.`);
+  return { ready, error: startupError };
 }
 main().catch(error => { console.error(`[packaged-smoke] ${error.message}`); process.exitCode = 1; });

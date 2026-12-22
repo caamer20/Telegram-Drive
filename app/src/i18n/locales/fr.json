@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "Liens",
+    "copy": "Copier le lien",
+    "confirm": "Ouvrir dans le navigateur ?",
+    "filter": "Filtrer cette page",
+    "refresh": "Actualiser les liens",
+    "empty": "Aucun lien enregistré pour le moment",
+    "no_matches": "Aucun lien correspondant sur cette page",
+    "caption": "Dans la légende",
+    "offline": "Vous êtes hors ligne. Reconnectez-vous pour charger les liens enregistrés.",
+    "failed": "Impossible de charger les liens enregistrés."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "Se déconnecter",

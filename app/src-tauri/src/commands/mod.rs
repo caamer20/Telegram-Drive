@@ -72,6 +72,8 @@ pub mod folder_groups;
 pub mod fs;
 pub mod network;
 pub mod preview;
+#[cfg(desktop)]
+pub(crate) mod saved_links;
 pub mod settings;
 pub mod settings_sync;
 pub mod sharing;

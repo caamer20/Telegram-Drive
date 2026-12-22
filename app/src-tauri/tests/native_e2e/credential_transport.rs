@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn webview_qr_start_poll_refresh_and_cancel_run_through_native_commands() {
+    let fixture = Fixture::new();
+    fixture.write(".integration-home", b"");
+    fixture.write(".qr-webview", b"");
+    let mut app = Backend::start(&fixture.0);
+    let result = app.ok_before(
+        json!({"command":"webview_qr_journey"}),
+        Duration::from_secs(110),
+    );
+    assert_eq!(result["outcome"], "verified", "{result}");
+    app.stop();
+}
+
+#[test]
 fn webview_carries_full_width_file_credentials_for_upload_and_download() {
     let fixture = Fixture::new();
     fixture.write(".integration-home", b"");

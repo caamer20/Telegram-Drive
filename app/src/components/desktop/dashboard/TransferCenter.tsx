@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { RetryFailedUploadsButton } from '../../shared/RetryFailedUploadsButton';
 import { TransferSortControl } from '../../shared/TransferSortControl';
 import { sortTransfers, type TransferSortOrder } from '../../../services/transferSort';
-import { CheckCircle2, ChevronDown, ChevronUp, Download, Pause, Play, UploadCloud, X } from 'lucide-react';
+import { ArrowUpDown, CheckCircle2, ChevronDown, ChevronUp, Download, Pause, Play, UploadCloud, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { DownloadItem, QueueItem, TelegramFolder } from '../../../types';
 import { formatBytes } from '../../../utils';
@@ -75,6 +75,23 @@ function isTransferStage(status: TransferStatus) {
 
 function isSkipped(item: QueueItem | DownloadItem) {
   return 'filename' in item && item.downloadOutcome === 'skipped';
+}
+
+// Report the combined bytes of running jobs only when every total is known.
+// Verification and queued jobs do not have a meaningful byte percentage.
+function runningPercent(items: Array<QueueItem | DownloadItem>) {
+  let done = 0;
+  let size = 0;
+  for (const item of items) {
+    if (!isTransferStage(item.status)) continue;
+    const bytes = 'filename' in item ? item.downloadedBytes : item.uploadedBytes;
+    const total = item.totalBytes;
+    if (item.status === 'verifying' || typeof total !== 'number' || !Number.isFinite(total) || total <= 0
+      || typeof bytes !== 'number' || !Number.isFinite(bytes)) return null;
+    done += Math.max(0, Math.min(bytes, total));
+    size += total;
+  }
+  return size ? Math.round(100 * done / size) : null;
 }
 
 function TransferProgress({ item, label }: { item: QueueItem | DownloadItem; label: string }) {
@@ -158,7 +175,7 @@ function TransferRow({
           </div>
           {'orderBlocked' in item && item.orderBlocked === true && <p className="text-metadata text-app-text-secondary">{t('settings.strict_upload_order')} · {t('settings.strict_upload_order_desc')}</p>}
           {item.status === 'cooldown' && item.retryAt && <p className="text-metadata text-app-text-secondary"><RetryTime at={item.retryAt} /></p>}
-          {(item.error || item.errorCategory) && <p className="mt-1 break-words text-metadata text-app-danger" role={item.status === 'error' ? 'alert' : 'status'}>{transferError(item, t)}</p>}
+          {(item.reason || item.error || item.errorCategory) && <p className="mt-1 break-words text-metadata text-app-danger" role={item.status === 'error' ? 'alert' : 'status'}>{transferError(item, t)}</p>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {retryable && <Button size="sm" variant="primary" disabled={retryBusy} aria-label={`${retryLabel}: ${name}`} onClick={onRetry}>{retryLabel}</Button>}
@@ -288,6 +305,8 @@ export function TransferCenter({
   const completedCount = items.filter(item => item.status === 'success' && !isSkipped(item)).length;
   const skippedCount = items.filter(isSkipped).length;
   const allComplete = completedCount === items.length;
+  const progress = expanded ? null : runningPercent(items);
+  const toggleLabel = `${expanded ? t('common.close') : t('files.open')} ${t('common.transfers')}`;
   const counts = [
     [t('activity.in_progress'), activeCount],
     [t('activity.attention'), attentionCount],
@@ -302,28 +321,32 @@ export function TransferCenter({
     + (aggregateSpeed > 0 ? ` · ${formatBytes(aggregateSpeed)}/s` : '');
 
   return (
-    <aside data-testid="transfer-center" data-ui-motion onKeyDown={stopControlShortcuts} className={`quiet-raised ui-enter fixed bottom-4 end-4 z-50 flex max-h-[min(560px,calc(100dvh-12rem))] flex-col overflow-hidden ${expanded ? 'w-[min(600px,calc(100vw-2rem))]' : 'w-[min(360px,calc(100vw-2rem))]'}`} aria-label={t('activity.title')}>
-      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-app-border-subtle px-4 py-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-control bg-app-selected text-app-accent" aria-hidden="true"><UploadCloud className="h-4 w-4" /></div>
+    <aside data-testid="transfer-center" data-ui-motion onKeyDown={stopControlShortcuts} className="desktop-transfers ui-enter mt-auto flex max-h-[min(44dvh,26rem)] shrink-0 flex-col overflow-hidden border-t border-app-border bg-app-surface" aria-label={t('activity.title')}>
+      <header className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 lg:px-5">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-app-selected text-app-accent" aria-hidden="true"><ArrowUpDown className="h-4 w-4" /></div>
         <div className="min-w-0 flex-1">
-          <h2 className="text-base font-semibold text-app-text">{t('common.transfers')}</h2>
-          <p className="truncate text-metadata text-app-text-secondary" title={summary}>{summary}</p>
+          <h2 className="text-ui font-semibold text-app-text">{t('common.transfers')}</h2>
+          <p className={`truncate text-metadata tabular-nums ${attentionCount ? 'text-app-warning' : 'text-app-text-secondary'}`} title={summary}>{summary}</p>
         </div>
+        {progress !== null && <div className="flex items-center gap-2 text-metadata tabular-nums text-app-text-secondary">
+          <Progress value={progress} label={t('activity.in_progress')} className="w-24" />
+          {t('activity.progress', { progress })}
+        </div>}
         {expanded && uploads.some(item => canCancelTransfer(item) && item.status !== 'paused') && <QueuePlaybackAction direction="upload" onClick={onPauseUploads} header />}
         {expanded && pausedUploads > 0 && <QueuePlaybackAction direction="upload" onClick={onResumeUploads} paused header />}
-        <IconButton
-          size="sm"
-          label={`${expanded ? t('common.close') : t('files.open')} ${t('common.transfers')}`}
+        <button type="button" className="quiet-control flex min-h-8 items-center gap-1.5 px-2 text-metadata font-semibold text-app-accent"
+          aria-label={toggleLabel}
           aria-expanded={expanded}
           aria-controls={expanded ? 'desktop-transfer-details' : undefined}
           onClick={() => setExpanded(value => !value)}
         >
+          {!expanded && toggleLabel}
           {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
-        </IconButton>
+        </button>
       </header>
 
       {expanded && (
-        <div className="flex shrink-0 justify-end border-b border-app-border-subtle px-4 py-2">
+        <div className="flex shrink-0 justify-end border-y border-app-border-subtle px-4 py-1.5">
           <TransferSortControl value={sortOrder} onChange={setSortOrder} />
         </div>
       )}

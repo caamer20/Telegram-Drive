@@ -548,7 +548,12 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
                                     qrPolling={qrPolling}
                                     onPhoneChange={setPhone}
                                     onSelectPhone={() => { leaveQr(); setLoginMethod("phone"); setError(null); }}
-                                    onSelectQr={() => { setLoginMethod("qr"); setError(null); void handleQrLogin(); }}
+                                    onSelectQr={() => {
+                                        // Only an explicit refresh should replace a live or pending code.
+                                        if (loginMethod === 'qr' && qrRun.current) return;
+                                        setLoginMethod("qr");
+                                        void handleQrLogin();
+                                    }}
                                     onPhoneSubmit={handlePhoneSubmit}
                                     onQrLogin={() => { void handleQrLogin(); }}
                                     onBack={() => { leaveQr(); setStep("setup"); }}

@@ -22,7 +22,7 @@ use std::{
 use tauri::Manager;
 
 static REMOTE: OnceLock<Mutex<Remote>> = OnceLock::new();
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Row {
     id: i32,
     folder: Option<i64>,
@@ -32,11 +32,16 @@ struct Row {
     mime: String,
     size: usize,
     random: i64,
+    #[serde(skip)]
+    raw_message: Option<Box<tl::enums::Message>>,
 }
 impl Row {
     fn message(&self, client: &Client) -> Message {
         let peer = self.folder.unwrap_or(101);
         let peers = PeerMap::new([tl::types::UserEmpty { id: peer }.into()], []);
+        if let Some(raw) = self.raw_message.as_deref() {
+            return Message::from_raw(client, raw.clone(), None, &peers);
+        }
         let mut raw = raw_inventory_row(&json!({"id":self.id,"documentId":self.document,
             "name":self.name,"caption":self.caption,"size":self.size,"mime":self.mime}))
         .0;
@@ -227,6 +232,7 @@ pub(crate) fn publish(
         mime,
         size: bytes.len(),
         random,
+        raw_message: None,
     };
     std::fs::write(r.file(row.document), bytes).map_err(error)?;
     let reply = row.message(client);
@@ -403,6 +409,26 @@ impl Driver {
             .transpose()?;
         let owner = Some("101".to_string());
         match action {
+            "saved_history" => {
+                // Present the same Telegram messages to both real listing paths.
+                let mut remote = remote.lock().map_err(error)?;
+                for value in request["rows"].as_array().ok_or("Expected history")? {
+                    let raw = super::saved_links::telegram_message(value)?;
+                    let id = raw.id();
+                    remote.rows.insert(
+                        id,
+                        Row {
+                            id,
+                            raw_message: Some(Box::new(raw)),
+                            ..Row::default()
+                        },
+                    );
+                }
+                Ok(json!(true))
+            }
+            "cached_files" => Ok(json!(
+                crate::commands::cmd_get_cached_files(folder, owner, app.clone()).await?
+            )),
             "read_events" => Ok(json!(std::mem::take(
                 &mut remote.lock().map_err(error)?.reads
             ))),

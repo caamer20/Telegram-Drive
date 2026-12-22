@@ -17,6 +17,7 @@ export async function desktopFixture(page: Page, options: {
   searchJourney?: boolean;
   holdFiles?: boolean;
   holdStartupHealth?: boolean;
+  packagedProbe?: 'qr' | 'invalid-qr' | 'folder';
   holdSupporter?: boolean;
   simulateCheckout?: boolean;
   supporterState?: 'active' | 'needs_refresh' | 'expired' | 'inactive';
@@ -227,6 +228,16 @@ export async function desktopFixture(page: Page, options: {
               if (command === options.credentialRestart) throw new Error('Session restore is unavailable');
               if (command === 'cmd_check_connection' && options.credentialRestart === 'unauthorized') return false;
             }
+          }
+          if (options.packagedProbe) {
+            const probe = options.packagedProbe === 'folder' ? 'folder' : 'qr';
+            if (command === 'cmd_get_startup_health') return { packaged_probe: args.packagedProbeReady ? undefined : probe };
+            if (probe === 'folder' && (args.ownerId === '-1' || args.req?.owner_id === '-1')) {
+              throw 'ACCOUNT_REQUIRED: Empty test profile';
+            }
+            if (command === 'cmd_auth_qr_login') throw 'API Hash cannot be empty.';
+            if (command === 'cmd_auth_qr_poll') throw options.packagedProbe === 'invalid-qr'
+              ? 'missing required key attempt' : 'Telegram client is not initialized.';
           }
           if (command === 'cmd_get_startup_health') {if(state.holdStartupHealth)await startupHealthGate;return { ready: true, sponsor_port: state.sponsorPort, streaming_port: options.streamingPort ?? 14201, streaming_port_is_fallback: (options.streamingPort ?? 14201) !== 14201 };}
           if (command === 'cmd_auth_qr_login') return 'tg://login?token=browser-fixture-only';

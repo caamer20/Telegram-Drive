@@ -14,9 +14,8 @@ pub struct StartupHealth {
     sponsor_port: u16,
     /// True when the preferred port was taken and another one was assigned.
     streaming_port_is_fallback: bool,
-    #[cfg(desktop)]
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    folder_ipc_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packaged_probe: Option<&'static str>,
 }
 
 /// Returns only after the core Rust-managed services required by the desktop UI
@@ -27,7 +26,7 @@ pub async fn cmd_get_startup_health(
     app: AppHandle,
     db_pool: State<'_, DbConnection>,
     stream_config: State<'_, StreamConfig>,
-    folder_ipc_ready: Option<bool>,
+    packaged_probe_ready: Option<String>,
 ) -> Result<StartupHealth, String> {
     let database_ready = crate::db::with_connection(db_pool.inner().clone(), |connection| {
         let mut statement = connection
@@ -47,11 +46,20 @@ pub async fn cmd_get_startup_health(
         return Err("One or more local services did not initialize correctly".to_string());
     }
 
-    // Health is also polled by other clients. Only the WebView's follow-up
-    // after the folder commands can complete a disposable packaged launch.
-    if folder_ipc_ready == Some(true) {
-        crate::startup_smoke::mark_ready(&app)?;
-    }
+    // Other clients also poll health. Only a matching WebView reply can
+    // complete the journey selected for this isolated process.
+    #[cfg(desktop)]
+    let requested = crate::startup_smoke::requested_probe(&app)?;
+    #[cfg(not(desktop))]
+    let requested = None;
+    let packaged_probe = match (requested, packaged_probe_ready.as_deref()) {
+        (Some(probe), Some(confirmed)) if probe == confirmed => {
+            crate::startup_smoke::mark_ready(&app)?;
+            None
+        }
+        (_, Some(_)) => return Err("Unexpected packaged startup acknowledgement".into()),
+        (probe, None) => probe,
+    };
 
     Ok(StartupHealth {
         database_ready,
@@ -60,8 +68,6 @@ pub async fn cmd_get_startup_health(
         streaming_port: stream_config.port,
         sponsor_port: crate::server::sponsor_port(),
         streaming_port_is_fallback: stream_config.port != crate::STREAM_PORT,
-        #[cfg(desktop)]
-        folder_ipc_required: folder_ipc_ready != Some(true)
-            && crate::startup_smoke::needs_folder_probe(&app)?,
+        packaged_probe,
     })
 }

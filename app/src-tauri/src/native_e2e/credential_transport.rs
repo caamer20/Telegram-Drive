@@ -1,6 +1,6 @@
-//! Real desktop WebView, IPC, staged single-use credentials and production
-//! transfers. The client has no network runner. Its remote storage is a
-//! disposable encrypted part sink and document fixture.
+//! Real desktop WebView and IPC. Neither journey has a network runner.
+//! QR uses synthetic pending token replies. Transfers use a disposable
+//! encrypted part sink and document fixture.
 use super::{error, CryptoState, FileVault};
 use crate::commands::fs::DownloadFileRequest;
 use crate::transfer_engine::TransferEnqueueRequest;
@@ -13,7 +13,7 @@ struct Page;
 impl tauri::Assets<tauri::Wry> for Page {
     fn get(&self, _: &AssetKey) -> Option<Cow<'_, [u8]>> {
         Some(Cow::Borrowed(
-            b"<!doctype html><title>Private transfer fixture</title>",
+            b"<!doctype html><title>Private desktop fixture</title>",
         ))
     }
     fn iter(&self) -> Box<AssetsIter<'_>> {
@@ -149,9 +149,60 @@ const SCRIPT: &str = r#"
 })();
 "#;
 
-pub(super) fn run(driver: &super::Driver) -> Result<Value, String> {
+// No authorization is fabricated. Only the Telegram export response is
+// controlled, so the real command dispatcher and attempt guards run.
+pub(crate) struct QrWebviewTransport;
+impl QrWebviewTransport {
+    pub(crate) fn pending(&self, attempt: u64) -> grammers_tl_types::enums::auth::LoginToken {
+        grammers_tl_types::types::auth::LoginToken {
+            token: attempt.to_be_bytes().to_vec(),
+            expires: i32::MAX,
+        }
+        .into()
+    }
+}
+
+const QR_SCRIPT: &str = r#"
+(async () => {
+  const send = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args);
+  const finish = outcome => send('complete_journey', { outcome });
+  const credentials = {apiId: 1, apiHash: 'synthetic-client'};
+  const login = () => send('cmd_auth_qr_login', credentials);
+  const poll = attempt => send('cmd_auth_qr_poll', {...credentials, attempt});
+  async function rejected(request, expected) {
+    try { await request; } catch (error) { if (error === expected) return; }
+    throw new Error('Expected specific error');
+  }
+  let step = 'cold dispatch';
+  try {
+    await rejected(send('cmd_auth_qr_login', {apiId: 0, apiHash: ''}), 'API Hash cannot be empty.');
+    await rejected(send('cmd_auth_qr_poll', {apiId: 0, apiHash: '', attempt: 0}), 'Telegram client is not initialized.');
+    const stale = 'This sign-in was replaced by a newer attempt.';
+    for (let index = 0; index < 10; index++) {
+      step = 'start';
+      const first = await login();
+      if (first.status !== 'pending' || !first.url.startsWith('tg://login?token=')) throw new Error();
+      step = 'poll';
+      const live = await poll(first.attempt);
+      if (live.status !== 'pending' || live.attempt !== first.attempt || live.url) throw new Error();
+      step = 'refresh';
+      const second = await login();
+      if (second.status !== 'pending' || !second.url || second.url === first.url) throw new Error();
+      await rejected(poll(first.attempt), stale);
+      if ((await poll(second.attempt)).status !== 'pending') throw new Error();
+      step = 'cancel';
+      await send('cmd_auth_cancel_code', {});
+      await rejected(poll(second.attempt), stale);
+    }
+    await finish('verified');
+  } catch { await finish(step + ' failed'); }
+})();
+"#;
+
+pub(super) fn run(driver: &super::Driver, qr: bool) -> Result<Value, String> {
     let root = &driver.root;
-    if !root.join(".prompt-webview").is_file() || !root.join(".integration-home").is_file() {
+    let marker = if qr { ".qr-webview" } else { ".prompt-webview" };
+    if !root.join(marker).is_file() || !root.join(".integration-home").is_file() {
         return Err("Missing private WebView fixture".into());
     }
     let mut context = crate::application_context();
@@ -181,18 +232,29 @@ pub(super) fn run(driver: &super::Driver) -> Result<Value, String> {
             crate::transfer_engine::cmd_transfer_enqueue_many,
             crate::transfer_engine::cmd_transfer_list,
             crate::commands::cmd_download_file,
+            crate::commands::cmd_auth_qr_login,
+            crate::commands::cmd_auth_qr_poll,
+            crate::commands::cmd_auth_cancel_code,
             prepare_transfer,
             attach_upload,
             legacy_input,
             accept_credentials,
             complete_journey
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            if qr {
+                let profile = app.path().app_data_dir()?;
+                if !profile.starts_with(&app.state::<FixtureRoot>().0) {
+                    return Err("Expected disposable QR profile".into());
+                }
+                app.manage(crate::commands::auth::FixtureProfileConnection);
+                app.manage(QrWebviewTransport);
+            }
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 .visible(false)
-                .on_page_load(|webview, event| {
+                .on_page_load(move |webview, event| {
                     if matches!(event.event(), tauri::webview::PageLoadEvent::Finished) {
-                        let _ = webview.eval(SCRIPT);
+                        let _ = webview.eval(if qr { QR_SCRIPT } else { SCRIPT });
                     }
                 })
                 .build()?;

@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "Pautan",
+    "copy": "Salin pautan",
+    "confirm": "Buka dalam pelayar?",
+    "filter": "Tapis halaman ini",
+    "refresh": "Muat semula pautan",
+    "empty": "Belum ada pautan disimpan",
+    "no_matches": "Tiada pautan sepadan pada halaman ini",
+    "caption": "Daripada kapsyen",
+    "offline": "Anda di luar talian. Sambung semula untuk memuatkan pautan yang disimpan.",
+    "failed": "Pautan yang disimpan tidak dapat dimuatkan."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "Log Keluar",

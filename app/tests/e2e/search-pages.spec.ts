@@ -1,5 +1,31 @@
 import { expect, test } from '@playwright/test';
-import { desktopFixture } from './desktop-fixture';
+import { desktopFixture, nativeCalls } from './desktop-fixture';
+
+test('list favorites stay with their source when search pages share a message number', async ({ page }) => {
+  await desktopFixture(page);
+  await page.goto('/');
+  await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const state = (window as any).__desktopTest;
+    state.searchDuplicateIds = true;
+    state.searchPageSize = 1;
+  });
+  await page.getByRole('button', { name: 'Search filters', exact: true }).click();
+  await page.getByLabel('Search scope').selectOption('all');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  const more = page.getByRole('button', { name: 'Show more files', exact: true });
+  await expect(more).toBeVisible();
+  const star = page.getByRole('button', { name: 'Favorite Holiday folder photo.jpg' });
+  await star.click();
+  await expect(star).toHaveAttribute('aria-pressed', 'true');
+  await more.click();
+  await expect(page.getByRole('button', { name: 'Favorite Holiday saved photo.jpg' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(star).toHaveAttribute('aria-pressed', 'true');
+  await star.click();
+  await expect(star).toHaveAttribute('aria-pressed', 'false');
+  expect((await nativeCalls(page, 'cmd_set_file_activity_flag')).map(({ args }) =>
+    [args.ownerId, args.folderId, args.messageId, args.value])).toEqual([['101', 9, 42, true], ['101', 9, 42, false]]);
+});
 
 test('global search separates failures, partial pages and a completed empty result', async ({ page }) => {
   await desktopFixture(page, { searchJourney: true, settings: { viewMode: 'grid' } });

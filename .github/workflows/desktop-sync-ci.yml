@@ -116,6 +116,18 @@ jobs:
         working-directory: app
         run: npm ci
 
+      - name: Exercise the Windows 4.6.0 to 4.7.0 NSIS upgrade on a disposable profile
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        shell: pwsh
+        run: ./scripts/smoke-windows-upgrade.ps1
+
+      - name: Check Windows dashboard navigation and settings with a controlled account
+        if: runner.os == 'Windows'
+        working-directory: app
+        run: |
+          npx playwright install chromium
+          npx playwright test tests/e2e/desktop-reliability.spec.ts --grep 'settings persist across restart|keyboard folder navigation|disconnected folder changes' --workers=1
+
       - name: Validate E2E-only testing policy and app security configuration
         run: |
           node scripts/check-rust-formatting.cjs

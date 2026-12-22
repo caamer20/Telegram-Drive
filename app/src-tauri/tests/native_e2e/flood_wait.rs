@@ -686,6 +686,50 @@ fn largest_typed_duration_cannot_wrap_or_dispatch_early() {
 }
 
 #[test]
+fn originating_wait_has_the_same_safe_reason_in_live_and_restored_queue_views() {
+    let fixture = Fixture::new();
+    let mut app = ready(&fixture);
+    enqueue(&mut app, &["premium"], false);
+    let stored = outcome(&mut app, "premium");
+    assert_eq!(stored["status"], "cooldown");
+    assert!(stored["reason"].is_null());
+    let check = |views: &Value, source: &str| {
+        let displayed = views[source].as_array().unwrap().last().unwrap();
+        for row in [&views["list"][0], &views["activity"]["jobs"][0], displayed] {
+            assert_eq!(row["id"], "premium");
+            assert_eq!(row["status"], "cooldown");
+            assert_eq!(row["retryAt"], stored["retryAt"]);
+            assert_eq!(row["reason"], "media_wait", "{source} {row}");
+        }
+    };
+    // The worker can persist its outcome just before emitting the update.
+    let start = Instant::now();
+    loop {
+        let views = app.ok(action("visible"));
+        if views["updates"]
+            .as_array()
+            .unwrap()
+            .last()
+            .is_some_and(|row| row["status"] == "cooldown")
+        {
+            check(&views, "updates");
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "Missing cooldown event"
+        );
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    assert_eq!(job(&snapshot(&mut app), "premium"), &stored);
+    app.stop();
+    let mut app = ready(&fixture);
+    check(&app.ok(action("visible")), "startup");
+    assert_eq!(job(&snapshot(&mut app), "premium"), &stored);
+    app.stop();
+}
+
+#[test]
 fn pending_siblings_show_effective_wait_to_list_activity_and_tray_after_restart() {
     let fixture = Fixture::new();
     let mut app = ready(&fixture);

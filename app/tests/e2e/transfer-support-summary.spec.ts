@@ -75,6 +75,72 @@ test('activity displays the effective wait and shares only recognized safe reaso
   expect(data).not.toMatch(/secret-|untrusted-private|ownerId/);
 });
 
+test('safe transfer reasons survive live updates and restart and match Activity and diagnostics', async ({ page }) => {
+  const retryAt = Date.now() + 3600000;
+  const base = { ownerId: '101', filename: 'Fixture.bin', progress: 12, updatedAt: Date.now() };
+  const upload = { ...base, id: 'media', direction: 'upload', kind: 'local_upload', status: 'cooldown', reason: 'media_wait', retryAt };
+  const download = { ...base, id: 'vault', direction: 'download', kind: 'download', messageId: 13, protectionMode: 'vault', status: 'failed', reason: 'unverified' };
+  const unknown = { ...download, id: 'other', reason: 'PRIVATE_UNKNOWN_REASON', errorCategory: 'network', error: 'PRIVATE_ERROR' };
+  await desktopFixture(page, {
+    persistTransfersAcrossReload: true,
+    transfers: [{ ...upload, status: 'pending', reason: undefined, retryAt: undefined }, download, unknown],
+    activityJobs: [upload, download, unknown],
+  });
+  await page.goto('/');
+  const mediaRow = page.getByTestId('transfer-row-media');
+  await expect(mediaRow).toContainText('Queued');
+  await page.evaluate(update => {
+    const state = (window as any).__desktopTest;
+    const row = state.jobs.find((item: {id: string}) => item.id === update.id);
+    Object.assign(row, update, { revision: row.revision + 1 });
+    state.emit('transfer-upserted', { ...row });
+  }, upload);
+  const checkRows = async () => {
+    await expect(mediaRow).toContainText('Telegram limited media transfers');
+    await expect(mediaRow.locator('time')).toHaveAttribute('datetime', new Date(retryAt).toISOString());
+    await expect(page.getByTestId('transfer-row-vault')).toContainText('This vault could not verify this file.');
+    await expect(page.getByTestId('transfer-row-other')).toContainText('Connection interrupted');
+    await expect(page.getByTestId('transfer-center')).not.toContainText('PRIVATE_');
+  };
+  await checkRows();
+  await page.getByRole('button', { name: 'Close Transfers', exact: true }).click();
+  await page.getByRole('button', { name: 'Your library', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Library views' }).getByRole('button', { name: 'Activity' }).click();
+  await expect(page.getByRole('heading', { name: 'Transfer activity', exact: true })).toBeVisible();
+  const wait = page.getByRole('article').filter({ hasText: 'Telegram limited media transfers' });
+  await expect(wait.locator('time')).toHaveAttribute('datetime', new Date(retryAt).toISOString());
+  await expect(page.getByText('This vault could not verify this file.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Preview diagnostic report' }).click();
+  const report = await page.getByRole('textbox', { name: 'Diagnostic report preview' }).inputValue();
+  expect(JSON.parse(report).transfers).toMatchObject([{ reason: 'media_wait', retryAt }, { reason: 'unverified' }, { reason: null }]);
+  expect(report).not.toMatch(/PRIVATE_|Fixture\.bin|ownerId/);
+  await page.reload();
+  await checkRows();
+  expect(await nativeCalls(page, 'cmd_transfer_retry')).toHaveLength(0);
+});
+
+test('queue explains recognized reason-only errors without treating an arbitrary reason as a wait', async ({ page }) => {
+  const job = { direction: 'upload', kind: 'local_upload', filename: 'Fixture.bin', status: 'failed' };
+  const reasons = [
+    ['telegram_wait', 'Telegram requested a wait'],
+    ['slow_mode', 'Slow mode in this chat'],
+    ['quota', 'Weekly quota exceeded'],
+    ['accounting', 'Check bandwidth accounting'],
+    ['credentials', 'Unlock or passphrase needed'],
+  ];
+  await desktopFixture(page, { transfers: [
+    ...reasons.map(([reason]) => ({ ...job, id: reason, reason })),
+    { ...job, id: 'unknown', reason: 'FLOOD_WAIT_120 PRIVATE_FIELD' },
+  ] });
+  await page.goto('/');
+  for (const [reason, message] of reasons) {
+    await expect(page.getByTestId(`transfer-row-${reason}`)).toContainText(message);
+  }
+  const row = page.getByTestId('transfer-row-unknown');
+  await expect(row).toContainText('Failed');
+  await expect(row).not.toContainText(/FLOOD_WAIT|PRIVATE_FIELD|Telegram|Next attempt/);
+});
+
 test('Activity gets a new file credential for a dual-mode download with a different vault', async ({page}) => {
   await desktopFixture(page, {
     encryptionReady:true, vaultState:'unlocked',

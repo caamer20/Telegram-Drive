@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 interface MenuPosition {
   x: number;
@@ -14,7 +14,7 @@ export function useSidebarFolderMenu(enabled: boolean) {
     event.stopPropagation();
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
-    setMenuPosition({ x: rect.left - 200, y: rect.bottom + 4 });
+    setMenuPosition({ x: rect.left, y: rect.bottom + 4 });
   }, []);
 
   const openFromContextMenu = useCallback((event: React.MouseEvent) => {
@@ -36,21 +36,30 @@ export function useSidebarFolderMenu(enabled: boolean) {
       if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
       setMenuPosition(null);
     };
+    const dismiss = () => setMenuPosition(null);
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      dismiss();
+      triggerRef.current?.focus();
+    };
+    window.addEventListener('keydown', onEscape, true);
+    window.addEventListener('resize', dismiss);
     window.addEventListener('pointerdown', closeOutside, true);
     window.addEventListener('contextmenu', closeOutside, true);
     return () => {
+      window.removeEventListener('keydown', onEscape, true);
+      window.removeEventListener('resize', dismiss);
       window.removeEventListener('pointerdown', closeOutside, true);
       window.removeEventListener('contextmenu', closeOutside, true);
     };
   }, [menuPosition]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!menuPosition || !menuRef.current) return;
     const rect = menuRef.current.getBoundingClientRect();
-    let x = menuPosition.x;
-    let y = menuPosition.y;
-    if (x + rect.width > window.innerWidth) x -= rect.width;
-    if (y + rect.height > window.innerHeight) y -= rect.height;
+    const x = Math.max(8, Math.min(menuPosition.x, window.innerWidth - rect.width - 8));
+    const y = Math.max(8, Math.min(menuPosition.y, window.innerHeight - rect.height - 8));
     if (x !== menuPosition.x || y !== menuPosition.y) setMenuPosition({ x, y });
   }, [menuPosition]);
 

@@ -2,6 +2,7 @@ import { type as osType, version as osVersion } from '@tauri-apps/plugin-os';
 import { version as appVersion } from '../../package.json';
 import { invoke } from '@tauri-apps/api/core';
 import type { DesktopTransferJob, TransferDirection, TransferKind, TransferStatus } from './desktopTransferEngine';
+import { safeTransferReason } from './transferError';
 
 export type TransferErrorCategory = 'network' | 'rate_limit' | 'unlock' | 'source_missing' | 'storage' | 'integrity' | 'account' | 'interrupted' | 'persistence' | 'cancelled' | 'other';
 export interface ActivityJob extends DesktopTransferJob {
@@ -32,10 +33,11 @@ export const protectedActivityMetadata = (job: DesktopTransferJob): boolean =>
   || ['waiting_for_unlock', 'encrypting', 'decrypting'].includes(job.status);
 
 function projectActivityJob(job: ActivityJob): ActivityJob {
+  const reason = safeTransferReason(job.reason);
   return protectedActivityMetadata(job) ? {
-    ...job, filename: '', path: undefined, url: undefined, savePath: undefined, tempZipPath: undefined,
+    ...job, reason, filename: '', path: undefined, url: undefined, savePath: undefined, tempZipPath: undefined,
     error: undefined, totalBytes: 0, transferredBytes: 0, speedBytesPerSec: 0,
-  } : job;
+  } : { ...job, reason };
 }
 
 export async function readTransferActivity(ownerId: string): Promise<TransferActivitySnapshot> {
@@ -83,7 +85,7 @@ export function redactedTransferReport(snapshot: TransferActivitySnapshot, curre
       kind: allowed(job.kind, ["local_upload", "url_upload", "download"]),
       status: allowed(job.status, ["pending", "paused", "waiting_for_network", "cooldown", "downloading", "uploading", "encrypting", "decrypting", "verifying", "waiting_for_unlock", "completed", "failed", "cancelled"]),
       errorCategory: allowed(job.errorCategory, ["network", "rate_limit", "unlock", "source_missing", "storage", "integrity", "account", "interrupted", "persistence", "cancelled", "other"]),
-      reason: allowed(job.reason, ['media_wait','slow_mode','telegram_wait','quota','accounting','credentials','unverified']),
+      reason: safeTransferReason(job.reason) ?? null,
       retryAt: job.status === 'cooldown' && Number.isSafeInteger(job.retryAt) && job.retryAt! > 0 && job.retryAt! <= 8640000000000000 ? job.retryAt : null,
       progress: Number.isFinite(job.progress) ? Math.max(0, Math.min(100, job.progress)) : 0,
       persistencePending: Boolean(job.persistencePending),

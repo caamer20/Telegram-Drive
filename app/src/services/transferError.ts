@@ -3,6 +3,24 @@ import type { TransferErrorCategory } from './transferActivity';
 type Translate = (key: string, values?: Record<string, unknown>) => string;
 interface Failure { reason?: string; error?: string; errorCategory?: TransferErrorCategory | null }
 
+// Keep queue labels, Activity and the public diagnostic report on one allowlist.
+const reasonKeys = {
+  media_wait: 'transferLimits.media_wait',
+  slow_mode: 'transferLimits.slow_mode',
+  telegram_wait: 'activity.category_rate_limit',
+  quota: 'transferLimits.quota',
+  accounting: 'transferLimits.accounting',
+  credentials: 'activity.category_unlock',
+  unverified: 'recovery263.vaultMismatch',
+} as const;
+
+export type TransferReason = keyof typeof reasonKeys;
+
+export function safeTransferReason(value: unknown): TransferReason | undefined {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(reasonKeys, value)
+    ? value as TransferReason : undefined;
+}
+
 // Older queue entries and transfers running before native persistence can carry
 // only a message. Match known reasons without exposing paths or remote errors.
 const reasons: [RegExp, string][] = [
@@ -25,8 +43,8 @@ const reasons: [RegExp, string][] = [
 ];
 
 export function transferError({ reason: code, error, errorCategory }: Failure, t: Translate): string {
-  if (code === 'unverified') return t('recovery263.vaultMismatch');
-  if (code && ['media_wait','slow_mode','quota','accounting'].includes(code)) return t('transferLimits.' + code);
+  const safe = safeTransferReason(code);
+  if (safe) return t(reasonKeys[safe]);
   const reason = reasons.find(([pattern]) => pattern.test(error ?? ''))?.[1];
   if (reason?.startsWith('transferLimits.') || reason?.startsWith('recovery263.')) return t(reason);
   if (errorCategory && /^(network|rate_limit|unlock|source_missing|storage|integrity|account|interrupted|persistence|cancelled)$/.test(errorCategory)) return t('activity.category_' + errorCategory);

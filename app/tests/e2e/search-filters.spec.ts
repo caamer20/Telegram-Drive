@@ -77,6 +77,7 @@ test('filters apply immediately, persist when closed, and reset without clearing
   const file = page.getByText('Holiday folder photo.jpg', { exact: true });
   await page.locator('[data-file-search]').fill('Holiday');
   await trigger.click();
+  await expect(page.getByRole('combobox', { name: 'Date', exact: true }).locator('option:checked')).toHaveText('Any date');
   await page.getByRole('combobox', { name: 'File type', exact: true }).selectOption('video');
   await expect(file).toHaveCount(0);
   await page.getByRole('combobox', { name: 'File type', exact: true }).selectOption('image');

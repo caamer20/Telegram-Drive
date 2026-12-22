@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "Links",
+    "copy": "Copy link",
+    "confirm": "Open in your browser?",
+    "filter": "Filter this page",
+    "refresh": "Refresh links",
+    "empty": "No saved links yet",
+    "no_matches": "No matching links on this page",
+    "caption": "From caption",
+    "offline": "You’re offline. Reconnect to load saved links.",
+    "failed": "Couldn’t load saved links."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "Log Out",

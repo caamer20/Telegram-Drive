@@ -29,6 +29,7 @@ import { formatBytes, isMediaFile, isPdfFile, isArchiveFile, isImageFile, copyTo
 // Components
 import { Sidebar } from './dashboard/Sidebar';
 import { TopBar } from './dashboard/TopBar';
+import { SavedMessagesTabs } from './dashboard/SavedMessagesTabs';
 import { FileExplorer, type SortDirection, type SortField } from './dashboard/FileExplorer';
 import { ExternalDropBlocker } from './dashboard/ExternalDropBlocker';
 import type { SettingsTab } from './dashboard/SettingsModal';
@@ -59,6 +60,7 @@ import { getAdjacentPreview, previewFileKey, samePreviewFile as sameFile } from 
 import i18n from '../../i18n';
 
 const LazyTransferCenter = lazy(() => import('./dashboard/TransferCenter').then(module => ({ default: module.TransferCenter })));
+const LazySavedLinks = lazy(() => import('./dashboard/SavedLinks'));
 const LazyBulkShareResults = lazy(() => import('./dashboard/BulkShareResults').then(module => ({ default: module.BulkShareResults })));
 const LazyRenameFolderModal = lazy(() => import('./dashboard/RenameFolderModal').then(module => ({ default: module.RenameFolderModal })));
 const LazyShareDialog = lazy(() => import('./dashboard/ShareDialog').then(module => ({ default: module.ShareDialog })));
@@ -161,11 +163,17 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
     const [supporterOfferTrigger, setSupporterOfferTrigger] = useState<SupporterPromptTrigger | null>(null);
     const [createFolderRequest, setCreateFolderRequest] = useState(0);
     const [activeSmartView, setActiveSmartView] = useState<SmartView | null>('recents');
+    const [linksOwner, setLinksOwner] = useState<string | null>(null);
+    const savedMessages = !!accountId && activeFolderId === null && activeSmartView === null;
+    const viewingLinks = savedMessages && linksOwner === accountId;
+    const [linkToolbar, setLinkToolbar] = useState<HTMLDivElement | null>(null);
+    const [linkView, setLinkView] = useState<'list' | 'grid'>('list');
     const [insightSummary, setInsightSummary] = useState<{ scope: string; count: number; complete: boolean } | null>(null);
     const [searchTerm, setSearchTerm] = useState("");
     const [searchFilters, setSearchFilters] = useState<FileSearchFilters>(DEFAULT_SEARCH_FILTERS);
     const search = useGlobalFileSearch(searchTerm, searchFilters, accountId);
     const searchResults = search.results;
+    const updateSearchResult = search.updateResult;
     const [folderSyncProgress, setFolderSyncProgress] = useState({ active: false, count: 0 });
     const fileLoadSequenceRef = useRef(0);
     const fileLoadScope = JSON.stringify([accountId, activeSmartView, activeFolderId]);
@@ -178,7 +186,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         return () => { fileLoadSequenceRef.current++; };
     }, [fileLoadScope]);
     useEffect(() => {
-        if (!accountId || activeSmartView) return;
+        if (!accountId || activeSmartView || viewingLinks) return;
         let disposed = false;
         const touch = () => {
             void invoke<boolean>('cmd_touch_file_inventory', { ownerId: accountId, folderId: activeFolderId }).then(present => {
@@ -188,7 +196,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         touch();
         const timer = window.setInterval(touch, 60_000);
         return () => { disposed = true; window.clearInterval(timer); };
-    }, [accountId, activeFolderId, activeSmartView, queryClient]);
+    }, [accountId, activeFolderId, activeSmartView, queryClient, viewingLinks]);
     useEffect(() => {
         let disposed = false;
         let revision = 0;
@@ -348,7 +356,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 onProgress: setFolderSyncProgress,
             });
         },
-        enabled: !!store && !!accountId,
+        enabled: !!store && !!accountId && !viewingLinks,
         staleTime: 5 * 60_000,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,
@@ -497,6 +505,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
 
     useLayoutEffect(() => {
         lastClickedIndexRef.current = -1;
+        setLinksOwner(null);
         setSelectedIds([]);
         setMoveRequest(null);
         setSearchTerm("");
@@ -608,7 +617,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         onShare: handleKeyboardShare,
         onRename: handleKeyboardRename,
         onShowShortcuts: () => setShowShortcuts(true),
-        enabled: !previewFile && !playingFile && !pdfFile && !archiveViewFile
+        enabled: !viewingLinks && !previewFile && !playingFile && !pdfFile && !archiveViewFile
             && !showMoveModal && !showSettings && !showShortcuts && !showHelp && !supporterOfferTrigger && workspaceKeys === null
             && !showRemoteUpload && !shareFile && !bulkShareLinks
             && settings.driveTourSeen && !showFirstFileGuide
@@ -674,6 +683,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
 
     const runFirstFileGuideAction = (action: 'download' | 'open') => {
         if (!accountId || !guideProgress?.uploadedFile || guideActionBusy) return;
+        setLinksOwner(null);
         const fileRef = guideProgress.uploadedFile;
         setGuideActionBusy(true);
         if (action === 'download') {
@@ -941,14 +951,13 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             value: nextValue,
         });
         if (generation !== fileLoadScopeRef.current.generation) return;
+        const patch = flag === 'favorite' ? { is_favorite: nextValue } : { is_pinned: nextValue };
+        updateSearchResult(file, patch);
         updateFileQueryData(
             queryClient,
             sourceFolder(file, activeFolderId),
             new Set([file.id]),
-            current => ({
-                ...current,
-                [flag === 'favorite' ? 'is_favorite' : 'is_pinned']: nextValue,
-            }),
+            current => ({ ...current, ...patch }),
             accountId,
         );
         await queryClient.invalidateQueries({
@@ -961,7 +970,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         } catch {
             if (generation === fileLoadScopeRef.current.generation) toast.error(t('common.operation_failed'));
         }
-    }, [accountId, activeFolderId, queryClient, t]);
+    }, [accountId, activeFolderId, queryClient, t, updateSearchResult]);
 
 
     const previewNeighbors = previewNeighborFiles();
@@ -981,7 +990,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
 
             <ExternalDropBlocker
                 currentFolderName={currentViewName}
-                enabled={isConnected}
+                enabled={isConnected && !viewingLinks}
                 onFilesDropped={handleDropUpload}
                 onUploadClick={handleManualUpload}
             />
@@ -1085,12 +1094,22 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 onDeleteGroup={handleDeleteGroup}
                 createFolderRequest={createFolderRequest}
                 activeSmartView={activeSmartView}
-                onSmartViewChange={setActiveSmartView}
+                onSmartViewChange={view => { setLinksOwner(null); setActiveSmartView(view); }}
             />
 
             <section aria-label={currentViewName} className="flex min-w-0 flex-1 flex-col">
-                <div className="desktop-chrome-row justify-end"><button type="button" onClick={() => { setWorkspaceInitialTab('library'); setWorkspaceInitialQuery(''); setWorkspaceKeys([]); }} className="quiet-control flex h-8 items-center gap-2 px-3 text-ui font-medium text-app-accent hover:bg-app-hover"><Files className="h-4 w-4" />{t('workspace.title')}</button></div>
                 <TopBar
+                    onOpenLibrary={() => { setWorkspaceInitialTab('library'); setWorkspaceInitialQuery(''); setWorkspaceKeys([]); }}
+                    linkTools={viewingLinks ? <div className="flex min-w-0 flex-1 items-center gap-2" ref={setLinkToolbar} /> : null}
+                    tabs={savedMessages && <SavedMessagesTabs links={viewingLinks} onChange={links => {
+                        if (links) {
+                            clearSelection();
+                            setInternalDrag(null);
+                            setPendingGuideAction(null);
+                            setGuideActionBusy(false);
+                        }
+                        setLinksOwner(links ? accountId : null);
+                    }} />}
                     currentFolderName={currentViewName}
                     fileCount={displayedFiles.length}
                     selectedIds={selectedIds}
@@ -1101,8 +1120,8 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                     onDownloadFolder={handleDownloadFolder}
                     onClearSelection={clearSelection}
                     onUploadClick={handleManualUpload}
-                    viewMode={viewMode}
-                    setViewMode={setViewMode}
+                    viewMode={viewingLinks ? linkView : viewMode}
+                    setViewMode={viewingLinks ? setLinkView : setViewMode}
                     cardScale={cardScale}
                     onCardScaleChange={setCardScale}
                     sortField={sortField}
@@ -1118,6 +1137,15 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                     onShowShortcuts={() => setShowShortcuts(true)}
                     onShowHelp={() => setShowHelp(true)}
                 />
+                {savedMessages && <div id="saved-links-panel" role="tabpanel" aria-labelledby="saved-links-tab"
+                    className={viewingLinks ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+                    {viewingLinks && linkToolbar && <LazyFeatureBoundary nonModal>
+                        <LazySavedLinks key={accountId} ownerId={accountId} connected={isConnected} toolbar={linkToolbar} view={linkView} />
+                    </LazyFeatureBoundary>}
+                </div>}
+                {/* Keep the file virtualizer and its scroll position while Links is open. */}
+                <div className={viewingLinks ? 'hidden' : 'contents'} inert={viewingLinks}
+                    {...(savedMessages ? { role: 'tabpanel', id: 'saved-files-panel', 'aria-labelledby': 'saved-files-tab' } : {})}>
                 {!search.enabled && filteringFiles && (
                     <div className="px-3 pb-0 pt-3">
                         <h2 className="text-ui font-medium text-app-text-secondary">
@@ -1167,12 +1195,38 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                     syncProgress={search.enabled ? undefined : folderSyncProgress}
                     selectionDisabled={isCrossFolderView}
                 />
+                </div>
+                {transferCenterRequested.current && (
+                    <LazyFeatureBoundary nonModal>
+                        <LazyTransferCenter
+                            openRequest={transferCenterOpenRequest}
+                            strictOrder={settings.strictUploadOrder}
+                            uploads={uploadQueue}
+                            downloads={downloadQueue}
+                            folders={folders}
+                            onClearUploads={clearUploads}
+                            onCancelUploads={cancelUploads}
+                            onPauseUploads={pauseUploads}
+                            onResumeUploads={resumeUploads}
+                            onCancelUpload={cancelUploadItem}
+                            onRetryUpload={retryUploadItem}
+                            onRetryFailedUploads={() => void retryFailedUploads()}
+                            retryingFailedUploads={retryingFailedUploads}
+                            onClearDownloads={clearDownloads}
+                            onCancelDownloads={cancelDownloads}
+                            onPauseDownloads={pauseDownloads}
+                            onResumeDownloads={resumeDownloads}
+                            onCancelDownload={cancelDownloadItem}
+                            onRetryDownload={retryDownloadItem}
+                        />
+                    </LazyFeatureBoundary>
+                )}
             </section>
 
             {workspaceKeys !== null && <LazyFeatureBoundary><LazyWorkspaceHub folders={folders} initialKeys={workspaceKeys} initialTab={workspaceInitialTab} initialQuery={workspaceInitialQuery}
                 onClose={() => { setWorkspaceKeys(null); setGuideActionBusy(false); }}
                 onOpen={(file, orderedFiles, localPath) => handlePreview(file, orderedFiles, localPath)}
-                onFolder={id => { setWorkspaceKeys(null); setGuideActionBusy(false); setActiveSmartView(null); setActiveFolderId(id); }} /></LazyFeatureBoundary>}
+                onFolder={id => { setWorkspaceKeys(null); setGuideActionBusy(false); setLinksOwner(null); setActiveSmartView(null); setActiveFolderId(id); }} /></LazyFeatureBoundary>}
 
             {previewFile && (
                 <LazyFeatureBoundary key={`preview:${previewFileKey(previewFile)}`}>
@@ -1209,32 +1263,6 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 </LazyFeatureBoundary>
             )}
 
-
-            {transferCenterRequested.current && (
-                <LazyFeatureBoundary nonModal>
-                    <LazyTransferCenter
-                        openRequest={transferCenterOpenRequest}
-                        strictOrder={settings.strictUploadOrder}
-                        uploads={uploadQueue}
-                        downloads={downloadQueue}
-                        folders={folders}
-                        onClearUploads={clearUploads}
-                        onCancelUploads={cancelUploads}
-                        onPauseUploads={pauseUploads}
-                        onResumeUploads={resumeUploads}
-                        onCancelUpload={cancelUploadItem}
-                        onRetryUpload={retryUploadItem}
-                        onRetryFailedUploads={() => void retryFailedUploads()}
-                        retryingFailedUploads={retryingFailedUploads}
-                        onClearDownloads={clearDownloads}
-                        onCancelDownloads={cancelDownloads}
-                        onPauseDownloads={pauseDownloads}
-                        onResumeDownloads={resumeDownloads}
-                        onCancelDownload={cancelDownloadItem}
-                        onRetryDownload={retryDownloadItem}
-                    />
-                </LazyFeatureBoundary>
-            )}
 
             {settingsModuleRequested.current && (
                 <LazyFeatureBoundary>

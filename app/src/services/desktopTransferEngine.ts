@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { DownloadItem, QueueItem } from '../types';
 import type { DownloadCollisionPolicy, DownloadOutcome } from '../types/transfers';
 import type { UploadDedupMode, VideoUploadMode } from '../types/settings';
+import { safeTransferReason } from './transferError';
 
 export type TransferDirection = 'upload' | 'download';
 export type TransferKind = 'local_upload' | 'url_upload' | 'download';
@@ -107,6 +108,7 @@ export const transferJobToUploadItem = (job: DesktopTransferJob): QueueItem => (
     folderId: job.folderId,
     status: uploadStatus(job.status),
     error: job.error,
+    reason: safeTransferReason(job.reason),
     errorCategory: job.errorCategory,
     retryAt: job.retryAt,
     progress: job.progress,
@@ -133,6 +135,7 @@ export const transferJobToDownloadItem = (job: DesktopTransferJob): DownloadItem
     folderId: job.folderId,
     status: downloadStatus(job.status),
     error: job.error,
+    reason: safeTransferReason(job.reason),
     errorCategory: job.errorCategory,
     retryAt: job.retryAt,
     progress: job.progress,

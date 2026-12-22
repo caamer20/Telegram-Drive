@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "Mga link",
+    "copy": "Kopyahin ang link",
+    "confirm": "Buksan sa browser?",
+    "filter": "Salain ang pahinang ito",
+    "refresh": "I-refresh ang mga link",
+    "empty": "Wala pang naka-save na link",
+    "no_matches": "Walang katugmang link sa pahinang ito",
+    "caption": "Mula sa caption",
+    "offline": "Offline ka. Kumonekta muli para ma-load ang mga naka-save na link.",
+    "failed": "Hindi ma-load ang mga naka-save na link."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "Mag-log Out",

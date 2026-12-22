@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "Liên kết",
+    "copy": "Sao chép liên kết",
+    "confirm": "Mở trong trình duyệt?",
+    "filter": "Lọc trang này",
+    "refresh": "Làm mới liên kết",
+    "empty": "Chưa có liên kết đã lưu",
+    "no_matches": "Không có liên kết phù hợp trên trang này",
+    "caption": "Từ chú thích",
+    "offline": "Bạn đang ngoại tuyến. Hãy kết nối lại để tải các liên kết đã lưu.",
+    "failed": "Không thể tải các liên kết đã lưu."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "Đăng xuất",

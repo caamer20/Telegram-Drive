@@ -115,11 +115,11 @@ function AppContent() {
     const checkSession = async () => {
       try {
         setStartupProgress({ stage: "local", percent: 18 });
-        const health = await invoke<{ folder_ipc_required?: boolean } | null>("cmd_get_startup_health");
+        const health = await invoke<{ packaged_probe?: 'qr' | 'folder' } | null>("cmd_get_startup_health");
         if (cancelled) return;
-        if (health?.folder_ipc_required) {
-          const { checkFolderDispatch } = await import("./services/packagedFolderCheck");
-          if (!cancelled) await checkFolderDispatch();
+        if (health?.packaged_probe) {
+          const { checkPackagedDispatch } = await import("./services/packagedFolderCheck");
+          if (!cancelled) await checkPackagedDispatch(health.packaged_probe);
           return;
         }
         setStartupProgress({ stage: "session", percent: 38 });
