@@ -3,21 +3,9 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const net = require('node:net');
 const os = require('node:os');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
-const { createRequire } = require('node:module');
-const { chromium } = createRequire(path.resolve(__dirname, '../app/package.json'))('playwright');
-
-async function localPort() {
-  const server = net.createServer();
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-  const port = server.address().port;
-  await new Promise(resolve => server.close(resolve));
-  return port;
-}
-
 function installedStack(exe) {
   const file = fs.readFileSync(exe);
   assert.equal(file.readUInt16LE(), 0x5a4d, 'Missing DOS header');
@@ -29,32 +17,13 @@ function installedStack(exe) {
   return Number(file.readBigUInt64LE(optional + 72));
 }
 
-// Accept only the top-level application content on the loopback connection
-// assigned to this child. A WebView that stops responding never counts as ready.
-async function attach(port, record, stopped) {
-  const deadline = Date.now() + 45000;
-  let browser;
-  while (!stopped() && Date.now() < deadline) {
-    if (!browser && fs.existsSync(record)) {
-      browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 1500 }).catch(() => null);
-    }
-    const page = browser?.contexts().flatMap(context => context.pages())
-      .find(page => /^https?:\/\/tauri\.localhost\//.test(page.url()));
-    if (page) return page;
-    await delay(100);
-  }
-  throw new Error('Installed WebView2 did not load the application');
-}
-
 async function normalLaunch(exe, version, firstRun, settled) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'td-interaction-'));
   const record = path.join(root, 'launch.json');
   const config = path.join(root, 'job.json');
-  const port = await localPort();
   fs.writeFileSync(config, JSON.stringify({ executable: exe, args: [], record }));
-  // Limit Playwright access to the child WebView in this disposable job.
-  const env = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: path.join(root, 'webview'),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port + ' --remote-debugging-address=127.0.0.1' };
+  // Keep the normal runner profile across installations and restarts.
+  const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (/^(TELEGRAM_DRIVE_STARTUP_SMOKE_|TELEGRAM_DRIVE_SMOKE_)|TOKEN|SECRET|PASSWORD|PRIVATE_KEY/i.test(key)) delete env[key];
   }
@@ -67,84 +36,34 @@ async function normalLaunch(exe, version, firstRun, settled) {
     job.once('error', done);
     job.once('close', done);
   });
-  let stage = 'launch', failure, timer;
-  const step = value => {
-    stage = value;
-    console.log('[windows-interaction]', version, settled ? 'restart' : 'first launch', stage);
-  };
+  let failure, timer, driver;
   const exercise = async () => {
-    const page = await attach(port, record, () => exited);
-    page.setDefaultTimeout(10000);
+    while (!exited && !fs.existsSync(record)) await delay(50);
+    if (exited) throw new Error('Application exited before launch');
     const pid = JSON.parse(fs.readFileSync(record, 'utf8')).process_id;
     assert(Number.isSafeInteger(pid) && pid > 0);
-    const windowHandle = () => execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      '$p = Get-Process -Id ' + pid + ' -ErrorAction Stop; if (!$p.Responding -or !$p.MainWindowHandle) {exit 1}; $p.MainWindowHandle.ToInt64()'],
-    { timeout: 8000, encoding: 'utf8' }).trim();
-    console.log('[windows-interaction] WebView2', page.context().browser().version(), 'PID', pid);
-    const consent = page.getByRole('button', { name: 'No thanks', exact: true });
-    const theme = page.getByRole('button', { name: /^Switch to (Light|Dark) Mode$/ });
-    step('normal startup');
-    await (firstRun ? consent : theme).waitFor();
-    const hwnd = windowHandle();
-    assert(hwnd && hwnd !== '0', 'No visible top-level window');
-    if (settled) {
-      step('idle control');
-      await delay(5500);
-    }
-    await page.bringToFront();
-    assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
-    const point = await page.evaluate(() => {
-      for (const x of [16, 40, 72]) {
-        const y = Math.floor(innerHeight / 2);
-        const el = document.elementFromPoint(x, y);
-        if (el && !el.closest('a,button,select,textarea,input,iframe,[role=button]')) return { x, y };
+    console.log('[windows-interaction]', version, settled ? 'restart' : 'first launch', 'PID', pid);
+    // The Windows desktop edition includes the .NET Framework UI Automation assemblies.
+    driver = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File',
+      path.join(__dirname, 'smoke-windows-ui.ps1'), '-ApplicationId', String(pid),
+      '-Phase', firstRun ? 'first' : settled ? 'restart' : 'upgrade'],
+      { env, stdio: ['ignore', 'inherit', 'inherit'] });
+    const code = await new Promise((resolve, reject) => {
+      driver.once('error', reject);
+      driver.once('close', resolve);
+    });
+    assert.equal(code, 0, 'Windows interaction failed');
+    const settings = path.join(env.APPDATA, 'com.cameronamer.telegramdrive', 'settings.json');
+    for (let retry = 0; retry < 60; retry++) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(settings, 'utf8')).settings;
+        if (saved.crashReportingConsentSeen === true && saved.crashReportingEnabled === false) return;
+      } catch (error) {
+        if (!(error instanceof SyntaxError) && !['ENOENT', 'EBUSY'].includes(error.code)) throw error;
       }
-    });
-    assert(point, 'No blank application area');
-    step('pointer movement');
-    await page.mouse.move(point.x, point.y);
-    step('blank-area click');
-    await page.mouse.click(point.x, point.y);
-    if (firstRun) {
-      step('decline reporting');
-      await consent.click();
-      await consent.waitFor({ state: 'hidden' });
+      await delay(100);
     }
-    await theme.waitFor();
-    assert.equal(await consent.count(), 0, 'Consent choice was lost during restart or upgrade');
-    step('theme click');
-    const before = await theme.getAttribute('aria-label');
-    await theme.click();
-    await page.getByRole('button', { name: before === 'Switch to Light Mode'
-      ? 'Switch to Dark Mode' : 'Switch to Light Mode', exact: true }).waitFor();
-    step('keyboard and help');
-    const help = page.getByRole('button', { name: 'How do I get my API credentials?', exact: true });
-    await help.press('Enter');
-    const close = page.getByRole('button', { name: 'Close help', exact: true });
-    await close.click();
-    await close.waitFor({ state: 'hidden' });
-    step('native response');
-    const healthy = () => page.evaluate(async () => {
-      const status = await window.__TAURI_INTERNALS__.invoke('cmd_get_startup_health');
-      return document.visibilityState === 'visible' && status.database_ready && status.app_data_ready
-        && status.streaming_runtime_ready && !status.packaged_probe && !status.folder_ipc_required;
-    });
-    assert.equal(await healthy(), true);
-    if (version !== '4.6.0') {
-      step('signed-out folder request');
-      const rejected = await page.evaluate(async () => {
-        try {
-          await window.__TAURI_INTERNALS__.invoke('cmd_get_files', {
-            ownerId: '-1', folderId: 1, requestId: 'first-interaction', forcePoll: true,
-          });
-        } catch (error) { return String(error).startsWith('ACCOUNT_REQUIRED:'); }
-        return false;
-      });
-      assert(rejected, 'Expected signed-out account check');
-    }
-    step('follow-up response');
-    assert.equal(await healthy(), true);
-    assert.equal(windowHandle(), hwnd, 'Main window closed, hid or was replaced');
+    throw new Error('Reporting preference was not saved');
   };
   try {
     await Promise.race([exercise(), finished.then(() => { throw new Error('Application exited'); }),
@@ -152,6 +71,7 @@ async function normalLaunch(exe, version, firstRun, settled) {
   } catch (error) { failure = error; }
   finally {
     clearTimeout(timer);
+    if (driver && driver.exitCode === null) driver.kill();
     fs.writeFileSync(record + '.stop', 'stop');
     await Promise.race([finished, delay(15000, undefined, { ref: false })]);
     if (!exited) { job.kill(); throw new Error('Windows owner did not confirm shutdown'); }
@@ -162,14 +82,14 @@ async function normalLaunch(exe, version, firstRun, settled) {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   if (outcome.natural_exit) {
     const code = outcome.exit_code >>> 0;
-    console.log('[windows-interaction] natural exit at', stage, '0x' + code.toString(16));
+    console.log('[windows-interaction] natural exit after the last reported stage', '0x' + code.toString(16));
     // The historical control may reproduce the known Windows stack fault.
     // Never accept a crash from a candidate, even at the identical stage.
     if (version === '4.7.0' && code === 0xc00000fd) return false;
     throw new Error('Unexpected natural exit');
   }
   if (failure) throw failure;
-  console.log('[windows-interaction] Visible window and native bridge responsive on', version);
+  console.log('[windows-interaction] Visible window, responsive controls and saved reporting choice on', version);
   return true;
 }
 
