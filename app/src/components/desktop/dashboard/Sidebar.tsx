@@ -1,9 +1,9 @@
 import { sanitizeDisplayName } from '../../../utils/displayName';
 import i18n from '../../../i18n';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, Database, type LucideIcon } from 'lucide-react';
+import { Bookmark, HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { SidebarItem } from './SidebarItem';
+import { SidebarItem, sidebarRowClass } from './SidebarItem';
 import { BandwidthWidget } from './BandwidthWidget';
 import { TelegramFolder, BandwidthStats, FolderGroup, type SmartView } from '../../../types';
 import { useSettings } from '../../../context/SettingsContext';
@@ -20,6 +20,8 @@ import { SyncStatusBadge } from '../sync/SyncStatusBadge';
 
 const AccountTrigger = lazy(() => import('./AccountTrigger').then(module => ({ default: module.AccountTrigger })));
 const ExistingChannelHelp = lazy(() => import('./ExistingChannelHelp'));
+
+const sectionTitle = 'px-2.5 text-[10px] font-semibold uppercase tracking-wider text-app-text-secondary';
 
 const PRESET_COLORS = [
     '#3B82F6', // Blue
@@ -181,6 +183,7 @@ export function Sidebar({
         return folder.group_id === activeGroupId;
     });
 
+    const groupColors = new Map(groups.map(group => [group.id, group.color_hex]));
     const renderSmartViewButton = ([view, Icon, label]: readonly [SmartView, LucideIcon, string]) => (
         <button
             key={view}
@@ -188,44 +191,62 @@ export function Sidebar({
             onClick={() => onSmartViewChange?.(view)}
             title={label}
             aria-current={activeSmartView === view ? 'page' : undefined}
-            className={`quiet-control flex h-8 w-full items-center ${settings.sidebarCollapsed ? 'justify-center' : 'gap-2 px-2.5'} text-ui font-medium ${activeSmartView === view ? 'bg-app-selected text-app-accent' : 'text-app-text-secondary hover:text-app-text'}`}
+            className={sidebarRowClass(activeSmartView === view, settings.sidebarCollapsed)}
         >
             <Icon className="h-4 w-4 shrink-0" />
-            {!settings.sidebarCollapsed && <span>{label}</span>}
+            {!settings.sidebarCollapsed && <span className="truncate">{label}</span>}
         </button>
     );
 
     return (
-        <aside 
+        <aside
             className="flex shrink-0 flex-col border-e border-app-border-subtle bg-app-sidebar transition-[width] duration-[var(--motion-slow)]"
             style={{ width: settings.sidebarCollapsed ? quietMetrics.sidebarWidth.collapsed : quietMetrics.sidebarWidth.expanded }}
             onClick={e => e.stopPropagation()}
         >
-            <div className={`desktop-chrome-row ${settings.sidebarCollapsed ? 'flex-col justify-center gap-px' : 'justify-between'}`}>
-                <div className="flex items-center gap-2">
-                    <img src="/logo.svg" className={settings.sidebarCollapsed ? 'h-[22px] w-[22px]' : 'h-6 w-6'} alt={i18n.t('common.app_title')} />
+            <div className={`desktop-chrome-row bg-app-canvas ${settings.sidebarCollapsed ? 'flex-col justify-center gap-px' : 'justify-between'}`}>
+                <div className="flex min-w-0 items-center gap-2.5">
+                    <img src="/logo.svg" className={settings.sidebarCollapsed ? 'h-[22px] w-[22px]' : 'size-[30px] shrink-0'} alt={t('common.app_title')} />
                     {!settings.sidebarCollapsed && (
-                        <span className="text-app-title font-semibold tracking-[-0.01em] text-app-text">{t('common.app_title')}</span>
+                        <span aria-hidden="true" className="truncate text-app-title font-bold tracking-tight text-app-text">{t('common.app_title')}</span>
                     )}
                 </div>
                 <button
                     onClick={() => updateSetting('sidebarCollapsed', !settings.sidebarCollapsed)}
-                    className={`quiet-control flex items-center justify-center text-app-text-tertiary hover:text-app-text ${settings.sidebarCollapsed ? 'h-[15px] w-6' : 'h-7 w-7'}`}
+                    className={`quiet-control flex shrink-0 items-center justify-center text-app-text-secondary hover:text-app-text rtl:rotate-180 ${settings.sidebarCollapsed ? 'h-5 w-6' : 'h-7 w-7'}`}
+                    aria-expanded={!settings.sidebarCollapsed}
                     title={settings.sidebarCollapsed ? t('common.expand_sidebar') : t('common.collapse_sidebar')}
                 >
                     {settings.sidebarCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
                 </button>
             </div>
 
-                {settings.sidebarCollapsed ? <div className="desktop-chrome-row" aria-hidden="true" /> : (
-                    <div className="flex shrink-0 flex-col">
-                        <div className="desktop-chrome-row justify-between">
-                            <span className="text-ui font-medium text-app-text-tertiary">
-                                {t('common.groups')}
+            <nav className="min-h-0 flex-1 scroll-pt-12 space-y-0.5 overflow-y-auto px-2 py-3">
+                <SidebarItem
+                    icon={Bookmark}
+                    label={t('common.saved_messages')}
+                    active={activeFolderId === null && !activeSmartView}
+                    onClick={() => { onSmartViewChange?.(null); setActiveFolderId(null); }}
+                    folderId={null}
+                    collapsed={settings.sidebarCollapsed}
+                />
+                {([
+                    ['recents', Clock3, t('common.recents')],
+                    ['favorites', Star, t('common.favorites')],
+                    ['pinned', Pin, t('common.pinned')],
+                    ['offline', HardDrive, t('common.offline_files')],
+                ] as const).map(renderSmartViewButton)}
+
+                {!settings.sidebarCollapsed && (
+                    <>
+                        <div className="flex items-center justify-between pt-3">
+                            <span className={sectionTitle}>
+                                {settings.hideGroups ? t('common.folders') : t('common.groups')}
                             </span>
                             <div className="flex items-center gap-1">
                                 <button
                                     onClick={() => updateSetting('hideGroups', !settings.hideGroups)}
+                                    aria-expanded={!settings.hideGroups}
                                     className="quiet-control flex h-7 w-7 items-center justify-center text-app-text-tertiary hover:text-app-text"
                                     title={settings.hideGroups ? t('common.show_groups') : t('common.hide_groups')}
                                 >
@@ -249,7 +270,7 @@ export function Sidebar({
                         </div>
 
                         {!settings.hideGroups && showGroupEditor && (
-                            <div className="quiet-surface mx-3 mb-2.5 flex flex-col gap-2.5 p-2.5 ui-enter">
+                            <div className="quiet-surface mb-2.5 flex flex-col gap-2.5 p-2.5 ui-enter">
                                 <div>
                                     <label htmlFor="sidebar-group-name" className="mb-1 block text-badge font-medium text-app-text-secondary">
                                         {editingGroup ? t('common.edit_group_name') : t('common.new_group_name')}
@@ -287,11 +308,11 @@ export function Sidebar({
                                     </div>
                                 </div>
 
-                                <div className="flex gap-2 justify-end mt-1">
+                                <div className="mt-1 flex flex-wrap justify-end gap-2">
                                     {editingGroup && (
                                         <button
                                             onClick={() => handleDeleteGroupClick(editingGroup)}
-                                            className="mr-auto p-1.5 text-red-500 hover:bg-red-500/10 rounded transition-colors"
+                                            className="me-auto rounded p-1.5 text-app-danger transition-colors hover:bg-app-danger/10"
                                             title={t('common.delete_group')}
                                             aria-label={t('common.delete_group')}
                                         >
@@ -321,15 +342,10 @@ export function Sidebar({
                         )}
 
                         {!settings.hideGroups && (
-                            <div 
-                                className="group-tabs-scroll flex items-center gap-2 overflow-x-auto px-3 pb-2.5 pt-2"
-                                style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+                            <div
+                                className="group-tabs-scroll sticky top-0 z-10 flex items-center gap-1.5 overflow-x-auto bg-app-sidebar px-1 py-1.5"
+                                style={{ scrollbarWidth: 'thin' }}
                             >
-                                <style>{`
-                                    .group-tabs-scroll::-webkit-scrollbar {
-                                        display: none;
-                                    }
-                                `}</style>
                                 <GroupTab
                                     id="group-tab-all"
                                     groupId="all"
@@ -370,64 +386,50 @@ export function Sidebar({
                                 </SortableContext>
                             </div>
                         )}
-                    </div>
+                        {!settings.hideGroups && filteredFolders.length > 0 && (
+                            <p className={`${sectionTitle} pt-2`}>{t('common.folders')}</p>
+                        )}
+                    </>
                 )}
-
-                {/* Scrollable folder list */}
-                <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
-                    {([
-                        ['recents', Clock3, t('common.recents')],
-                        ['favorites', Star, t('common.favorites')],
-                        ['pinned', Pin, t('common.pinned')],
-                        ['offline', Database, t('common.offline_files')],
-                    ] as const).map(renderSmartViewButton)}
-                    {!settings.sidebarCollapsed && <p className="px-2.5 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-app-text-tertiary">{t('common.storage_insights')}</p>}
-                    {([
-                        ['large', FileWarning, t('common.large_files')],
-                        ['old', CalendarClock, t('common.old_files')],
-                        ['duplicates', Copy, t('common.duplicates')],
-                    ] as const).map(renderSmartViewButton)}
-                    {!settings.sidebarCollapsed && <div className="my-2 h-px bg-app-border-subtle" />}
-                    <SidebarItem
-                        icon={HardDrive}
-                        label={t('common.saved_messages')}
-                        active={activeFolderId === null && !activeSmartView}
-                        onClick={() => { onSmartViewChange?.(null); setActiveFolderId(null); }}
-                        folderId={null}
-                        collapsed={settings.sidebarCollapsed}
-                    />
-                    <SortableContext
-                        items={filteredFolders.map(folder => `folder-${folder.id}`)}
-                        strategy={verticalListSortingStrategy}
-                    >
-                        {filteredFolders.map(folder => (
-                            <SidebarItem
-                                key={folder.id}
-                                icon={Folder}
-                                label={sanitizeDisplayName(folder.name)}
-                                active={activeFolderId === folder.id && !activeSmartView}
-                                onClick={() => { onSmartViewChange?.(null); setActiveFolderId(folder.id); }}
-                                onDelete={() => onDelete(folder.id, folder.name)}
-                                onRename={() => onRename(folder.id, folder.name)}
-                                onToggleVisibility={() => onToggleVisibility(folder.id, folder.name, !!(folder.is_public || folder.username))}
-                                onExportInvite={() => onExportInvite(folder.id, folder.name)}
-                                folderId={folder.id}
-                                isPublic={!!(folder.is_public || folder.username)}
-                                collapsed={settings.sidebarCollapsed}
-                                groups={groups}
-                                onAssignFolderToGroup={onAssignFolderToGroup}
-                            />
-                        ))}
-                    </SortableContext>
-                </nav>
+                <SortableContext
+                    items={filteredFolders.map(folder => `folder-${folder.id}`)}
+                    strategy={verticalListSortingStrategy}
+                >
+                    {filteredFolders.map(folder => (
+                        <SidebarItem
+                            key={folder.id}
+                            icon={Folder}
+                            color={settings.hideGroups || folder.group_id == null ? undefined : groupColors.get(folder.group_id)}
+                            label={sanitizeDisplayName(folder.name)}
+                            active={activeFolderId === folder.id && !activeSmartView}
+                            onClick={() => { onSmartViewChange?.(null); setActiveFolderId(folder.id); }}
+                            onDelete={() => onDelete(folder.id, folder.name)}
+                            onRename={() => onRename(folder.id, folder.name)}
+                            onToggleVisibility={() => onToggleVisibility(folder.id, folder.name, !!(folder.is_public || folder.username))}
+                            onExportInvite={() => onExportInvite(folder.id, folder.name)}
+                            folderId={folder.id}
+                            isPublic={!!(folder.is_public || folder.username)}
+                            collapsed={settings.sidebarCollapsed}
+                            groups={groups}
+                            onAssignFolderToGroup={onAssignFolderToGroup}
+                        />
+                    ))}
+                </SortableContext>
+                {!settings.sidebarCollapsed && <p className={`${sectionTitle} pb-1 pt-3`}>{t('common.storage_insights')}</p>}
+                {([
+                    ['large', FileWarning, t('common.large_files')],
+                    ['old', CalendarClock, t('common.old_files')],
+                    ['duplicates', Copy, t('common.duplicates')],
+                ] as const).map(renderSmartViewButton)}
+            </nav>
             {/* Sticky Create Folder section — always visible above the footer */}
             {!settings.sidebarCollapsed && (
-                <div className="shrink-0 overflow-y-auto border-t border-app-border-subtle px-2 py-2" style={{ maxHeight: '40%' }}>
+                <div className="shrink-0 overflow-y-auto border-t border-app-border-subtle p-2" style={{ maxHeight: '40%' }}>
                     <button
                         onClick={() => setShowNewFolderInput(true)}
-                        className="quiet-control flex h-9 w-full items-center gap-2 border border-dashed border-app-border px-3 text-ui font-medium text-app-text-secondary hover:border-app-border-strong hover:text-app-text"
+                        className="quiet-control flex min-h-9 w-full items-center gap-2 border border-app-border bg-app-surface px-2.5 text-start text-ui font-medium text-app-text hover:border-app-border-strong"
                     >
-                        <Plus className="w-4 h-4" />
+                        <Plus className="h-4 w-4 shrink-0 text-app-accent" />
                         {t('common.create_folder')}
                     </button>
                     {hasStoredSettings && settings.showExistingFolderTip && (
@@ -442,7 +444,7 @@ export function Sidebar({
                 <CreateFolderDialog onClose={() => setShowNewFolderInput(false)} onCreate={onCreate} />
             )}
 
-            <div className={`flex flex-col border-t border-app-border-subtle p-2 ${settings.sidebarCollapsed ? 'items-center gap-2' : 'gap-2'}`}>
+            <div className={`flex max-h-[45%] shrink-0 flex-col gap-1.5 overflow-y-auto border-t border-app-border-subtle py-2 ${settings.sidebarCollapsed ? 'items-center px-2' : 'px-3'}`}>
                 {ownerId && <Suspense fallback={null}>
                     <AccountTrigger key={ownerId} ownerId={ownerId} collapsed={settings.sidebarCollapsed} onLogout={onLogout} />
                 </Suspense>}
@@ -471,8 +473,8 @@ export function Sidebar({
                     </>
                 ) : (
                     <>
-                        <div className="flex items-center gap-2 text-metadata text-app-text-secondary">
-                            <div className={`h-2 w-2 rounded-full ${isConnected ? 'bg-app-success' : 'bg-app-danger'}`}></div>
+                        <div className="flex items-center gap-3 px-3 pb-1 text-metadata text-app-text-secondary">
+                            <div className={`h-2 w-2 shrink-0 rounded-full ${isConnected ? 'bg-app-success' : 'bg-app-danger'}`}></div>
                             <span>{isConnected ? t('common.connected_telegram') : t('common.disconnected_telegram')}</span>
                         </div>
 
@@ -480,7 +482,7 @@ export function Sidebar({
                             <button
                                 onClick={onSync}
                                 disabled={isSyncing}
-                                className={`quiet-control sidebar-sync-action flex h-[30px] flex-1 items-center justify-center gap-1.5 px-2.5 text-badge font-medium text-app-accent ${isSyncing ? 'cursor-not-allowed opacity-50' : ''}`}
+                                className={`quiet-control sidebar-sync-action flex min-h-[30px] flex-1 items-center justify-center gap-1.5 px-2 text-badge font-medium text-app-accent ${isSyncing ? 'cursor-not-allowed opacity-50' : ''}`}
                                 title={i18n.t('workspace.scan')}
                             >
                                 <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
@@ -488,7 +490,7 @@ export function Sidebar({
                             </button>
                             <button
                                 onClick={onLogout}
-                                className="quiet-control sidebar-logout-action flex h-[30px] flex-1 items-center justify-center gap-1.5 px-2.5 text-badge font-medium text-app-danger"
+                                className="quiet-control sidebar-logout-action flex min-h-[30px] flex-1 items-center justify-center gap-1.5 px-2 text-badge font-medium text-app-danger"
                                 title={i18n.t('common.sign_out')}
                             >
                                 <LogOut className="w-3 h-3" />

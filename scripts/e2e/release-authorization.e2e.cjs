@@ -40,7 +40,7 @@ test('release authorization rejects source outside main or mismatched numeric pa
   const mismatch=f.git('rev-parse','HEAD');f.git('update-ref','refs/tags/v4.6.0-rc.1',mismatch);f.git('update-ref','refs/remotes/origin/main',mismatch);assert.equal(f.run({GITHUB_SHA:mismatch,RELEASE_APPROVED_SHA:mismatch,RELEASE_APPROVED_TREE:f.git('rev-parse','HEAD^{tree}')}).status,1);
 });
 
-test('final release inventory verifies every signed updater target and rejects altered bytes, stale URLs and extra assets', t => {
+test('final release inventory verifies every signed updater target and rejects altered bytes, stale URLs and extra assets', async t => {
   const crypto=require('node:crypto');const f=fixture(t);const assets=path.join(f.directory,'assets');fs.mkdirSync(assets);
   const keys=crypto.generateKeyPairSync('ed25519');const raw=Buffer.from(keys.publicKey.export({format:'jwk'}).x,'base64url');const id=Buffer.from('0102030405060708','hex');
   const pubkey=Buffer.from('untrusted comment: fixture\n'+Buffer.concat([Buffer.from('Ed'),id,raw]).toString('base64')+'\n').toString('base64');
@@ -58,9 +58,30 @@ test('final release inventory verifies every signed updater target and rejects a
   }
   const aliases={'linux-x86_64':files[3],'linux-x86_64-appimage':files[3],'linux-x86_64-deb':files[4],'linux-x86_64-rpm':files[5],'darwin-aarch64':files[7],'darwin-aarch64-app':files[7],'darwin-x86_64':files[8],'darwin-x86_64-app':files[8],'windows-x86_64':files[0],'windows-x86_64-nsis':files[0]};
   const manifest={version,platforms:Object.fromEntries(Object.entries(aliases).map(([key,name])=>[key,{url:'https://github.com/caamer20/Telegram-Drive/releases/download/'+tag+'/'+name,signature:fs.readFileSync(path.join(assets,name+'.sig'),'utf8')}]))};
-  const index=path.join(assets,'latest.json');fs.writeFileSync(index,JSON.stringify(manifest));
+  const index=path.join(assets,'latest.json');
   for(const name of ['telegram-drive-source-sbom.cdx.json','telegram-drive-arch-runtime-sbom.cdx.json'])fs.writeFileSync(path.join(assets,name),JSON.stringify({bomFormat:'CycloneDX',specVersion:'1.5',components:[],metadata:{properties:[{name:'telegram-drive:commit',value:f.sha}]}}));
   const verify=()=>spawnSync(process.execPath,[path.join(root,'scripts/verify-release-assets.cjs'),assets],{cwd:f.directory,env:{...f.env,GITHUB_REF_NAME:tag},encoding:'utf8'});
+  // Matrix jobs upload disjoint files in parallel. No platform owns latest.json.
+  // Model a late Intel upload: assembly must not create a partial public index.
+  const assembly = path.join(f.directory, 'assembly');
+  fs.mkdirSync(assembly);
+  const intelSignature = 'Telegram.Drive_x64.app.tar.gz.sig';
+  const upload = name => fs.promises.copyFile(path.join(assets, name), path.join(assembly, name));
+  await Promise.all(fs.readdirSync(assets).filter(name => name !== intelSignature).map(upload));
+  const assemble = () => spawnSync(process.execPath, [path.join(root, 'scripts/finalize-release-updater.cjs'), assembly],
+    {cwd: f.directory, env: {...f.env, GITHUB_REF_NAME: tag}, encoding: 'utf8'});
+  const assembledIndex = path.join(assembly, 'latest.json');
+  assert.equal(assemble().status, 1);
+  assert.equal(fs.existsSync(assembledIndex), false);
+  await upload(intelSignature);
+  const first = assemble();
+  assert.equal(first.status, 0, first.stderr);
+  const fresh = JSON.parse(fs.readFileSync(assembledIndex));
+  assert.equal(fresh.version, version);
+  assert.equal(fresh.notes, 'Reviewed changes.');
+  assert.equal(new Date(fresh.pub_date).toISOString(), fresh.pub_date);
+  assert.deepEqual(fresh.platforms, manifest.platforms);
+  fs.copyFileSync(assembledIndex, index);
   let result=verify();assert.equal(result.status,0,result.stderr);
   manifest.platforms={};fs.writeFileSync(index,JSON.stringify(manifest));
   const rebuilt=spawnSync(process.execPath,[path.join(root,'scripts/finalize-release-updater.cjs'),assets],{cwd:f.directory,env:{...f.env,GITHUB_REF_NAME:tag},encoding:'utf8'});assert.equal(rebuilt.status,0,rebuilt.stderr);

@@ -164,7 +164,7 @@ export function AuthMethodStep({
           {qrUrl && (
             <>
               <div className="rounded-container bg-white p-3 shadow-[var(--shadow-raised)]">
-                <QRCodeSVG value={qrUrl} size={200} level="M" bgColor="#ffffff" fgColor="#000000" />
+                <QRCodeSVG value={qrUrl} aria-label={i18n.t("auth.qr_code")} size={200} level="M" bgColor="#ffffff" fgColor="#000000" />
               </div>
               <div className="text-center space-y-1">
                 <p className="text-ui text-app-text">{i18n.t("auth.scan_qr")}</p>

@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "Links salvos",
+    "copy": "Copiar link",
+    "confirm": "Abrir no navegador?",
+    "filter": "Filtrar esta página",
+    "refresh": "Atualizar links",
+    "empty": "Nenhum link salvo ainda",
+    "no_matches": "Nenhum link correspondente nesta página",
+    "caption": "Da legenda",
+    "offline": "Você está offline. Reconecte-se para carregar os links salvos.",
+    "failed": "Não foi possível carregar os links salvos."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "Sair",

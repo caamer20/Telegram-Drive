@@ -335,7 +335,9 @@ jobs:
           releaseDraft: true
           prerelease: ${{ needs.create-release.outputs.prerelease == 'true' }}
           projectPath: ./app
-          includeUpdaterJson: true
+          # Platform jobs must never race to read, delete and replace latest.json.
+          # release-assurance assembles all ten targets after every package passes.
+          includeUpdaterJson: false
           args: ${{ matrix.args }} ${{ env.SIGNING_ARGS }}
 
       - name: Require a protected release tag on reviewed public source
@@ -653,7 +655,16 @@ jobs:
           rm -f release-assets/SHA256SUMS.txt release-assets/telegram-drive-source-sbom.cdx.json release-assets/provenance.sigstore.json release-assets/sbom-attestation.sigstore.json release-assets/arch-sbom-attestation.sigstore.json
           cp release-assurance/telegram-drive-source-sbom.cdx.json release-assets/
 
-      - name: Verify final SignPath installer bytes before complete updater assembly
+      - name: Assemble the updater index locally after all matrix uploads
+        run: |
+          set -euo pipefail
+          if test -e release-assets/latest.json; then
+            echo '::error::Unexpected updater index in draft. Reconcile the draft before another attempt.'
+            exit 1
+          fi
+          node scripts/finalize-release-updater.cjs release-assets
+
+      - name: Verify final SignPath installer bytes before updater upload
         if: vars.SIGNPATH_ORG_ID != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -661,15 +672,14 @@ jobs:
           set -euo pipefail
           node scripts/finalize-windows-updater.cjs release-assets --verify-only
 
-      - name: Generate the complete updater index from the final verified bytes
+      - name: Verify the complete inventory and upload the updater index once
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          node scripts/finalize-release-updater.cjs release-assets
           node scripts/verify-release-assets.cjs release-assets
           test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
-          gh release upload "$GITHUB_REF_NAME" release-assets/latest.json --clobber
+          gh release upload "$GITHUB_REF_NAME" release-assets/latest.json
 
       - name: Compute final attestation subjects
         run: node scripts/generate-checksums.cjs release-assets release-assurance/SUBJECTS.sha256

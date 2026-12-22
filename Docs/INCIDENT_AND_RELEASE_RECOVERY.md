@@ -29,7 +29,7 @@ The release operator identifies the exact tag, commit, candidate platform, draft
 
 Hold a failed draft. Rehearse installation and update on disposable profiles using the previous signed release, existing files and an authorized activated test profile when available. Check vault access, resumed queues, account identity and ad-free startup after an offline relaunch. Only a compatible binary/data pairing can roll back. If an updated schema or persisted state cannot be safely read by the older binary, prepare a higher-version forward fix, preserve the installed profile and keep the rollout on hold. For an already-published bad release, the maintainer authorizes containment of further delivery and a replacement through the usual signed channel. Preserve the original tag and evidence. Verify the actual update path from both affected and last-good versions. [Release acceptance](../TESTING.md)
 
-Record platform-specific signoff in the [desktop release acceptance matrix](RELEASE_ACCEPTANCE_4.7.1.md). Use the [encryption recovery drill](ENCRYPTION_RECOVERY_DRILL.md) for independent verification of encrypted data.
+Record platform-specific signoff in the [desktop release acceptance matrix](RELEASE_ACCEPTANCE_4.7.2.md). Use the [encryption recovery drill](ENCRYPTION_RECOVERY_DRILL.md) for independent verification of encrypted data.
 
 ### Account isolation, shared links or local services
 

@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "Bağlantılar",
+    "copy": "Bağlantıyı kopyala",
+    "confirm": "Tarayıcıda açılsın mı?",
+    "filter": "Bu sayfayı filtrele",
+    "refresh": "Bağlantıları yenile",
+    "empty": "Henüz kaydedilmiş bağlantı yok",
+    "no_matches": "Bu sayfada eşleşen bağlantı yok",
+    "caption": "Açıklamadan",
+    "offline": "Çevrimdışısınız. Kaydedilmiş bağlantıları yüklemek için yeniden bağlanın.",
+    "failed": "Kaydedilmiş bağlantılar yüklenemedi."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "Çıkış Yap",

@@ -3,6 +3,7 @@
 //! The protocol drives production storage, crypto and loopback HTTP services.
 //! The credential transport journey uses a private WebView. Telegram is simulated.
 mod credential_transport;
+pub(crate) use credential_transport::QrWebviewTransport;
 pub(crate) mod dav_wait;
 pub(crate) mod encrypted_moves;
 pub(crate) mod flood_wait;
@@ -12,6 +13,7 @@ mod offline_resume;
 mod organization;
 mod profiles;
 pub(crate) mod remote_upload;
+pub(crate) mod saved_links;
 pub(crate) mod upload_dedup;
 mod upload_order;
 mod video_preview;
@@ -1856,6 +1858,7 @@ impl Driver {
             | "webdav_expire_root_index"
             | "release_retained_sessions"
             | "integration_prepare"
+            | "saved_links_fixture"
             | "integration_persist_settings"
             | "integration_archive_list"
             | "integration_video_metadata"
@@ -1872,7 +1875,8 @@ impl Driver {
             | "start_http" => on_heap(|| self.dispatch_servers(request)).await,
             "peer_queued_clear" | "peer_scan_seed" | "peer_scan_start" | "peer_scan_read"
             | "peer_scan_finish" => self.dispatch_peers(request).await,
-            "webview_credential_journey" => credential_transport::run(self),
+            "webview_credential_journey" => credential_transport::run(self, false),
+            "webview_qr_journey" => credential_transport::run(self, true),
             "vault_cleanup_fault"
             | "vault_prepare_start"
             | "vault_prepare_abort"
@@ -4645,6 +4649,7 @@ impl Driver {
                 request["now"].as_i64().ok_or("Missing now")?,
             ),
             "integration_prepare"
+            | "saved_links_fixture"
             | "integration_persist_settings"
             | "integration_archive_list"
             | "integration_video_metadata"
@@ -4671,6 +4676,7 @@ impl Driver {
                     return Err("Integration profile must resolve inside the fixture".into());
                 }
                 match text(&request, "command")? {
+                    "saved_links_fixture" => on_heap(|| saved_links::run(app, request)).await,
                     "integration_webdav_read" => Ok(
                         json!({"settings":webdav_settings::cmd_get_webdav_settings(app).await?, "data":data}),
                     ),

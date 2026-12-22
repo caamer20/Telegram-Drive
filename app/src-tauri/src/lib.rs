@@ -1486,6 +1486,8 @@ pub fn run() {
             commands::cmd_auth_check_password,
             commands::cmd_get_files,
             commands::cmd_get_cached_files,
+            #[cfg(desktop)]
+            commands::saved_links::cmd_list_saved_links,
             commands::cmd_upload_file,
             commands::cmd_stage_android_upload,
             commands::cmd_delete_android_staged_upload,

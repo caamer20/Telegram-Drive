@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "링크",
+    "copy": "링크 복사",
+    "confirm": "브라우저에서 열까요?",
+    "filter": "이 페이지에서 필터링",
+    "refresh": "링크 새로고침",
+    "empty": "아직 저장된 링크가 없습니다",
+    "no_matches": "이 페이지에 일치하는 링크가 없습니다",
+    "caption": "캡션에서 가져옴",
+    "offline": "오프라인입니다. 저장한 링크를 불러오려면 다시 연결하세요.",
+    "failed": "저장한 링크를 불러올 수 없습니다."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "로그아웃",

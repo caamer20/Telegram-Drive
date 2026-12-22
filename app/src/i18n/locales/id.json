@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "Tautan",
+    "copy": "Salin tautan",
+    "confirm": "Buka di peramban?",
+    "filter": "Filter halaman ini",
+    "refresh": "Muat ulang tautan",
+    "empty": "Belum ada tautan tersimpan",
+    "no_matches": "Tidak ada tautan yang cocok di halaman ini",
+    "caption": "Dari keterangan",
+    "offline": "Anda sedang luring. Sambungkan kembali untuk memuat tautan tersimpan.",
+    "failed": "Tautan tersimpan tidak dapat dimuat."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "Keluar",

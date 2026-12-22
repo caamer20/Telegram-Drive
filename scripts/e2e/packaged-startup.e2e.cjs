@@ -12,24 +12,38 @@ function journey(t, mode, extra = []) {
   const result = spawnSync(process.execPath, [cli, '--disposable-user', '--executable', process.execPath,
     '--args-json', JSON.stringify([app, mode, evidence]), '--timeout-ms', process.platform === 'win32' ? '20000' : '8000', ...extra], { encoding: 'utf8', timeout: 45000 });
   assert.ifError(result.error);
-  return { result, evidence, record: fs.existsSync(evidence) && JSON.parse(fs.readFileSync(evidence, 'utf8')) };
+  const read = name => fs.existsSync(name) && JSON.parse(fs.readFileSync(name, 'utf8'));
+  return { result, evidence, record: read(evidence), folder: read(evidence + '.folder') };
 }
-test('smoke CLI accepts numeric-leading nonce with a valid isolated identity and removes the private profile', t => {
+test('smoke CLI checks QR and folder dispatch in separate isolated processes with fresh identities', t => {
   const token = '0' + randomBytes(16).toString('hex').slice(1);
-  const { result, record } = journey(t, 'ready', ['--run-token', token, '--expected-bundle-type', 'nsis']);
+  const { result, record, folder } = journey(t, 'ready', ['--run-token', token, '--expected-bundle-type', 'nsis']);
   assert.equal(result.status, 0, result.stderr);
+  assert.equal(record.probe, 'qr');
   assert.equal(record.token, token);
   assert.equal(record.identifier, `com.cameronamer.telegramdrive.smoke.r${token}`);
+  assert.equal(folder.probe, 'folder');
+  assert.notEqual(folder.token, record.token);
+  assert.notEqual(folder.identifier, record.identifier);
+  assert.notEqual(folder.root, record.root);
+  assert.equal(fs.existsSync(folder.root), false);
   assert.equal(fs.existsSync(record.root), false);
 });
-for (const mode of ['folder-missing', 'folder-failed', 'folder-string']) {
-  test(`smoke CLI rejects startup without confirmed folder IPC (${mode}) and removes the isolated profile`, t => {
-    const { result, record, evidence } = journey(t, mode);
+for (const probe of ['qr', 'folder']) for (const issue of ['missing', 'failed', 'string']) {
+  const mode = `${probe}-${issue}`;
+  test(`smoke CLI rejects startup without confirmed ${probe} IPC (${mode}) and removes the isolated profile`, t => {
+    const { result, record, folder, evidence } = journey(t, mode);
     assert.notEqual(result.status, 0, result.stdout);
-    assert.match(result.stderr, /folder IPC/i);
+    assert.match(result.stderr, new RegExp(probe + ' IPC', 'i'));
     assert.doesNotMatch(result.stdout, /Startup readiness passed/);
-    assert.equal(fs.existsSync(path.join(path.dirname(evidence), record.identifier)), false);
-    assert.equal(fs.existsSync(record.root), false);
+    const other = probe === 'qr' ? folder : record;
+    assert.equal(other.probe, probe === 'qr' ? 'folder' : 'qr');
+    assert.match(result.stdout, new RegExp(other.probe + ' IPC passed', 'i'));
+    assert.equal(fs.existsSync(other.root), false);
+    const failed = probe === 'qr' ? record : folder;
+    assert.equal(failed.probe, probe);
+    assert.equal(fs.existsSync(path.join(path.dirname(evidence), failed.identifier)), false);
+    assert.equal(fs.existsSync(failed.root), false);
   });
 }
 test('smoke CLI rejects incorrect runtime package metadata', t => {
@@ -174,6 +188,7 @@ async function lockedProfileJourney(t, mode) {
   } else {
     assert.notEqual(result.status, 0, result.stdout);
     assert.match(result.stderr, /EBUSY|EPERM|ENOTEMPTY/);
+    assert.equal(fs.existsSync(evidence + '.folder'), false, 'Do not start another probe after cleanup failed');
     assert.doesNotMatch(result.stdout, /Startup readiness passed/);
     assert.equal(fs.existsSync(`${evidence}.released`), false, 'Persistent handle must still be held when cleanup fails');
     assert.equal(fs.existsSync(path.join(record.root, 'windows-launch.json.reaped')), true);

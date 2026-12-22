@@ -8,8 +8,15 @@ import { CSS } from '@dnd-kit/utilities';
 import { FolderGroup } from '../../../types';
 import { useSidebarFolderMenu } from './useSidebarFolderMenu';
 
+export function sidebarRowClass(active: boolean, collapsed: boolean) {
+    return `quiet-control flex min-h-8 w-full items-center text-start text-ui ${collapsed ? 'justify-center' : 'gap-2.5 px-2.5'} ${active
+        ? 'bg-app-selected font-semibold text-[color:color-mix(in_srgb,var(--color-app-accent)_70%,var(--color-app-text))]'
+        : 'font-medium text-app-text-secondary hover:text-app-text'}`;
+}
+
 interface SidebarItemProps {
     icon: React.ElementType;
+    color?: string;
     label: string;
     active: boolean;
     onClick: () => void;
@@ -28,7 +35,7 @@ interface SidebarItemProps {
  * Sortable sidebar folder and drop target for pointer/keyboard file moves.
  */
 export function SidebarItem({
-    icon: Icon, label, active = false, onClick, onDelete, folderId, isPublic, onRename, onToggleVisibility, onExportInvite, collapsed = false,
+    icon: Icon, color, label, active = false, onClick, onDelete, folderId, isPublic, onRename, onToggleVisibility, onExportInvite, collapsed = false,
     groups = [], onAssignFolderToGroup
 }: SidebarItemProps) {
     const { t } = useTranslation();
@@ -77,6 +84,7 @@ export function SidebarItem({
             aria-disabled={undefined}
             role={hasFolderActions && !collapsed ? 'group' : attributes.role}
             aria-label={label}
+            aria-current={active ? 'page' : undefined}
             onKeyDown={event => {
                 if (event.target !== event.currentTarget) return;
                 if (!dragActive && (event.key === 'Enter' || (folderId === null && event.key === ' '))) {
@@ -87,16 +95,15 @@ export function SidebarItem({
                 }
             }}
             onClick={onClick}
-            title={collapsed ? label : undefined}
+            title={label}
             onContextMenu={openFromContextMenu}
-            className={`quiet-control group flex h-8 w-full cursor-pointer select-none items-center text-ui ${collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'} ${active
-                ? 'bg-app-selected font-medium text-app-text'
-                : isFileDragOver
-                    ? 'bg-app-selected text-app-text ring-2 ring-app-accent'
-                    : 'text-app-text-secondary hover:text-app-text'
-                }`}
+            className={`${sidebarRowClass(active || isFileDragOver, collapsed)} group cursor-pointer select-none ${isFileDragOver ? 'ring-2 ring-app-accent' : ''}`}
         >
-            <Icon className={`h-4 w-4 flex-shrink-0 ${active || isFileDragOver ? 'text-app-accent' : ''}`} />
+            <Icon
+                className={`h-4 w-4 shrink-0 ${folderId !== null ? 'fill-current text-app-accent' : ''}`}
+                fillOpacity={0.14}
+                style={color ? { color } : undefined}
+            />
             {!collapsed && <span className="flex-1 truncate text-start"><bdi dir="auto">{label}</bdi></span>}
             {isFileDragOver && dragCount > 1 && (
                 <span className="flex-shrink-0 px-1.5 py-0.5 bg-telegram-primary text-white text-[10px] font-bold rounded-full leading-none min-w-[18px] text-center">
@@ -104,7 +111,7 @@ export function SidebarItem({
                 </span>
             )}
             {isPublic && !collapsed && (
-                <Globe className="w-3 h-3 text-emerald-400 flex-shrink-0" />
+                <Globe className="h-3 w-3 shrink-0 text-app-success" />
             )}
             {onDelete && !collapsed && (
                 <button
@@ -112,11 +119,12 @@ export function SidebarItem({
                     ref={triggerRef}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={openFromTrigger}
-                    className="quiet-control flex h-7 w-7 items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-app-hover focus-visible:opacity-100"
+                    aria-expanded={!!menuPosition}
+                    className="quiet-control flex h-7 w-7 shrink-0 items-center justify-center text-app-text-tertiary group-hover:text-app-text hover:bg-app-hover"
                     title={t('files.folder_settings')}
                     aria-label={t('files.folder_settings')}
                 >
-                    <MoreVertical className="w-3.5 h-3.5 text-telegram-subtext hover:text-telegram-text" />
+                    <MoreVertical className="h-3.5 w-3.5" />
                 </button>
             )}
 
@@ -124,7 +132,7 @@ export function SidebarItem({
             {menuPosition && createPortal((
                 <div
                     ref={menuRef}
-                    className="quiet-menu fixed z-[300] flex min-w-[232px] flex-col gap-1 p-1.5 animate-in fade-in duration-100"
+                    className="quiet-menu fixed z-[300] flex max-h-[calc(100dvh-1rem)] min-w-[232px] max-w-sm flex-col gap-1 overflow-y-auto break-words p-1.5 animate-in fade-in duration-100 [&>*]:shrink-0"
                     style={{ left: menuPosition.x, top: menuPosition.y }}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => e.stopPropagation()}

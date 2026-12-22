@@ -386,6 +386,44 @@ test('vault locking withdraws decrypted partial rows and a rejected completion c
 });
 
 
+test('a long folder menu keeps the first and last actions accessible at the minimum window size', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await desktopFixture(page);
+  await page.goto('/');
+  await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const port = (window as any).__TAURI_INTERNALS__;
+    const invoke = port.invoke;
+    port.invoke = async (cmd: string, args: unknown) => cmd === 'cmd_get_groups'
+      ? Array.from({ length: 16 }, (_, id) => ({ id, name: 'Collection ' + id, color_hex: '#326add', display_order: id }))
+      : invoke(cmd, args);
+  });
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Collection 15', exact: true })).toBeAttached();
+  const trigger = page.getByRole('group', { name: 'Photos' }).getByRole('button', { name: 'Folder settings' });
+  await trigger.click();
+  const rename = page.getByRole('button', { name: 'Rename', exact: true });
+  await expect(rename).toBeInViewport({ ratio: 1 });
+  await page.getByRole('button', { name: 'Delete', exact: true }).click({ trial: true, timeout: 3000 });
+  await rename.click();
+  await expect(page.getByRole('dialog', { name: 'Rename Folder' })).toBeVisible();
+});
+
+test('list view reuses a grid thumbnail without initiating a media transfer', async ({ page }) => {
+  await desktopFixture(page, { video: true, settings: { viewMode: 'list' } });
+  await page.goto('/');
+  const file = page.getByRole('group', { name: 'Holiday folder video.mp4', exact: true });
+  await expect(file).toBeVisible();
+  expect(await nativeCalls(page, 'cmd_get_thumbnail')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Switch to Grid' }).click();
+  await expect(file.getByRole('img')).toBeVisible();
+  const calls = await nativeCalls(page, 'cmd_get_thumbnail');
+  expect(calls).toHaveLength(1);
+  await page.getByRole('button', { name: 'Switch to List' }).click();
+  await expect(file.getByRole('img')).toBeVisible();
+  expect(await nativeCalls(page, 'cmd_get_thumbnail')).toEqual(calls);
+});
+
 test('video cards request and display the shared thumbnail pipeline', async ({ page }) => {
   await desktopFixture(page, { video: true, settings: { viewMode: 'grid' } });
   await page.goto('/');

@@ -198,7 +198,7 @@ pub struct TransferJob {
     pub error: Option<String>,
     #[serde(default)]
     pub error_category: Option<TransferErrorCategory>,
-    /// Recomputed only when projecting activity. Never trust a reason from disk.
+    /// Derived on outbound display copies. Never trust a reason from disk.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
     #[serde(default)]
@@ -892,6 +892,7 @@ impl TransferEngine {
                 .filter(|job| job.owner_id.as_deref() == Some(&owner))
             {
                 job.project_wait(&waits, now);
+                job.reason = activity_reason(job);
             }
             displayed_waits = Some((account.owner, now, waits));
             reconcile_startup_upload_receipts(
@@ -1129,6 +1130,9 @@ impl TransferEngine {
                 }
             }
         }
+        // Jobs that caused a wait (or need credentials) have no local
+        // retry floor. Their own reason still belongs in the display copy.
+        job.reason = activity_reason(job);
     }
 
     fn emit_job(&self, job: &TransferJob) {
@@ -2926,6 +2930,7 @@ pub async fn cmd_transfer_list(
         let now = now_millis();
         for job in &mut jobs {
             job.project_wait(&waits, now);
+            job.reason = activity_reason(job);
         }
         account.validate()?;
     }

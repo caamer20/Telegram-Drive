@@ -8,6 +8,49 @@ import { SPONSOR_AD_INTERVAL_MS } from '../../src/services/supporterVisibility';
 const LOAD_TIMEOUT_MS = 12_000;
 const COUNTDOWN_MS = 10_000;
 
+test('a finished transfer leaves the sponsor and its lifetime license action usable', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await desktopFixture(page, {
+    supporterState: 'inactive',
+    settings: { supporterPromptLastShownAt: Date.now() },
+    transfers: [{ id: 'done', direction: 'download', kind: 'download', status: 'completed',
+      filename: 'Finished.bin', messageId: 43, downloadOutcome: 'saved', progress: 100 }],
+  });
+  await page.goto('/');
+  const center = page.getByTestId('transfer-center');
+  const banner = page.getByRole('complementary', { name: /Sponsored advertisement/ });
+  await expect(center.getByTestId('transfer-row-done')).toBeVisible();
+  await expect(banner.locator('iframe')).toBeVisible();
+  const purchase = { name: 'Get lifetime ad-free · $5', exact: true };
+  const offer = banner.getByRole('button', purchase);
+  await offer.click({ trial: true, timeout: 3_000 });
+  await center.getByRole('button', { name: 'Close Transfers' }).click();
+  await offer.click({ trial: true, timeout: 3_000 });
+  await center.getByRole('button', { name: 'Open Transfers' }).click();
+  await offer.click({ timeout: 3_000 });
+  await expect(page.locator('#desktop-supporter-section').getByRole('button', purchase)).toBeDisabled();
+  expect(await nativeCalls(page, 'cmd_begin_supporter_checkout')).toHaveLength(0);
+});
+
+test('the sponsor leaves search filters and thumbnail controls operable in a small window', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await desktopFixture(page, {
+    supporterState: 'inactive', settings: { viewMode: 'grid', supporterPromptLastShownAt: Date.now() },
+  });
+  await page.goto('/');
+  const banner = page.getByRole('complementary', { name: /Sponsored advertisement/ });
+  await expect(banner.locator('iframe')).toBeVisible();
+  await page.getByRole('button', { name: 'Search filters', exact: true }).click();
+  const panel = page.getByRole('dialog', { name: 'Search filters' });
+  for (const select of await panel.getByRole('combobox').all()) {
+    await select.click({ trial: true, timeout: 3000 });
+  }
+  await panel.getByRole('button', { name: 'Reset filters' }).click({ timeout: 3000 });
+  await page.getByRole('button', { name: 'Sort files', exact: true }).click();
+  await page.getByRole('button', { name: 'Larger thumbnails' }).click({ timeout: 3000 });
+  await banner.getByRole('button', { name: 'Get lifetime ad-free · $5' }).click({ trial: true, timeout: 3000 });
+});
+
 test('the sponsor card is sandboxed on loopback, closes by itself and returns only after the interval', async ({ page }) => {
   await page.clock.install();
   await desktopFixture(page, { supporterState: 'inactive', settings: { supporterPromptLastShownAt: Date.now() } });

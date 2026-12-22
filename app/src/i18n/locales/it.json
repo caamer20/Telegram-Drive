@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "Collegamenti",
+    "copy": "Copia link",
+    "confirm": "Aprire nel browser?",
+    "filter": "Filtra questa pagina",
+    "refresh": "Aggiorna link",
+    "empty": "Ancora nessun link salvato",
+    "no_matches": "Nessun link corrispondente in questa pagina",
+    "caption": "Dalla didascalia",
+    "offline": "Sei offline. Riconnettiti per caricare i link salvati.",
+    "failed": "Impossibile caricare i link salvati."
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "Esci",

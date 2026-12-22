@@ -55,7 +55,7 @@ Telegram Drive turns Telegram's familiar file storage into a focused, desktop-st
 
 ## Download and install
 
-[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. This source tree targets desktop **4.7.1** and may be ahead of the published installers. Android / Google TV **4.1.3** ships separately.
+[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. This source tree targets desktop **4.7.2** and may be ahead of the published installers. Android / Google TV **4.1.3** ships separately.
 
 | Platform | Download | Notes |
 | --- | --- | --- |
@@ -88,6 +88,7 @@ Telegram requires third-party clients to use an application API ID and API hash.
 Telegram Drive uses Telegram's MTProto API for authentication and file operations:
 
 - **Saved Messages** appears as the main personal storage location.
+- On desktop, switch from **Files** to **Links** in Saved Messages to browse saved webpages. Choose a grid or list independently of your file view, filter the current page, copy an address, or review the destination before opening it in your browser. Preview images come from Telegram. Opening the tab never visits the linked sites. An attached photo with a link in its caption stays in **Files** and the address appears in **Links**.
 - Telegram **channels** created or selected by the app can appear as folders.
 - Transfers move directly between the application and Telegram.
 - Desktop metadata, settings, queues, sync state, thumbnails, and preview caches stay on the local device.

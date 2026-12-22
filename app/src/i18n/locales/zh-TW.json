@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "連結",
+    "copy": "複製連結",
+    "confirm": "要在瀏覽器中開啟嗎？",
+    "filter": "篩選此頁",
+    "refresh": "重新整理連結",
+    "empty": "尚無已儲存的連結",
+    "no_matches": "此頁沒有相符的連結",
+    "caption": "來自說明文字",
+    "offline": "你已離線。請重新連線以載入已儲存的連結。",
+    "failed": "無法載入已儲存的連結。"
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "退出",

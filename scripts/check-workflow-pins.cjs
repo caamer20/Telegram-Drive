@@ -12,6 +12,21 @@ for (const name of fs.readdirSync(root).filter(name => /\.ya?ml$/.test(name))) {
 const assurance = fs.readFileSync(path.join(root, 'dependency-assurance.yml'), 'utf8');
 if (!/\n  schedule:/.test(assurance) || !/\n  baseline-expiry:/.test(assurance)) throw new Error('Scheduled baseline-expiry gate must remain');
 const release = fs.readFileSync(path.join(root, 'release.yml'), 'utf8');
+const matrix = release.split('\n  build-tauri:\n')[1]?.split('\n  build-arch:\n')[0] ?? '';
+const finalAssets = release.split('\n  release-assurance:\n')[1]?.split('\n  publish-release:\n')[0] ?? '';
+const assembly = finalAssets.indexOf('node scripts/finalize-release-updater.cjs release-assets');
+const signPath = finalAssets.indexOf('node scripts/finalize-windows-updater.cjs release-assets --verify-only');
+const verify = finalAssets.indexOf('node scripts/verify-release-assets.cjs release-assets');
+const guard = finalAssets.indexOf('if test -e release-assets/latest.json; then');
+const upload = finalAssets.indexOf('gh release upload "$GITHUB_REF_NAME" release-assets/latest.json');
+if (!/^          includeUpdaterJson: false$/m.test(matrix)
+  || !/^    needs: \[create-release, build-tauri, build-arch\]$/m.test(finalAssets)
+  || !/^          gh release upload "\$GITHUB_REF_NAME" release-assets\/latest\.json$/m.test(finalAssets)
+  || (release.match(/includeUpdaterJson:/g) || []).length !== 1
+  || (release.match(/gh release upload .*latest\.json/g) || []).length !== 1
+  || !(guard >= 0 && guard < assembly && assembly < signPath && signPath < verify && verify < upload && upload < finalAssets.indexOf('node scripts/generate-checksums.cjs'))) {
+  throw new Error('Only release assurance may upload the complete verified updater index before checksums.');
+}
 for (const platform of ['macos', 'windows']) if (!release.includes(`if: env.PLATFORM_SIGNING == '${platform}'`)) throw new Error(`Missing conditional ${platform} signature gate`);
 const pages = fs.readFileSync(path.join(root, 'pages.yml'), 'utf8');
 if (/^  release:/m.test(pages)) throw new Error('Pages must not deploy directly from a release tag; its protected environment permits only main');

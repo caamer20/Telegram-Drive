@@ -1,4 +1,16 @@
 {
+  "saved_links": {
+    "tab": "链接",
+    "copy": "复制链接",
+    "confirm": "在浏览器中打开？",
+    "filter": "筛选本页",
+    "refresh": "刷新链接",
+    "empty": "暂无已保存的链接",
+    "no_matches": "此页没有匹配的链接",
+    "caption": "来自说明文字",
+    "offline": "你已离线。请重新连接以加载已保存的链接。",
+    "failed": "无法加载已保存的链接。"
+  },
   "common": {
     "app_title": "Telegram Drive",
     "logout": "退出登录",

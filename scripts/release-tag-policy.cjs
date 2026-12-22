@@ -22,6 +22,7 @@ function verify(options) {
     const next = /^## \[/m.exec(rest);
     const body = rest.slice(0, next?.index ?? rest.length).trim();
     if (!body) throw new Error('Release changelog body is empty');
+    if (options.includeNotes) policy.notes = body;
     if (options.bodyOutput) fs.writeFileSync(options.bodyOutput, `${body}\n`);
   } else if (options.bodyOutput) throw new Error('--body-output requires --changelog');
   return policy;

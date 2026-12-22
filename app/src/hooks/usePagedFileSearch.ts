@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { TelegramFile } from '../types';
 
@@ -20,6 +20,7 @@ type SearchView<File extends TelegramFile = TelegramFile> = {
     total?: number;
 };
 const idle: SearchView = { key: null, results: [], busy: false, error: false, more: false, complete: false };
+const resultKey = (file: TelegramFile) => JSON.stringify([file.folder_id ?? null, file.id]);
 
 export function usePagedFileSearch<Cursor, File extends TelegramFile = TelegramFile>(
     key: string | null,
@@ -31,6 +32,17 @@ export function usePagedFileSearch<Cursor, File extends TelegramFile = TelegramF
     const currentKey = useRef(key);
     currentKey.current = key;
     const action = useRef<() => void>(() => {});
+    const currentRows = useRef<Map<string, File> | null>(null);
+    const updateResult = useCallback((file: File, patch: Partial<Pick<File, 'is_favorite' | 'is_pinned'>>) => {
+        const rows = currentRows.current;
+        const id = resultKey(file);
+        // A new account, inventory generation or query may reuse both IDs.
+        // Only patch the exact row that initiated the completed operation.
+        if (!rows || rows.get(id) !== file) return;
+        rows.set(id, { ...file, ...patch });
+        const results = [...rows.values()];
+        setView(previous => ({ ...previous, results }));
+    }, []);
 
     useEffect(() => {
         if (!key) { setView({ key: null, results: [], busy: false, error: false, more: false, complete: false }); return; }
@@ -38,6 +50,7 @@ export function usePagedFileSearch<Cursor, File extends TelegramFile = TelegramF
         let pending = false;
         let next: Cursor | null = null;
         const rows = new Map<string, File>();
+        currentRows.current = rows;
         const load = async () => {
             if (pending || currentKey.current !== key) return;
             const ticket = generation;
@@ -47,7 +60,7 @@ export function usePagedFileSearch<Cursor, File extends TelegramFile = TelegramF
             try {
                 const page = await read.current(next, current);
                 if (!current()) return;
-                for (const file of page.files) rows.set(JSON.stringify([file.folder_id ?? null, file.id]), file);
+                for (const file of page.files) rows.set(resultKey(file), file);
                 next = page.next;
                 setView({ key, results: [...rows.values()], busy: false, error: false,
                     more: next !== null, complete: page.complete, offline: page.offline, total: page.total });
@@ -85,9 +98,10 @@ export function usePagedFileSearch<Cursor, File extends TelegramFile = TelegramF
             generation++;
             clearTimeout(timer);
             action.current = () => {};
+            currentRows.current = null;
             listeners.forEach(value => void value.then(dispose => dispose()).catch(() => undefined));
         };
     }, [key]);
     const visible: SearchView<File> = key && view.key === key ? view : { ...idle, results: [] as File[], busy: Boolean(key) };
-    return { ...visible, enabled: key !== null, request: () => action.current() };
+    return { ...visible, enabled: key !== null, request: () => action.current(), updateResult };
 }

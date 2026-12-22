@@ -1,3 +1,25 @@
+## [4.7.2] - 2026-12-22
+
+Telegram Drive 4.7.2 brings saved links, a refreshed desktop workspace and Windows stability improvements to users updating from 4.7.0 or earlier.
+
+### Windows and sign-in
+
+- The Windows app reserves more stack space for its main thread. Folder scans, file listings, protection checks, uploads, downloads, exports and QR sign-in use less of that space. These changes address the folder-opening crash reported in [#263](https://github.com/caamer20/Telegram-Drive/issues/263).
+- If the window disappears on the first click as reported in [#268](https://github.com/caamer20/Telegram-Drive/issues/268), please tell us which screen appeared, the app and WebView2 versions, and whether Telegram Drive stayed in the system tray. Keep personal paths, sign-in details and recovery codes private.
+- Selecting **QR Code** again keeps the current sign-in attempt active. Use **Refresh QR Code** to request a replacement. Phone sign-in and two-step verification remain available. [#266](https://github.com/caamer20/Telegram-Drive/issues/266)
+
+### Files, links and transfers
+
+- Open **Saved Messages → Links** to browse webpages you saved in Telegram. Switch between grid and list, filter the current page, copy an address or review the destination before opening it. Browsing uses previews supplied by Telegram without contacting the linked sites. Attachments with links in their captions remain in **Files**. [#267](https://github.com/caamer20/Telegram-Drive/issues/267)
+- The sidebar puts Saved Messages first. The toolbar provides direct access to Settings and the light and dark themes. File cards keep names below previews, and list rows reuse cached thumbnails without requesting new ones. Favorites remain tied to the correct folder across search pages.
+- Transfers now dock below the workspace. Collapse the panel to see combined progress when byte counts are available. The queue, Activity and diagnostic report distinguish Telegram waits, local quota limits and vault access problems after a restart.
+
+### Updating safely
+
+- Install over your existing version. Keep your original profile, vault, recovery material and independent backups. Avoid downgrading with unresolved transfers or Telegram waits. See the [file recovery guide](https://github.com/caamer20/Telegram-Drive/blob/v4.7.2/Docs/TRANSFER_AND_VAULT_TROUBLESHOOTING.md) if a file stays locked.
+- All features remain free. The optional **$5 USD one-time lifetime license** removes sponsor ads on up to three supported devices. Existing supporters keep their activation and do not need to buy again.
+- See the [download verification guide](https://github.com/caamer20/Telegram-Drive/blob/v4.7.2/Docs/CODE_SIGNING.md) and [installed upgrade checklist](https://github.com/caamer20/Telegram-Drive/blob/v4.7.2/Docs/RELEASE_ACCEPTANCE_4.7.2.md).
+
 ## [4.7.1] - 2026-12-20
 
 Telegram Drive 4.7.1 fixes a Windows crash that could close the app while a folder was still loading. Thanks to the reporter of [issue #263](https://github.com/caamer20/Telegram-Drive/issues/263) for showing where the window disappeared.

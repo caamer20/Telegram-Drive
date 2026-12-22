@@ -1545,6 +1545,10 @@ async fn qr_exchange(
         attempt,
         starting,
         async |client| {
+            #[cfg(feature = "native-e2e")]
+            if let Some(transport) = app.try_state::<crate::native_e2e::QrWebviewTransport>() {
+                return Ok(transport.pending(attempt));
+            }
             client
                 .invoke(&tl::functions::auth::ExportLoginToken {
                     api_id,
@@ -1587,7 +1591,17 @@ pub async fn cmd_auth_qr_login(
         };
         let _ = timeout(Duration::from_secs(10), client.invoke(&cancel)).await;
     }
-    qr_exchange(&app_handle, &state, api_id, api_hash, attempt, true).await
+    // The generated WebView dispatcher allocates the command future on its
+    // calling thread. Keep the larger exchange off that stack, in this task.
+    Box::pin(qr_exchange(
+        &app_handle,
+        &state,
+        api_id,
+        api_hash,
+        attempt,
+        true,
+    ))
+    .await
 }
 
 #[tauri::command]
@@ -1600,5 +1614,13 @@ pub async fn cmd_auth_qr_poll(
 ) -> Result<QrPollResult, String> {
     #[cfg(desktop)]
     let _action = profile_action().await?;
-    qr_exchange(&app_handle, &state, api_id, api_hash, attempt, false).await
+    Box::pin(qr_exchange(
+        &app_handle,
+        &state,
+        api_id,
+        api_hash,
+        attempt,
+        false,
+    ))
+    .await
 }

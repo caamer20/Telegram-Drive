@@ -1,8 +1,8 @@
 import { sanitizeDisplayName } from '../../../utils/displayName';
-import {useTranslation} from 'react-i18next';
+import { useTranslation } from 'react-i18next';
 import { sourceFolder } from '../../../services/fileIdentity';
-import { useCallback, useState, useEffect, useSyncExternalStore } from 'react';
-import { Folder, Eye, Trash2, Link, Check } from 'lucide-react';
+import { useCallback, useState, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { Folder, Eye, Trash2, Link, Check, Download, MoreHorizontal, Pin, Star, Lock, Play } from 'lucide-react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { TelegramFile } from '../../../types';
 import { forgetThumbnail, getCachedThumbnail, loadThumbnail, subscribeImageCache, imageCacheVersion } from '../../../services/imagePreviewCache';
@@ -14,7 +14,7 @@ import { Skeleton } from '../../ui';
 import { requestFileOrganization } from '../../../services/workspace';
 import { EncryptionBadge } from '../../shared/EncryptionBadge';
 import { describeFileActions } from './fileActionDescriptors';
-import i18n from '../../../i18n';
+import { FileListItem, fileListColumns } from './FileListItem';
 
 interface FileCardProps {
     file: TelegramFile;
@@ -26,7 +26,8 @@ interface FileCardProps {
     onClick?: (e: React.MouseEvent) => void;
     onContextMenu?: (e: React.MouseEvent) => void;
     activeFolderId?: number | null;
-    height?: number;
+    grid: boolean;
+    onToggleFavorite?: () => void;
     onToggleSelection?: () => void;
     selectedIds?: number[];
     disableDrag?: boolean;
@@ -39,18 +40,21 @@ function hasThumbnail(filename: string): boolean {
 }
 
 
-export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSelected, onClick, onContextMenu, activeFolderId, height, onToggleSelection, selectedIds, disableDrag = false }: FileCardProps) {
-    useTranslation();
+export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSelected, onClick, onContextMenu, activeFolderId, grid, onToggleFavorite, onToggleSelection, selectedIds, disableDrag = false }: FileCardProps) {
+    const { t, i18n } = useTranslation();
     const name = sanitizeDisplayName(file.name);
     const sourceFolderId = sourceFolder(file, activeFolderId ?? null);
     const thumbnailVersion = useSyncExternalStore(subscribeImageCache, imageCacheVersion, imageCacheVersion);
     const actions = describeFileActions(file);
     const { isFolder } = actions;
     const [cachedImage, setThumbnail] = useState<string | null>(null);
-    const thumbnail = file.is_multipart ? null : cachedImage;
+    const protection = file.encryption_state ?? file.encryption?.state ?? 'plain';
+    const locked = protection !== 'plain' && protection !== 'encrypted_unlocked';
     const showParts = file.is_multipart && file.part_count
         && (file.encryption_state === 'plain' || file.encryption_state === 'encrypted_unlocked');
-    const previewName = file.is_multipart ? '' : file.name;
+    const previewName = file.is_multipart || locked || isFolder ? '' : file.name;
+    const canLoadThumbnail = hasThumbnail(previewName);
+    const thumbnail = canLoadThumbnail ? cachedImage : null;
     const [thumbnailLoading, setThumbnailLoading] = useState(false);
     const [thumbnailReady, setThumbnailReady] = useState(false);
     const fileIds = selectedIds?.includes(file.id) ? selectedIds : [file.id];
@@ -94,19 +98,18 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
     );
     const cachedQualities = (cachedVariants || []).filter(v => v.available).map(v => v.quality);
 
-    // Lazy load thumbnail for image files
+    // List browsing must not trigger Telegram downloads. It can reuse the
+    // current account's grid thumbnails, falling back to the file icon.
     useEffect(() => {
-        if (isFolder || file.is_multipart || !hasThumbnail(file.name)) return;
+        const cached = canLoadThumbnail ? getCachedThumbnail(file.id, sourceFolderId) : null;
+        setThumbnail(cached);
+        setThumbnailLoading(grid && canLoadThumbnail && !cached);
+        setThumbnailReady(Boolean(cached));
+        if (!grid || !canLoadThumbnail || cached) return;
 
         let cancelled = false;
-        const cached = getCachedThumbnail(file.id, sourceFolderId);
-        setThumbnail(cached);
-        setThumbnailLoading(!cached);
-        setThumbnailReady(Boolean(cached));
-
         loadThumbnail(file.id, sourceFolderId).then((result) => {
             if (!cancelled && result) {
-                if (result !== cached) setThumbnailReady(false);
                 setThumbnail(result);
             }
         }).catch(() => {
@@ -116,12 +119,102 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
         });
 
         return () => { cancelled = true; };
-    }, [file, sourceFolderId, isFolder, thumbnailVersion]);
+    }, [file.id, sourceFolderId, canLoadThumbnail, thumbnailVersion, grid]);
+
+    const dateLabel = useMemo(() => {
+        const date = Date.parse(file.created_at || '');
+        return Number.isFinite(date)
+            ? new Date(date).toLocaleDateString(i18n.resolvedLanguage, { month: 'short', day: 'numeric', year: grid ? undefined : 'numeric' })
+            : file.created_at || '';
+    }, [file.created_at, i18n.resolvedLanguage, grid]);
+    const size = file.is_multipart && !showParts ? 'TDMP1' : file.sizeStr;
+    const icon = (className: string) => isFolder
+        ? <Folder className={`${className} text-app-accent`} strokeWidth={1.6} />
+        : locked
+            ? <Lock className={`${className} text-app-accent`} />
+            : <FileTypeIcon filename={file.name} className={className} />;
+
+    const art = thumbnail ? (
+        <>
+            {!thumbnailReady && <Skeleton className="absolute inset-0 rounded-none" />}
+            <img
+                src={thumbnail}
+                alt={name}
+                loading="lazy"
+                decoding="async"
+                className={`h-full w-full object-cover transition-opacity duration-300 motion-reduce:transition-none ${thumbnailReady ? 'opacity-100' : 'opacity-0'}`}
+                onLoad={() => setThumbnailReady(true)}
+                onError={() => {
+                    forgetThumbnail(file.id, sourceFolderId);
+                    setThumbnail(null);
+                    setThumbnailReady(false);
+                }}
+            />
+            {grid && actions.previewAction === 'play' && (
+                <span className="pointer-events-none absolute flex h-8 w-8 items-center justify-center rounded-full border border-white/50 bg-black/45 text-white">
+                    <Play className="h-4 w-4 fill-current" />
+                </span>
+            )}
+        </>
+    ) : thumbnailLoading && canLoadThumbnail ? (
+        <Skeleton className="h-full w-full" />
+    ) : icon(grid ? 'file-cover-symbol max-h-full max-w-full' : 'h-5 w-5');
+
+    const badges = (
+        <>
+            <EncryptionBadge state={protection} onOpenLibrary={() => requestFileOrganization(file, sourceFolderId)} className="shrink-0" />
+            {showParts ? (
+                <span className="shrink-0 rounded bg-app-accent-soft px-1 text-badge font-medium text-app-accent">
+                    {t('files.multipart_count', { count: file.part_count })}
+                </span>
+            ) : null}
+            {previewName && cachedQualities.map(q => (
+                <span key={q} className="inline-flex items-center gap-0.5 rounded bg-app-success/10 px-1 text-badge font-medium text-app-success">
+                    <Check className="h-2.5 w-2.5" />
+                    {q}
+                </span>
+            ))}
+        </>
+    );
+    const video = previewName && <VideoMetaBadge metadata={videoMeta} isLoading={videoMetaLoading} />;
+    const menu = (
+        <button type="button" onClick={onContextMenu} aria-label={t('workspace.file_actions', { name })}
+            className="quiet-control flex h-7 w-7 shrink-0 items-center justify-center text-app-text-secondary hover:text-app-text">
+            <MoreHorizontal className="h-4 w-4" />
+        </button>
+    );
+    const favorite = !grid && !isFolder && onToggleFavorite && (
+        <button type="button" aria-pressed={!!file.is_favorite} aria-label={t('workspace.favorite_file', { name })}
+            title={t(file.is_favorite ? 'navigation_copy.favorite_remove' : 'navigation_copy.favorite_add')}
+            onClick={e => { e.stopPropagation(); onToggleFavorite(); }}
+            className="quiet-control flex h-7 w-7 items-center justify-center text-app-text-secondary hover:text-app-warning">
+            <Star className={`h-4 w-4 ${file.is_favorite ? 'fill-current text-amber-400' : ''}`} />
+        </button>
+    );
+    const pin = file.is_pinned && (
+        <span title={t('common.pinned')} className={grid
+            ? 'pointer-events-none absolute start-2 top-2 flex h-6 w-6 items-center justify-center rounded-control bg-black/55 text-white group-hover:hidden group-focus-within:hidden'
+            : 'text-app-accent'}>
+            <Pin className="h-3.5 w-3.5" />
+        </span>
+    );
+    const quickAction = (title: string, Icon: typeof Eye, action?: () => void) => (
+        <button type="button" aria-label={t('common.action_name', { action: title, name })} title={title}
+            onClick={e => { e.stopPropagation(); action?.(); }}
+            className="quiet-control file-action-btn flex h-7 w-7 items-center justify-center text-white hover:bg-white/10">
+            <Icon className="h-3.5 w-3.5" />
+        </button>
+    );
 
     return (
         <div
             ref={setNodeRef}
-            className="file-card-container relative h-full min-w-0 overflow-hidden"
+            data-file-row={!grid || undefined}
+            className={`group relative h-full min-w-0 cursor-pointer transition-colors ${grid
+                ? 'file-card-container flex flex-col overflow-hidden rounded-container border'
+                : fileListColumns + ' border-b'}
+                ${isSelected || isFileDragOver ? 'border-app-accent bg-app-selected ring-1 ring-inset ring-app-accent'
+                    : grid ? 'border-app-border bg-app-surface hover:border-app-accent/45' : 'border-app-border-subtle hover:bg-app-hover'}`}
             style={{ opacity: isDragging ? 0.45 : undefined }}
             {...(!isFolder ? attributes : {})}
             {...(!isFolder ? listeners : {})}
@@ -132,102 +225,51 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
             onContextMenu={onContextMenu}
             onClick={onClick}
         >
-            <div
-                className={`group relative h-full w-full min-w-0 cursor-pointer overflow-hidden rounded-container border transition-[border-color,background-color,box-shadow]
-                ${isSelected ? 'border-app-accent bg-app-selected ring-1 ring-app-accent' : 'border-transparent bg-app-surface/45 hover:border-app-border hover:bg-app-surface/70'}
-                ${isFileDragOver ? 'bg-app-selected ring-2 ring-app-accent' : ''}`}
-                style={height ? { height: `${height}px` } : { aspectRatio: '4/3' }}
-            >
-                {/* Thumbnail or Icon */}
-                {thumbnail ? (
-                    <div className="absolute inset-0">
-                        {!thumbnailReady && <Skeleton className="absolute inset-0 rounded-none" />}
-                        <img
-                            src={thumbnail}
-                            alt={name}
-                            loading="lazy"
-                            decoding="async"
-                            className={`h-full w-full object-cover transition-opacity duration-300 motion-reduce:transition-none ${thumbnailReady ? 'opacity-100' : 'opacity-0'}`}
-                            onLoad={() => setThumbnailReady(true)}
-                            onError={() => {
-                                forgetThumbnail(file.id, sourceFolderId);
-                                setThumbnail(null);
-                                setThumbnailReady(false);
-                            }}
-                        />
-                        {/* Gradient overlay for text readability */}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                    </div>
-                ) : (
-                    <div className="file-card-icon absolute inset-x-0 bottom-12 top-0 flex items-center justify-center p-3">
-                        {isFolder ? (
-                            <Folder className="h-10 w-10 max-h-full max-w-full shrink-0 text-app-accent" strokeWidth={1.6} />
-                        ) : thumbnailLoading && hasThumbnail(file.name) ? (
-                            <Skeleton className="h-10 w-10 shrink-0" />
-                        ) : (
-                            <FileTypeIcon filename={file.name} size="lg" className="h-10 w-10 max-h-full max-w-full shrink-0" />
-                        )}
-                    </div>
-                )}
-
-                {/* Selection Checkmark */}
-                <button
-                    type="button"
-                    aria-label={isSelected ? `Deselect ${name}` : `Select ${name}`}
-                    aria-pressed={isSelected}
-                    disabled={!onToggleSelection}
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        if (onToggleSelection) onToggleSelection();
-                    }}
-                    className={`absolute start-2 top-2 z-10 flex h-[22px] w-[22px] cursor-pointer items-center justify-center rounded-full border transition-opacity ${isSelected ? 'border-app-accent bg-app-accent text-app-accent-contrast' : 'border-white/55 bg-black/35 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
-                >
-                    {isSelected && <Check className="h-3 w-3" />}
-                </button>
-
-                {/* File info overlay at bottom */}
-                <div className={`file-card-info absolute inset-x-0 bottom-0 z-[1] min-h-12 overflow-hidden px-2.5 py-2 ${thumbnail ? 'text-white' : 'text-app-text'}`}>
-                    <h2 className="block w-full min-w-0 truncate text-ui font-medium" title={name}><bdi dir="auto">{name}</bdi></h2>
-                    <div className="file-card-metadata mt-0.5 flex h-4 w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
-                        <p className={`shrink-0 text-metadata ${thumbnail ? 'text-white/70' : 'text-app-text-secondary'}`}>{file.is_multipart && !showParts ? 'TDMP1' : file.sizeStr}</p>
-                        <EncryptionBadge state={file.encryption_state ?? file.encryption?.state ?? 'plain'} onOpenLibrary={() => requestFileOrganization(file, sourceFolderId)} className="shrink-0" />
-                        {showParts ? (
-                            <span className="shrink-0 rounded bg-app-accent/10 px-1 text-badge font-medium text-app-accent">
-                                {i18n.t('files.multipart_count', { count: file.part_count })}
-                            </span>
-                        ) : null}
-                        {!file.is_multipart && <VideoMetaBadge metadata={videoMeta} isLoading={videoMetaLoading} />}
-                        {!file.is_multipart && cachedQualities.length > 0 && (
-                            <span className="inline-flex min-w-0 items-center gap-0.5 overflow-hidden">
-                                {cachedQualities.map(q => (
-                                    <span key={q} className="inline-flex items-center gap-0.5 rounded bg-emerald-500/10 px-1 py-0.5 text-badge font-medium text-emerald-400">
-                                        <Check className="h-2.5 w-2.5" />
-                                        {q}
-                                    </span>
-                                ))}
+            {grid ? (
+                <>
+                    <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden border-b border-app-border bg-gradient-to-br from-app-accent-soft to-app-surface-sunken">
+                        {art}
+                        {pin}
+                        {file.is_favorite && (
+                            <span title={t('common.favorites')} className="absolute end-2 top-2 rounded-control bg-black/55 p-1.5 text-amber-400 group-hover:hidden group-focus-within:hidden">
+                                <Star className="h-3.5 w-3.5 fill-current" />
                             </span>
                         )}
+                        {video && videoMeta && <span className="absolute bottom-1.5 end-1.5 flex max-w-full overflow-hidden rounded bg-app-surface-raised px-1.5 py-0.5">{video}</span>}
                     </div>
-                </div>
-
-                {/* Quick actions on hover */}
-                <div className="file-card-actions absolute end-2 top-2 z-10 flex max-w-[calc(100%-2.75rem)] gap-0.5 overflow-hidden rounded-control border border-white/10 bg-black/55 p-0.5 opacity-0 backdrop-blur-md transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                    <button type="button" aria-label={i18n.t('common.action_name',{action:i18n.t('files.preview'),name})} onClick={(e) => { e.stopPropagation(); if (onPreview) onPreview() }} className="quiet-control file-action-btn flex h-7 w-7 items-center justify-center text-white/80 hover:text-white" title={i18n.t("files.preview")}>
-                        <Eye className="h-3.5 w-3.5" />
+                    <button
+                        type="button"
+                        aria-label={t('workspace.select_file', { name })}
+                        aria-pressed={isSelected}
+                        disabled={!onToggleSelection}
+                        onClick={e => { e.stopPropagation(); onToggleSelection?.(); }}
+                        className={`absolute start-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-full border transition-opacity ${isSelected ? 'border-app-accent bg-app-accent text-app-accent-contrast' : 'border-white/55 bg-black/35 text-white opacity-0 enabled:group-hover:opacity-100 focus-visible:opacity-100'}`}
+                    >
+                        {isSelected && <Check className="h-3.5 w-3.5" />}
                     </button>
-                    <button type="button" aria-label={i18n.t('common.action_name',{action:i18n.t('files.download'),name})} onClick={(e) => { e.stopPropagation(); onDownload() }} className="quiet-control file-action-btn flex h-7 w-7 items-center justify-center text-white/80 hover:text-white" title={i18n.t("files.download")}>
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-3 h-3"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                    </button>
-                    {actions.canShare && onShare && (
-                        <button type="button" aria-label={i18n.t('common.action_name',{action:i18n.t('files.share'),name})} onClick={(e) => { e.stopPropagation(); onShare() }} className="quiet-control file-action-btn flex h-7 w-7 items-center justify-center text-white/80 hover:text-white" title={i18n.t("files.share")}>
-                            <Link className="h-3.5 w-3.5" />
-                        </button>
-                    )}
-                    <button type="button" aria-label={i18n.t('common.action_name',{action:i18n.t('files.delete'),name})} onClick={(e) => { e.stopPropagation(); onDelete() }} className="quiet-control file-action-btn flex h-7 w-7 items-center justify-center text-white/80 hover:bg-red-500/70 hover:text-white" title={i18n.t("files.delete")}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                </div>
-            </div>
+                    <div className="file-card-info flex shrink-0 items-start gap-1.5 py-2.5 ps-3 pe-1.5">
+                        {!locked && icon('mt-0.5 hidden h-4 w-4 shrink-0 @[190px]:block')}
+                        <div className="min-w-0 flex-1">
+                            <h2 className="truncate text-ui font-semibold text-app-text" title={name}><bdi dir="auto">{name}</bdi></h2>
+                            <div className="file-card-metadata mt-0.5 flex h-4 items-center gap-1.5 overflow-hidden whitespace-nowrap text-metadata text-app-text-secondary">
+                                <span className="shrink-0">{size}</span>
+                                {badges}
+                                {dateLabel && <span className="truncate" title={file.created_at}>· {dateLabel}</span>}
+                            </div>
+                        </div>
+                        {menu}
+                    </div>
+                    <div className="file-card-actions absolute end-2 top-2 z-10 flex max-w-[calc(100%-2.75rem)] overflow-hidden rounded-control bg-black/60 p-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                        {quickAction(t('files.preview'), Eye, onPreview)}
+                        {quickAction(t('files.download'), Download, onDownload)}
+                        {actions.canShare && onShare && quickAction(t('files.share'), Link, onShare)}
+                        {quickAction(t('files.delete'), Trash2, onDelete)}
+                    </div>
+                </>
+            ) : (
+                <FileListItem file={file} name={name} size={size} date={dateLabel} art={art}
+                    badges={<>{pin}{badges}{video}</>} actions={<>{favorite}{menu}</>} />
+            )}
         </div>
-    )
+    );
 }

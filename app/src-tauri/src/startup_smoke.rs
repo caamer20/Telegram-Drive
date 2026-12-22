@@ -8,6 +8,7 @@ mod desktop {
         root: PathBuf,
         token: String,
         identifier: String,
+        probe: &'static str,
     }
     fn requested() -> Result<Option<Smoke>, String> {
         let Some(root) = std::env::var_os("TELEGRAM_DRIVE_STARTUP_SMOKE_ROOT") else {
@@ -21,6 +22,11 @@ mod desktop {
         if token.len() != 32 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("Invalid smoke token".into());
         }
+        let probe = match std::env::var("TELEGRAM_DRIVE_STARTUP_SMOKE_PROBE").as_deref() {
+            Ok("qr") => "qr",
+            Ok("folder") => "folder",
+            _ => return Err("Invalid packaged smoke probe".into()),
+        };
         let root = PathBuf::from(root);
         if !root.is_absolute()
             || !std::fs::symlink_metadata(&root)
@@ -29,7 +35,7 @@ mod desktop {
                 .is_dir()
             || std::fs::read_to_string(root.join(".packaged-startup-smoke"))
                 .map_err(|e| e.to_string())?
-                != format!("{token}\n")
+                != format!("{token}\n{probe}\n")
         {
             return Err("Invalid private smoke directory".into());
         }
@@ -44,6 +50,7 @@ mod desktop {
                 }
             ),
             token,
+            probe,
         }))
     }
     pub(crate) fn configure<R: tauri::Runtime>(
@@ -80,14 +87,14 @@ mod desktop {
         }
         Ok(())
     }
-    pub(crate) fn needs_folder_probe<R: tauri::Runtime>(
+    pub(crate) fn requested_probe<R: tauri::Runtime>(
         app: &tauri::AppHandle<R>,
-    ) -> Result<bool, String> {
-        if requested()?.is_none() {
-            return Ok(false);
-        }
+    ) -> Result<Option<&'static str>, String> {
+        let Some(smoke) = requested()? else {
+            return Ok(None);
+        };
         validate_profile(app)?;
-        Ok(true)
+        Ok(Some(smoke.probe))
     }
     pub(crate) fn mark_ready<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
         let Some(smoke) = requested()? else {
@@ -98,7 +105,8 @@ mod desktop {
             "process_id": std::process::id(), "run_token": smoke.token, "profile_identifier": smoke.identifier,
             "version": app.package_info().version.to_string(), "database_ready": true,
             "app_data_ready": true, "streaming_runtime_ready": true,
-            "folder_ipc_ready": true,
+            "folder_ipc_ready": smoke.probe == "folder",
+            "qr_ipc_ready": smoke.probe == "qr",
             "bundle_type": tauri::utils::platform::bundle_type().map(|kind| kind.to_string()),
             "app_data_dir": app.path().app_data_dir().map_err(|e| e.to_string())?,
             "app_cache_dir": app.path().app_cache_dir().map_err(|e| e.to_string())?,
@@ -116,7 +124,7 @@ mod desktop {
     }
 }
 #[cfg(desktop)]
-pub(crate) use desktop::needs_folder_probe;
+pub(crate) use desktop::requested_probe;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use desktop::{configure, mark_ready, validate_profile};
 #[cfg(any(target_os = "android", target_os = "ios"))]
