@@ -8,7 +8,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { TelegramFile, TelegramFolder } from '../../../types';
 import { formatBytes } from '../../../utils';
 import { fileTypeFacet, isGalleryFile } from '../../../services/searchPolicy';
-import { sanitizeDisplayName } from '../../../utils/displayName';
+import { sanitizeDisplayName, uploadDestinationLabel } from '../../../utils/displayName';
 import { fromPlaybackFile, playbackTime, readPlayback, PLAYBACK_CHANGED } from '../../../services/playbackHistory';
 import { normalizeListedFile } from '../../../services/fileListRefresh';
 import type { DesktopLayout } from '../../../services/desktopLayout';
@@ -156,7 +156,7 @@ export function HomeUpload({folders,onClose,onConfirm}:{folders:TelegramFolder[]
       <select data-modal-autofocus aria-labelledby="home-destination" className="quiet-control w-full bg-app-surface p-2" value={selected} onChange={e=>setSelected(e.target.value)}>
         <option disabled value="">{t('v5.chooseFolder')}</option>
         <option value="saved">{t('common.saved_messages')}</option>
-        {folders.map(folder=><option key={folder.id} value={folder.id}>{sanitizeDisplayName(folder.name)}</option>)}
+        {folders.map(folder=><option key={folder.id} value={folder.id}>{uploadDestinationLabel(folder, t('settings.public'))}</option>)}
       </select>
       <div className="flex justify-end gap-2">
         <button type="button" className={link} onClick={onClose}>{t('common.cancel')}</button>

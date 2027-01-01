@@ -10,7 +10,7 @@
 
 ### Files, transfers and storage
 
-- When a view such as Recents hides a public channel or the previous folder is unavailable, choose an upload destination before sending files.
+- When a view such as Recents hides a public channel or the previous folder is unavailable, choose an upload destination before sending files. File and URL upload menus identify public channels and show a username or channel ID so folders with the same name are easier to tell apart.
 - Protected transfers keep filenames out of live status messages and the first-file guide. Ordinary download notifications still offer **Show in folder**.
 - Upload speed now stays visible between short bursts of activity in the transfer row and the combined speed display. The estimate refreshes about once a second and clears when an upload stalls.
 - Upload progress stays below 100% until Telegram confirms publication. If you try to clear a transfer while cancellation is still in progress, the app keeps the whole selection. You can clear it again when cancellation finishes.

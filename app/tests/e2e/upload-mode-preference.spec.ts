@@ -446,6 +446,51 @@ async function expectDestinationBeforeUpload(page: Page) {
   return target;
 }
 
+for (const source of ['files', 'url']) {
+  test(source + ' uploads distinguish public channels, duplicate names and the real Saved Messages', async ({ page }) => {
+    await desktopFixture(page, {
+      pickedUploadPaths: [pickerPaths[0]], settings: { uploadProtectionPreference: 'standard' },
+    });
+    await page.addInitScript(() => {
+      const bridge = (window as any).__TAURI_INTERNALS__;
+      const invoke = bridge.invoke;
+      bridge.invoke = async (command: string, args: unknown) => {
+        const response = await invoke(command, args);
+        if (command !== 'cmd_get_enriched_folders' && command !== 'cmd_scan_folders') return response;
+        return [
+          { ...response[0], id: 9, name: 'Photos', is_public: true },
+          { ...response[0], id: 10, name: 'Pho\u202etos', is_public: false },
+          { ...response[0], id: 11, name: 'Saved Messages', username: 'photo_channel' },
+          { ...response[0], id: 12, name: 'Photos', is_public: false },
+        ];
+      };
+    });
+    await ready(page);
+    if (source === 'files') {
+      await page.getByRole('button', { name: 'Upload', exact: true }).click();
+    } else {
+      await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+      await page.getByRole('menu').getByRole('button', { name: 'Remote Upload', exact: true }).click();
+    }
+    const dialog = page.getByRole('dialog', { name: source === 'files' ? 'Upload destination' : 'Remote Upload (URL)', exact: true });
+    const picker = dialog.getByRole('combobox');
+    await expect(picker).toBeVisible();
+    const options = await picker.locator('option').allTextContents();
+    expect(new Set(options).size).toBe(options.length);
+    expect(options.filter(label => label === 'Saved Messages')).toHaveLength(1);
+    expect(options.join('')).not.toContain('\u202e');
+    await expect(picker.locator('option[value="9"]')).toHaveText(/Public.*Photos/);
+    await expect(picker.locator('option[value="11"]')).toHaveText(/Public.*Saved Messages/);
+    const destination = await picker.locator('option[value="10"]').innerText();
+    expect(destination).toContain('Photos');
+    expect(destination).not.toContain('Public');
+    await picker.selectOption({ label: destination });
+    if (source === 'url') await dialog.getByPlaceholder('https://example.com/file.zip').fill('https://example.invalid/Remote.zip');
+    await dialog.getByRole('button', { name: source === 'files' ? 'Continue' : 'Start Upload', exact: true }).click();
+    expect(await expectQueued(page)).toMatchObject([{ folderId: 10, filename: source === 'files' ? 'First.txt' : 'Remote.zip' }]);
+  });
+}
+
 test('smart views never send files to a hidden public channel without a destination choice', async ({ page }) => {
   await startWithPreviousChannel(page, { id: 9, is_public: true });
   await page.getByRole('button', { name: 'Upload', exact: true }).click();

@@ -1,4 +1,4 @@
-import { sanitizeDisplayName } from '../../../utils/displayName';
+import { uploadDestinationLabel } from '../../../utils/displayName';
 import React, { useRef, useState } from 'react';
 import { X, Globe, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -88,7 +88,7 @@ export function RemoteUploadModal({ isOpen, onClose, folders, onUpload, requireD
                                 <option value="">{t('common.saved_messages')}</option>
                                 {folders.map(folder => (
                                     <option key={folder.id} value={folder.id}>
-                                        {sanitizeDisplayName(folder.name)}
+                                        {uploadDestinationLabel(folder, t('settings.public'))}
                                     </option>
                                 ))}
                             </select>
