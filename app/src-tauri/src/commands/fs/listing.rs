@@ -983,13 +983,7 @@ async fn scan_folders(
                     // Strategy 1: Title
                     if name.to_lowercase().contains("[td]") {
                         log::info!(" -> MATCH via Title: {}", name);
-                        let display_name = name
-                            .replace(" [TD]", "")
-                            .replace(" [td]", "")
-                            .replace("[TD]", "")
-                            .replace("[td]", "")
-                            .trim()
-                            .to_string();
+                        let display_name = crate::api_catalog::folder_display_name(&name);
                         let username = c.raw.username.clone();
                         let is_public = username.is_some();
                         folders.push(FolderMetadata {

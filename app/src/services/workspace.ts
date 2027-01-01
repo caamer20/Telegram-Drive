@@ -15,7 +15,7 @@ export interface SavedSearch {
     id: string; name: string; query: string; filters: FileSearchFilters; tags: string[];
     folderKey?: string | null; collectionId?: string | null; favoritesOnly?: boolean;
 }
-interface WorkspaceSnapshot {
+export interface WorkspaceSnapshot {
     ownerId: string;
     files: WorkspaceFile[];
     collections: Collection[];
@@ -43,7 +43,11 @@ function normalize(snapshot: WorkspaceSnapshot, ownerId: string): WorkspaceSnaps
     };
 }
 interface WorkspacePage extends WorkspaceSnapshot { nextCursor?: string | null; totalFiles?: number }
-async function collectPages(ownerId: string, first: WorkspacePage): Promise<WorkspaceSnapshot> {
+function checkSession(current: () => boolean) {
+    if (!current()) throw new Error('WORKSPACE_SESSION_RETIRED');
+}
+async function collectPages(ownerId: string, first: WorkspacePage, current: () => boolean): Promise<WorkspaceSnapshot> {
+    checkSession(current);
     const snapshot = normalize(first, ownerId);
     let cursor = first.nextCursor;
     const seen = new Set<string>();
@@ -51,6 +55,7 @@ async function collectPages(ownerId: string, first: WorkspacePage): Promise<Work
         if (seen.has(cursor)) throw new Error('WORKSPACE_PAGE_INVALID');
         seen.add(cursor);
         const page = await invoke<WorkspacePage>('cmd_workspace_read', { ownerId, cursor, limit: 256 });
+        checkSession(current);
         if (page.ownerId !== ownerId || (first.totalFiles !== undefined && page.totalFiles !== first.totalFiles)) throw new Error('ACCOUNT_CHANGED');
         if (page.nextCursor && page.files.length === 0) throw new Error('WORKSPACE_PAGE_INVALID');
         snapshot.files.push(...normalize(page, ownerId).files);
@@ -59,34 +64,40 @@ async function collectPages(ownerId: string, first: WorkspacePage): Promise<Work
     if (first.totalFiles !== undefined && snapshot.files.length !== first.totalFiles) throw new Error('WORKSPACE_PAGE_INVALID');
     return snapshot;
 }
-async function freshWorkspace(ownerId: string): Promise<WorkspaceSnapshot> {
+async function freshWorkspace(ownerId: string, current: () => boolean): Promise<WorkspaceSnapshot> {
     for (let attempt = 0; ; attempt++) {
-        try { return await collectPages(ownerId, await invoke<WorkspacePage>('cmd_workspace_read', { ownerId, limit: 256 })); }
+        checkSession(current);
+        try { return await collectPages(ownerId, await invoke<WorkspacePage>('cmd_workspace_read', { ownerId, limit: 256 }), current); }
         catch (error) { if (attempt > 0 || !String(error).includes('WORKSPACE_PAGE_EXPIRED')) throw error; }
     }
 }
 const mutations = new Map<string, Promise<WorkspaceSnapshot>>();
-export async function readWorkspace(ownerId: string): Promise<WorkspaceSnapshot> {
+export async function readWorkspace(ownerId: string, current: () => boolean): Promise<WorkspaceSnapshot> {
     await mutations.get(ownerId)?.catch(() => undefined);
-    return freshWorkspace(ownerId);
+    return freshWorkspace(ownerId, current);
 }
-export function mutateWorkspace(ownerId: string, mutation: WorkspaceMutation): Promise<WorkspaceSnapshot> {
+export function mutateWorkspace(ownerId: string, mutation: WorkspaceMutation, current: () => boolean): Promise<WorkspaceSnapshot> {
     const operation = (mutations.get(ownerId) ?? Promise.resolve()).catch(() => undefined)
-        .then(async () => collectPages(ownerId, await invoke<WorkspacePage>('cmd_workspace_mutate', { ownerId, mutation })));
+        .then(async () => {
+            // A queued command may outlive the account or vault session that requested it.
+            checkSession(current);
+            return collectPages(ownerId, await invoke<WorkspacePage>('cmd_workspace_mutate', { ownerId, mutation }), current);
+        });
     mutations.set(ownerId, operation);
     void operation.finally(() => { if (mutations.get(ownerId) === operation) mutations.delete(ownerId); }).catch(() => undefined);
     return operation;
 }
-export async function indexWorkspace(ownerId: string, folderIds: (number | null)[]): Promise<WorkspaceSnapshot> {
-    return collectPages(ownerId, await invoke<WorkspacePage>('cmd_workspace_index', { ownerId, folderIds }));
+export async function indexWorkspace(ownerId: string, folderIds: (number | null)[], current: () => boolean): Promise<WorkspaceSnapshot> {
+    checkSession(current);
+    return collectPages(ownerId, await invoke<WorkspacePage>('cmd_workspace_index', { ownerId, folderIds }), current);
 }
-export function savedSearchFolder(search: SavedSearch): number | null | 'all' {
+export function savedSearchFolder(search: SavedSearch): number | null | 'all' | 'unavailable' {
     if (search.folderKey === 'saved') return null;
-    if (!search.folderKey) return 'all';
+    if (search.folderKey == null) return 'all';
     const id = Number(search.folderKey);
-    return Number.isSafeInteger(id) && id > 0 ? id : 'all';
+    return Number.isSafeInteger(id) && id > 0 && String(id) === search.folderKey ? id : 'unavailable';
 }
-function workspaceFileKey(file: Pick<TelegramFile, 'id' | 'folder_id'>, fallback: number | null = null): string {
+export function workspaceFileKey(file: Pick<TelegramFile, 'id' | 'folder_id'>, fallback: number | null = null): string {
     const folder = file.folder_id === undefined ? fallback : file.folder_id;
     return `${folder === null ? 'saved' : folder}:${file.id}`;
 }

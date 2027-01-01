@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Folder, Heart, Plane, Briefcase, Film, BookOpen, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { Collection, SavedSearch, WorkspaceFile, WorkspaceMutation } from '../../services/workspace';
 import { WorkspaceThumbnail } from './MediaTimeline';
+import { useRuleRemoval } from './useRuleRemoval';
 
 const OrganizationPortability = lazy(() => import('./OrganizationPortability'));
 
@@ -18,6 +19,7 @@ export function CollectionsPanel({ ownerId, files, collections, searches, active
     mutate: (mutation: WorkspaceMutation) => Promise<void>; reportError: (error: unknown) => void;
 }) {
     const { t } = useTranslation();
+    const confirmRemoval = useRuleRemoval(searches);
     const [editing, setEditing] = useState<Collection | null>(null);
     const [busy, setBusy] = useState(false);
     const perform = async (operation: () => Promise<void>) => { setBusy(true); try { await operation(); } catch (error) { reportError(error); } finally { setBusy(false); } };
@@ -38,7 +40,7 @@ export function CollectionsPanel({ ownerId, files, collections, searches, active
             {collections.some(c => c.id === editing.id) && <button type="button" disabled={busy} onClick={() => void perform(async () => { await mutate({ type: 'remove_collection', id: editing.id }); if (active === editing.id) onSelect(null); setEditing(null); })} className="flex min-h-11 items-center gap-2 text-start text-xs text-red-400"><Trash2 className="h-4 w-4" />{t('workspace.remove_collection')}</button>}
             <p className="text-xs leading-relaxed text-telegram-subtext">{t('workspace.collection_local')}</p>
         </form>}
-        <div><h2 className="mb-2 text-sm font-semibold">{t('workspace.saved_searches')}</h2><ul className="space-y-1">{searches.map(search => <li key={search.id} className="flex min-w-0 items-center gap-1"><button type="button" onClick={() => onSearch(search)} className="min-h-11 min-w-0 flex-1 truncate rounded-xl px-3 text-start text-sm hover:bg-telegram-hover">{search.name}</button><button type="button" onClick={() => onEditSearch(search)} aria-label={t('workspace.edit_search', { name: search.name })} className="min-h-11 min-w-11 rounded-xl text-telegram-subtext hover:bg-telegram-hover"><Pencil className="mx-auto h-3.5 w-3.5" /></button><button type="button" disabled={busy} onClick={() => void perform(() => mutate({ type: 'remove_search', id: search.id }))} aria-label={t('workspace.remove_search', { name: search.name })} className="min-h-11 min-w-11 rounded-xl text-telegram-subtext hover:bg-telegram-hover"><Trash2 className="mx-auto h-3.5 w-3.5" /></button></li>)}</ul></div>
+        <div><h2 className="mb-2 text-sm font-semibold">{t('workspace.saved_searches')}</h2><ul className="space-y-1">{searches.map(search => <li key={search.id} className="flex min-w-0 items-center gap-1"><button type="button" onClick={() => onSearch(search)} className="min-h-11 min-w-0 flex-1 truncate rounded-xl px-3 text-start text-sm hover:bg-telegram-hover">{search.name}</button><button type="button" onClick={() => onEditSearch(search)} aria-label={t('workspace.edit_search', { name: search.name })} className="min-h-11 min-w-11 rounded-xl text-telegram-subtext hover:bg-telegram-hover"><Pencil className="mx-auto h-3.5 w-3.5" /></button><button type="button" disabled={busy} onClick={() => void perform(async () => { if (await confirmRemoval(search)) await mutate({ type: 'remove_search', id: search.id }); })} aria-label={t('workspace.remove_search', { name: search.name })} className="min-h-11 min-w-11 rounded-xl text-telegram-subtext hover:bg-telegram-hover"><Trash2 className="mx-auto h-3.5 w-3.5" /></button></li>)}</ul></div>
         <Suspense fallback={null}><OrganizationPortability ownerId={ownerId} /></Suspense>
     </aside>;
 }

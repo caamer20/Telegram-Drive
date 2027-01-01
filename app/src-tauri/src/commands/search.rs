@@ -133,6 +133,7 @@ async fn offline_snapshot(
             credential,
             complete: false,
             offline: true,
+            capacity_limited: false,
             inventory: Vec::new(),
         })
     })
@@ -223,6 +224,7 @@ impl Source for LiveSource {
             )];
             let mut text_bytes = 0usize;
             let mut complete = true;
+            let mut capacity_limited = false;
             for (folder, name) in folders {
                 if rows.len() >= 100_000 || text_bytes >= 32 * 1024 * 1024 {
                     complete = false;
@@ -232,13 +234,13 @@ impl Source for LiveSource {
                     match crate::file_inventory::messages(account, state.inner(), folder).await {
                         Ok(listing) => listing,
                         Err(error) if error.starts_with("INVENTORY_BUSY:") => {
-                            complete = false;
+                            capacity_limited = true;
                             break;
                         }
                         Err(error) => return Err(error),
                     };
                 if !listing.cached {
-                    complete = false;
+                    capacity_limited = true;
                     break;
                 }
                 complete &= listing.complete;
@@ -300,8 +302,9 @@ impl Source for LiveSource {
                 rows,
                 folders: folder_ids,
                 credential: session,
-                complete,
+                complete: complete && !capacity_limited,
                 offline: false,
+                capacity_limited,
                 inventory,
             })
         })

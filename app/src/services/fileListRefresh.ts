@@ -52,7 +52,15 @@ export function fileQueryKey(ownerId: string | null, folderId: number | null, vi
   return ['files', view, folderId, ownerId] as const;
 }
 
+// Track coverage with the actual query, not the returned array. Optimistic
+// edits and structural sharing can replace or reuse arrays independently.
+const incomplete = new WeakSet<object>();
+export function isPartialListing(query: object | undefined) {
+  return !!query && incomplete.has(query);
+}
+
 interface FolderRefreshOptions {
+  query: object;
   ownerId: string;
   folderId: number | null;
   requestId: string;
@@ -130,10 +138,14 @@ export async function refreshFolderFiles(options: FolderRefreshOptions): Promise
     if (result.complete === true) {
       if (!Array.isArray(result.files)) throw new Error('File refresh did not return a completed snapshot');
       const authoritative = sourceFiles(result.files);
+      incomplete.delete(options.query);
       files.clear();
       return mergeFileChunk(files, authoritative);
     }
-    return Array.from(files.values());
+    if (!Array.isArray(result.files)) throw new Error('Invalid folder snapshot');
+    const merged = mergeFileChunk(files, sourceFiles(result.files));
+    incomplete.add(options.query);
+    return merged;
   } catch (error) {
     check();
     if (/ACCOUNT_/.test(String(error))) { onFiles([]); throw error; }
@@ -143,7 +155,10 @@ export async function refreshFolderFiles(options: FolderRefreshOptions): Promise
       throw error;
     }
     if (/INVENTORY_/.test(String(error))) throw error;
-    if (files.size > 0) return Array.from(files.values());
+    if (files.size > 0) {
+      incomplete.add(options.query);
+      return Array.from(files.values());
+    }
     throw error;
   } finally {
     if (isCurrent()) onProgress({ active: false, count: files.size });

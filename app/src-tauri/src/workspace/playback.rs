@@ -16,6 +16,9 @@ pub struct PlaybackFile {
     pub size: u64,
     #[serde(default)]
     pub mime_type: Option<String>,
+    // A caption may replace the displayed filename even for generic MIME types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_ext: Option<String>,
     #[serde(default = "plain")]
     pub encryption_state: String,
 }
@@ -134,6 +137,11 @@ fn validate_file(file: &PlaybackFile) -> Result<(), String> {
     if file.name.trim().is_empty()
         || file.name.len() > 4096
         || file.mime_type.as_ref().is_some_and(|mime| mime.len() > 200)
+        || file.file_ext.as_ref().is_some_and(|ext| {
+            ext.is_empty()
+                || ext.len() > 16
+                || !ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
     {
         return Err("Invalid playback file metadata".into());
     }

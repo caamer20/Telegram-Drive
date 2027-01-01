@@ -6,7 +6,8 @@ import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { TelegramFile } from '../../../types';
-import { isImageFile, isRarFile } from '../../../utils';
+import { isRarFile } from '../../../utils';
+import { fileTypeFacet } from '../../../services/searchPolicy';
 import { isAndroidPlatform } from '../../../utils/platform';
 import { useSettings } from '../../../context/SettingsContext';
 import { userFacingError } from '../../../services/userFacingError';
@@ -85,7 +86,7 @@ export function PreviewModal({
     const currentFileIdRef = useRef(file.id);
     currentFileIdRef.current = file.id;
     const externalArchive = isRarFile(file.name) || /\.tar$/i.test(file.name);
-    const imagePreview = isImageFile(file.name);
+    const imagePreview = fileTypeFacet(file) === 'image';
     const heicPreview = !isAndroidPlatform && /\.hei[cf]$/i.test(file.name);
     const imageViewportRef = useRef<HTMLDivElement>(null);
     const fullImageRef = useRef<HTMLImageElement>(null);
@@ -260,7 +261,7 @@ export function PreviewModal({
     // the browser is idle. Avoid speculative downloads when a bandwidth cap is active.
     useEffect(() => {
         if (localPath) return;
-        if (!fullReady || !nextFile || !isImageFile(nextFile.name)) return;
+        if (!fullReady || !nextFile || fileTypeFacet(nextFile) !== 'image') return;
         if (nextFile.size > MAX_PREFETCH_BYTES) return;
         if (settings.bandwidthLimitDownKBs > 0 || settings.bandwidth_schedule) return;
         const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;

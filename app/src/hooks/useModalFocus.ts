@@ -1,4 +1,5 @@
 import { RefObject, useLayoutEffect, useRef } from 'react';
+import { isTabKey } from '../utils/isTabKey';
 
 const FOCUSABLE = [
     'button:not([disabled])',
@@ -6,6 +7,8 @@ const FOCUSABLE = [
     'input:not([disabled])',
     'select:not([disabled])',
     'textarea:not([disabled])',
+    'video[controls]',
+    'audio[controls]',
     'summary',
     '[tabindex]:not([tabindex="-1"])',
 ].join(',');
@@ -21,7 +24,7 @@ const topModal = () => modalStack[modalStack.length - 1];
 const available = (element: HTMLElement) => element.isConnected
     && element.getClientRects().length > 0
     && !element.closest('[inert], [hidden], [aria-hidden="true"]');
-const controls = (container: HTMLElement) => Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(available);
+const controls = (container: HTMLElement) => Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(element => element.tabIndex >= 0 && available(element));
 
 /**
  * Gives desktop dialogs predictable keyboard behaviour: initial focus,
@@ -67,7 +70,7 @@ export function useModalFocus(
                 onCloseRef.current();
                 return;
             }
-            if (event.key !== 'Tab') return;
+            if (!isTabKey(event)) return;
 
             const current = controls(container);
             if (current.length === 0) {
@@ -86,6 +89,16 @@ export function useModalFocus(
             } else if (!event.shiftKey && document.activeElement === last) {
                 event.preventDefault();
                 first.focus();
+            } else if (!event.altKey && !event.ctrlKey && !event.metaKey) {
+                // WebKit can skip buttons and viewer controls on Tab. Only step
+                // between adjacent targets, leaving typing, radio groups and
+                // native media controls to the browser.
+                const index = current.findIndex(control => control === document.activeElement);
+                const next = current[index + (event.shiftKey ? -1 : 1)];
+                const skipped = 'button, input[type="range"], select, [role="region"][tabindex="0"]';
+                if (!current[index]?.matches(skipped) || !next?.matches(skipped)) return;
+                event.preventDefault();
+                next.focus();
             }
         };
 

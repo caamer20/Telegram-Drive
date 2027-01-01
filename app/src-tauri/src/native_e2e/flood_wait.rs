@@ -44,7 +44,12 @@ pub(crate) async fn save_part(
 ) -> Option<Result<bool, grammers_mtsender::InvocationError>> {
     let root = PARTS.get()?;
     let attempted = root.join(format!("partial-{part}"));
-    if matches!(part, 2 | 3) && !attempted.exists() {
+    if root.join("paced-parts").is_file() {
+        // Let the four upload slots fill between replies, with one longer
+        // interruption midstream. The reader and progress clock run normally.
+        let delay = if (8..12).contains(&part) { 3500 } else { 900 };
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    } else if matches!(part, 2 | 3) && !attempted.exists() {
         std::fs::write(attempted, b"refused").unwrap();
         // Both replies have left the sender before the first wait is known.
         let error_message = if part == 2 {
@@ -320,8 +325,14 @@ impl Driver {
             "clear" => Ok(json!(
                 queue::cmd_transfer_clear_terminal(
                     queue::TransferDirection::Upload,
-                    Some(owner),
-                    true,
+                    input["ownerId"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or(owner),
+                    input["includeFailedAndCancelled"]
+                        .as_bool()
+                        .ok_or("Missing terminal scope")?,
+                    serde_json::from_value(input["approvedRecords"].clone()).map_err(error)?,
                     engine,
                 )
                 .await?

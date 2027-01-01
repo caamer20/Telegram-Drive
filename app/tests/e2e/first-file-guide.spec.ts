@@ -1,6 +1,33 @@
 import { expect, test } from '@playwright/test';
 import { desktopFixture, nativeCalls } from './desktop-fixture';
 
+for (const present of [true, false]) {
+  test(`first-file guide from Home ${present ? 'opens the downloaded file' : 'stays usable when the file is gone'}`, async ({ page }) => {
+    await desktopFixture(page, { settings: {
+      driveTourSeen: true, layoutV1: { version: 1, startup: 'home' },
+      driveGuideByAccount: { '101': {
+        startedAt: Date.now() - 1000, dismissed: false, downloaded: true, opened: false,
+        uploadedFile: { folderId: 9, messageId: present ? 42 : 9876 },
+      } },
+    } });
+    await page.goto('/');
+    const guide = page.getByRole('dialog', { name: 'Start with your first file' });
+    const open = guide.getByRole('button', { name: 'Open', exact: true });
+    await open.click();
+    const preview = page.getByRole('dialog', { name: 'Holiday folder photo.jpg', exact: true });
+    if (present) {
+      await expect(preview).toBeVisible({ timeout: 12_000 });
+      await expect(page.getByRole('status').filter({ hasText: 'You uploaded, downloaded, and opened the same Telegram file.' })).toBeVisible();
+    } else {
+      await expect(page.getByText('This preview is unavailable. You can skip it or download the original.', { exact: true })).toBeVisible();
+      await expect(open).toBeEnabled();
+      await expect(preview).toHaveCount(0);
+      await guide.getByRole('button', { name: 'Do this later' }).click();
+      await expect(guide).toHaveCount(0);
+    }
+  });
+}
+
 for (const exit of ['Escape', 'Finish'] as const) {
   test(`leaving the introduction with ${exit} respects the first-file choice`, async ({ page }) => {
     await desktopFixture(page, { settings: { driveTourSeen: false } });
@@ -197,5 +224,41 @@ for (const recovery of recoveryCases) {
     } else {
       await expect(guide.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
     }
+  });
+}
+
+for (const status of ['failed', 'completed'] as const) {
+  test('first-file guide keeps the local name private for a ' + status + ' protected upload', async ({ page }) => {
+    const startedAt = Date.now() - 1000;
+    await desktopFixture(page, {
+      vaultState: 'locked', fileAccess: { state: 'encrypted_locked', protection_mode: 'vault' },
+      transfers: [{
+        id: 'protected-guide', direction: 'upload', kind: 'local_upload', ownerId: '101', folderId: 9,
+        protectionMode: 'vault', filename: 'Private name.jpg', path: '/synthetic/Private name.jpg',
+        status, createdAt: startedAt + 1,
+        ...(status === 'failed' ? { errorCategory: 'interrupted' } : { messageId: 77 }),
+      }],
+      settings: {
+        driveTourSeen: true,
+        driveGuideByAccount: { '101': { startedAt, dismissed: false, downloaded: false, opened: false } },
+      },
+    });
+    await page.goto('/');
+    const guide = page.getByRole('dialog', { name: 'Start with your first file' });
+    if (status === 'failed') {
+      await guide.getByRole('button', { name: 'Your library', exact: true }).click();
+      const query = page.getByTestId('workspace-hub').getByRole('searchbox').first();
+      await expect(query).toBeVisible();
+      await expect(query).toHaveValue('');
+    } else {
+      await guide.getByRole('button', { name: 'Download file', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Confirm download', exact: true });
+      await expect(dialog).toBeVisible();
+      const saves = await nativeCalls(page, 'plugin:dialog|save');
+      expect(saves.map(call => call.args.options.defaultPath)).toEqual(['telegram-file-77']);
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    }
+    expect(await nativeCalls(page, 'cmd_transfer_enqueue_many')).toHaveLength(0);
+    expect(await nativeCalls(page, 'cmd_transfer_retry')).toHaveLength(0);
   });
 }

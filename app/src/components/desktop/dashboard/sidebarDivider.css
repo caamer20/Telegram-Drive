@@ -1,0 +1,60 @@
+.drive-content[data-sidebar="hidden"] { padding-inline-start: 12px; }
+.drive-divider {
+  position: absolute;
+  z-index: 15;
+  inset-block: 0;
+  inset-inline-start: -6px;
+  width: 12px;
+  display: grid;
+  place-items: center;
+  color: var(--color-app-accent);
+  cursor: pointer;
+  touch-action: pan-y;
+  user-select: none;
+}
+.drive-divider::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 5px;
+  width: 1px;
+  background: var(--color-app-border);
+}
+.drive-divider span {
+  position: absolute;
+  display: grid;
+  place-content: center;
+  width: 16px;
+  height: 44px;
+  border: 1px solid var(--color-app-border-strong);
+  border-radius: 12px;
+  background: var(--color-app-surface-raised);
+}
+.drive-divider[aria-expanded="false"] { inset-inline-start: 0; }
+.drive-divider[aria-expanded="false"]::before { inset-inline-start: 0; }
+.drive-divider[aria-expanded="false"] span {
+  inset-inline-start: 0;
+  border-inline-start: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  background: var(--color-app-selected);
+}
+.drive-divider:is(:hover, :focus-visible)::before { background: currentColor; width: 2px; }
+.drive-divider:is(:hover, :focus-visible) span {
+  background: var(--color-app-accent);
+  color: var(--color-app-accent-contrast);
+  border-color: transparent;
+}
+@media (pointer: coarse) {
+  /* Keep the enlarged target inside the gutter, clear of the folder and file controls. */
+  .drive-content { padding-inline-start: 36px; }
+  .drive-content[data-sidebar="hidden"] { padding-inline-start: 44px; }
+  .drive-divider span::after {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-start: -1px;
+    width: 44px;
+    height: 44px;
+  }
+}

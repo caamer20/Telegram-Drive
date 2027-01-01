@@ -86,7 +86,16 @@ test('populated Transfer Center actions and states pass axe through the native e
   await expect(center).toContainText('Cancelled');
   expect(await audit(page,'aside[aria-label="Transfer activity"]')).toEqual([]);
   await sections.filter({hasText:'Fixture download.bin'}).getByRole('button',{name:'Clear',exact:true}).click();
+  const clear = page.getByRole('dialog', {name:'Clear download records?'});
+  await expect(clear).toContainText('Completed: 1');
+  await expect(clear).toContainText('Cancelled: 1');
+  await expect(center).toContainText('Fixture finished.bin');
+  expect(await nativeCalls(page,'cmd_transfer_clear_terminal')).toHaveLength(0);
+  expect(await audit(page)).toEqual([]);
+  await clear.getByRole('button',{name:'Clear records',exact:true}).press('Enter');
   await expect(center).not.toContainText('Fixture finished.bin');
+  await expect(center).not.toContainText('Fixture download.bin');
+  expect(await nativeCalls(page,'cmd_transfer_clear_terminal')).toHaveLength(1);
 });
 
 test('TV directional navigation reaches scrollable content and stays within an open dialog',async ({page})=>{
@@ -171,6 +180,24 @@ test('Escape closes only the current encryption explanation and restores focus t
   await page.keyboard.press('Tab');expect(await explanation.evaluate(element=>element.contains(document.activeElement))).toBe(true);
   await page.keyboard.press('Escape');await expect(explanation).toHaveCount(0);
   await expect(settings).toBeVisible();await expect(opener).toBeFocused();
+});
+
+test('pointer and keyboard can reopen protection help and return to the same control', async ({ page }) => {
+  await desktopFixture(page, { encryptionReady: true, vaultState: 'unlocked' });
+  await page.goto('/');
+  const settings = await encryption(page);
+  const opener = settings.getByRole('button', { name: /Protection How it works/ });
+  const explanation = page.getByRole('dialog', { name: 'How file protection works', exact: true });
+  await opener.click();
+  await explanation.getByRole('button', { name: 'Understood', exact: true }).click();
+  await expect(explanation).toBeHidden();
+  await expect(opener).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(explanation).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(opener).toBeFocused();
+  await expect(settings).toBeVisible();
+  expect(await nativeCalls(page, 'cmd_import_vault_recovery')).toEqual([]);
 });
 
 test('a recovery-import confirmation can be cancelled with Escape without closing Settings or importing keys',async ({page})=>{

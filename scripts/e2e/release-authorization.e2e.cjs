@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
-function fixture(t) {
+function fixture(t, headingSuffix = '') {
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'td-release-authorization-'));
   t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
   function git(...args){const r=spawnSync('git',args,{cwd:directory,encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout.trim();}
@@ -14,7 +14,7 @@ function fixture(t) {
   fs.writeFileSync(path.join(directory,'app/package.json'),JSON.stringify({version:'4.6.0'}));
   fs.writeFileSync(path.join(directory,'app/src-tauri/Cargo.toml'),'[package]\nname="app"\nversion="4.6.0"\n');
   fs.writeFileSync(path.join(directory,'app/src-tauri/tauri.conf.json'),JSON.stringify({version:'4.6.0'}));
-  fs.writeFileSync(path.join(directory,'CHANGELOG.md'),'## [4.6.0]\nReviewed changes.\n');
+  fs.writeFileSync(path.join(directory,'CHANGELOG.md'),`## [4.6.0]${headingSuffix}\nReviewed changes.\n`);
   git('add','.');git('commit','-qm','Fixture source');const sha=git('rev-parse','HEAD');
   git('update-ref','refs/remotes/origin/main',sha);git('tag','v4.6.0-rc.1');
   const file=path.join(directory,'environment.json');
@@ -29,6 +29,27 @@ test('release authorization fails before write jobs for held, unprotected, unrev
     const r=f.run(changes);assert.equal(r.status,1,r.stdout);assert.doesNotMatch(r.stdout,/authorized/);
   }
   const environment=JSON.parse(fs.readFileSync(f.file));environment.protection_rules=[];fs.writeFileSync(f.file,JSON.stringify(environment));assert.equal(f.run().status,1);
+});
+test('stable authorization rejects an Unreleased heading while RC and local rehearsal remain available', t => {
+  const stable = { GITHUB_REF_NAME: 'v4.6.0', RELEASE_APPROVED_TAG: 'v4.6.0' };
+  const draft = fixture(t, ' - Unreleased');
+  draft.git('tag', stable.GITHUB_REF_NAME);
+  const rc = draft.run();
+  assert.equal(rc.status, 0, rc.stderr);
+  const rehearsal = spawnSync(process.execPath, [
+    path.join(root, 'scripts/release-tag-policy.cjs'), '--tag', stable.GITHUB_REF_NAME,
+    '--app-root', 'app', '--changelog', 'CHANGELOG.md'
+  ], { cwd: draft.directory, encoding: 'utf8' });
+  assert.equal(rehearsal.status, 0, rehearsal.stderr);
+
+  const dated = fixture(t, ' - 2026-12-01');
+  dated.git('tag', stable.GITHUB_REF_NAME);
+  const approved = dated.run(stable);
+  assert.equal(approved.status, 0, approved.stderr);
+
+  const rejected = draft.run(stable);
+  assert.equal(rejected.status, 1, rejected.stdout);
+  assert.match(rejected.stderr, /stable release.*Unreleased/i);
 });
 test('release authorization rejects source outside main or mismatched numeric packaging version',t=>{
   const f=fixture(t);fs.writeFileSync(path.join(f.directory,'extra'),'changed');f.git('add','.');f.git('commit','-qm','Unreviewed future source');

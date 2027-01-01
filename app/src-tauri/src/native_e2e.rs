@@ -1031,6 +1031,7 @@ impl crate::local_search::Source for StoreSearchSource {
                     credential,
                     complete: false,
                     offline: true,
+                    capacity_limited: false,
                     inventory: folders
                         .iter()
                         .copied()
@@ -1068,6 +1069,7 @@ impl crate::local_search::Source for InventorySearchSource {
                 &crate::local_search::inventory_generation(account, Some(i64::MIN)),
             )];
             let mut complete = true;
+            let mut capacity_limited = false;
             let mut text_bytes = 0usize;
             let store = Store::open(&account.root, account.owner)?;
             for id in &self.folders {
@@ -1085,13 +1087,13 @@ impl crate::local_search::Source for InventorySearchSource {
                 {
                     Ok(listing) => listing,
                     Err(error) if error.starts_with("INVENTORY_BUSY:") => {
-                        complete = false;
+                        capacity_limited = true;
                         break;
                     }
                     Err(error) => return Err(error),
                 };
                 if !listing.cached {
-                    complete = false;
+                    capacity_limited = true;
                     break;
                 }
                 complete &= listing.complete;
@@ -1143,8 +1145,9 @@ impl crate::local_search::Source for InventorySearchSource {
                 rows,
                 folders: self.folders.clone(),
                 credential: None,
-                complete,
+                complete: complete && !capacity_limited,
                 offline: false,
+                capacity_limited,
                 inventory,
             })
         })
@@ -1430,7 +1433,7 @@ impl Driver {
             context.config_mut().app.tray_icon = None;
             let app = tauri::Builder::default()
                 .enable_macos_default_menu(false)
-                .plugin(tauri_plugin_store::Builder::default().build())
+                .plugin(crate::commands::settings::store_plugin())
                 .build(context)
                 .map_err(error)?;
             let db = if self.root.join(".profiles-fixture").is_file() {
@@ -1656,6 +1659,27 @@ impl Driver {
                 if operation == "registered" {
                     return Ok(json!(app.get_store(&path).is_some()));
                 }
+                if operation == "autosave" {
+                    let store = app.store(&path).map_err(error)?;
+                    store.set("settings", request["value"].clone());
+                    return Ok(Value::Null);
+                }
+                if operation == "defer_save" {
+                    // Keep the timer pending across the separate close request.
+                    let store = app
+                        .store_builder(&path)
+                        .auto_save(Duration::from_secs(120))
+                        .build()
+                        .map_err(error)?;
+                    store.set("settings", request["value"].clone());
+                    return Ok(Value::Null);
+                }
+                if operation == "close" {
+                    let store = app.get_store(&path).ok_or("Settings store is not open")?;
+                    store.close_resource();
+                    drop(store);
+                    return Ok(Value::Null);
+                }
                 let store = app
                     .store_builder(&path)
                     .disable_auto_save()
@@ -1665,6 +1689,10 @@ impl Driver {
                     "get" => Ok(store.get(text(&request, "key")?).unwrap_or(Value::Null)),
                     "set" => {
                         store.set(text(&request, "key")?, request["value"].clone());
+                        Ok(Value::Null)
+                    }
+                    "save" => {
+                        store.save().map_err(error)?;
                         Ok(Value::Null)
                     }
                     "reload" => Ok(crate::commands::settings::reload_missing_settings_at(
@@ -1719,6 +1747,7 @@ impl Driver {
             "workspace_suspend"
             | "workspace_resume"
             | "workspace_seed_files"
+            | "workspace_playback"
             | "workspace_page"
             | "workspace_marker"
             | "workspace_tx_start"
@@ -2076,6 +2105,18 @@ impl Driver {
             "workspace_resume" => {
                 crate::workspace::resume();
                 Ok(json!(true))
+            }
+            "workspace_playback" => {
+                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
+                let store = Store::open(&self.root, account.owner)?;
+                if let Some(change) = request.get("mutation") {
+                    let mutation = serde_json::from_value(change.clone()).map_err(error)?;
+                    account.validate()?;
+                    crate::workspace::playback::mutate(&store, mutation)?;
+                }
+                let snapshot = crate::workspace::playback::snapshot(&store)?;
+                account.validate()?;
+                serde_json::to_value(snapshot).map_err(error)
             }
             "workspace_seed_files" => {
                 let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
@@ -3066,7 +3107,30 @@ impl Driver {
                     self.inventories =
                         Arc::new(crate::file_inventory::InventoryCache::with_timing(timing));
                 }
-                let listing = if request["command"] == "inventory_waiter" {
+                let listing = if request["releaseAfterJoining"] == true {
+                    // The original history response is gated by the fixture.
+                    // Join that same flight before releasing it, without sleeps.
+                    if !self.inventories.pending(&account, folder)? {
+                        return Err("Expected a pending inventory walk".into());
+                    }
+                    let mut waiter = Box::pin(
+                        self.inventories
+                            .read_with_ticket(&account, folder, &source, audit, poll),
+                    );
+                    if futures::poll!(waiter.as_mut()).is_ready() {
+                        return Err("Inventory waiter did not join the gated walk".into());
+                    }
+                    if request["publishAfterJoining"] == true {
+                        crate::file_inventory::changed(&account, folder, &[])?;
+                    }
+                    tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(source.path.with_extension("release"))
+                        .await
+                        .map_err(error)?;
+                    waiter.await?
+                } else if request["command"] == "inventory_waiter" {
                     let mut first = Box::pin(
                         self.inventories
                             .read_with_ticket(&account, folder, &source, audit, poll),
@@ -3079,6 +3143,25 @@ impl Driver {
                     drop(first); // abandoning one subscriber must not stop shared reconciliation
                     if !self.inventories.pending(&account, folder)? {
                         return Err("Abandoned job is not pending".into());
+                    }
+                    if request["finishWithoutWaiter"] == true {
+                        // Release the controlled history response only after the last
+                        // subscriber left, then wait for the real worker to finish.
+                        tokio::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(source.path.with_extension("release"))
+                            .await
+                            .map_err(error)?;
+                        tokio::time::timeout(Duration::from_secs(30), async {
+                            while self.inventories.pending(&account, folder)? {
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                            }
+                            Ok::<_, String>(())
+                        })
+                        .await
+                        .map_err(error)??;
+                        return Ok(json!(true));
                     }
                     if request["completeBeforeWait"].as_bool().unwrap_or(false) {
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -3155,8 +3238,10 @@ impl Driver {
                 };
                 let started = source.started.clone();
                 let cache = self.inventories.clone();
+                let folder = request["folder"].as_i64();
+                let poll = request["poll"] == true;
                 self.inventory_task = Some(tokio::spawn(async move {
-                    cache.read(&account, None, &source, false, false).await
+                    cache.read(&account, folder, &source, false, poll).await
                 }));
                 started.notified().await;
                 Ok(json!(true))
@@ -4256,6 +4341,22 @@ impl Driver {
                     folders,
                     cache: self.inventories.clone(),
                     source,
+                };
+                // Keep a second reader's real monitored generations alive until the
+                // requested search completes, then release every pin before retry.
+                let _held = if let Some(held) = request.get("holdInventory") {
+                    let reader = InventorySearchSource {
+                        folders: serde_json::from_value(held["folders"].clone()).map_err(error)?,
+                        cache: self.inventories.clone(),
+                        source: InventorySource {
+                            path: child(&self.root, text(held, "source")?)?,
+                            cached: Arc::new(std::sync::Mutex::new(None)),
+                            ..source.source.clone()
+                        },
+                    };
+                    Some(crate::local_search::Source::snapshot(&reader, &account, None).await?)
+                } else {
+                    None
                 };
                 let query = serde_json::from_value(request["query"].clone()).map_err(error)?;
                 let mut reply = serde_json::to_value(

@@ -47,6 +47,7 @@ function mergeStoredSettings(defaults: Settings, stored?: Partial<Settings> | nu
   const merged = { ...defaults, ...stored };
   if (merged.dedupMode !== 'skip' && merged.dedupMode !== 'instant_copy') merged.dedupMode = 'off';
   merged.strictUploadOrder = stored?.strictUploadOrder === true;
+  merged.sidebarCollapsed = stored?.sidebarCollapsed === true;
   merged.showExistingFolderTip = stored?.showExistingFolderTip !== false;
   if ((merged.proxyType as string) === 'mtproto') merged.proxyType = 'socks5';
   if (!['ask', 'standard', 'encrypted'].includes(merged.uploadProtectionPreference)) {

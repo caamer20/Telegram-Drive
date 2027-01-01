@@ -8,7 +8,7 @@ export interface FileDialogFallbackOptions {
 
 export async function pickWithFallback<T>(
   dialogFn: () => Promise<T | null>,
-  onRetry: () => void,
+  onRetry: (() => void) | 'retry-dialog',
   options: {
     errorTitle?: string;
     /** If provided, a "Browser Picker" button is shown that calls this function. */
@@ -24,7 +24,7 @@ export async function pickWithFallback<T>(
     return await new Promise<T | null>((resolve) => {
       let resolved = false;
       let browserPickerClicked = false;
-      const done = (value: T | null) => {
+      const done = (value: T | null | Promise<T | null>) => {
         if (resolved) return;
         resolved = true;
         resolve(value);
@@ -36,6 +36,12 @@ export async function pickWithFallback<T>(
         action: {
           label: i18n.t('common.retry'),
           onClick: () => {
+            if (resolved || browserPickerClicked) return;
+            // Keep the caller's action pending until its retried picker settles.
+            if (onRetry === 'retry-dialog') {
+              done(pickWithFallback(dialogFn, onRetry, options));
+              return;
+            }
             done(null);
             onRetry();
           },

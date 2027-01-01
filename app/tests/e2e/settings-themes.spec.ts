@@ -105,6 +105,11 @@ for (const performanceMode of [false, true]) {
     await expect(confirmation).toBeVisible(); await page.keyboard.press('Escape'); await expect(confirmation).toBeHidden();
     await expect(settings(page)).toBeVisible();
     await expect(settings(page).getByRole('button', { name: 'Delete Theme', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(confirmation).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(confirmation).toBeHidden();
+    await expect(settings(page).getByRole('button', { name: 'Delete Theme', exact: true })).toBeFocused();
     expect(await page.evaluate(() => localStorage.getItem('user-themes'))).toBe(stored);
     expect(await page.evaluate(() => localStorage.getItem('active-custom-theme-id'))).toBe(id);
     await settings(page).getByRole('button', { name: 'Reset to Default', exact: true }).click();

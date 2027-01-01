@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { addSyncPair, removeSyncPair, resolveSyncConflict, setSyncPairActive, setSyncScanner, toggleSync, updateSyncPair } from '../services/syncService';
 import { syncQueryKeys, useSyncEngine } from '../hooks/useSyncEngine';
@@ -12,7 +12,10 @@ type SyncContextValue = ReturnType<typeof useSyncEngine> & {
   setPairActive: (pairId: number, isActive: boolean) => Promise<void>;
   removePair: (pairId: number) => Promise<void>;
   resolveConflict: (pairId: number, path: string, resolution: ConflictResolution) => Promise<void>;
+  resolving: ReadonlySet<string>;
 };
+
+export const conflictKey = (ownerId: string | null, pairId: number, path: string) => JSON.stringify([ownerId,pairId,path]);
 
 const SyncContext = createContext<SyncContextValue | null>(null);
 
@@ -35,9 +38,26 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const updatePair = useCallback(async (request: SyncPreviewRequest, previewToken: string, isActive: boolean) => { if (!ownerId) throw new Error('ACCOUNT_REQUIRED'); await updateSyncPair(request, previewToken, isActive, ownerId); await refresh(); }, [refresh, ownerId]);
   const setPairActive = useCallback(async (pairId: number, isActive: boolean) => { if (!ownerId) throw new Error('ACCOUNT_REQUIRED'); await setSyncPairActive(pairId, isActive, ownerId); await refresh(); }, [refresh, ownerId]);
   const removePair = useCallback(async (pairId: number) => { if (!ownerId) throw new Error('ACCOUNT_REQUIRED'); await removeSyncPair(pairId, ownerId); await refresh(); }, [refresh, ownerId]);
-  const resolveConflict = useCallback(async (pairId: number, path: string, resolution: ConflictResolution) => { if (!ownerId) throw new Error('ACCOUNT_REQUIRED'); await resolveSyncConflict(pairId, path, resolution, ownerId); await refresh(); }, [refresh, ownerId]);
+  // Keep row locks alive when a user closes and reopens the same list.
+  const pending = useRef(new Set<string>());
+  const [resolving, setResolving] = useState<ReadonlySet<string>>(new Set());
+  const resolveConflict = useCallback(async (pairId: number, path: string, resolution: ConflictResolution) => {
+    if (!ownerId) throw new Error('ACCOUNT_REQUIRED');
+    const key = conflictKey(ownerId, pairId, path);
+    if (pending.current.has(key)) return;
+    pending.current.add(key);
+    setResolving(new Set(pending.current));
+    try {
+      await resolveSyncConflict(pairId, path, resolution, ownerId);
+      await Promise.all([syncQueryKeys.status, syncQueryKeys.conflicts, syncQueryKeys.settings, syncQueryKeys.pairs]
+        .map(queryKey => queryClient.invalidateQueries({queryKey:[...queryKey, ownerId]})));
+    } finally {
+      pending.current.delete(key);
+      setResolving(new Set(pending.current));
+    }
+  }, [queryClient, ownerId]);
 
-  return <SyncContext.Provider value={{ ...engine, setEnabled, setScanner, addPair, updatePair, setPairActive, removePair, resolveConflict }}>{children}</SyncContext.Provider>;
+  return <SyncContext.Provider value={{ ...engine, setEnabled, setScanner, addPair, updatePair, setPairActive, removePair, resolveConflict, resolving }}>{children}</SyncContext.Provider>;
 }
 
 export function useSync() {

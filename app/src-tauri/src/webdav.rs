@@ -258,20 +258,40 @@ impl DavNode {
     }
 }
 
+// Path lookup and directory enumeration share the same immutable entry. A
+// reader holds one directory snapshot while a concurrent refresh publishes
+// its replacement. No read lock survives a slow client or a metadata check.
+struct IndexedEntry {
+    path: String,
+    node: DavNode,
+}
+
+type DirectorySnapshot = Arc<Vec<Arc<IndexedEntry>>>;
+
 #[derive(Default)]
 struct DavIndex {
     generation: Option<u64>,
     revoked: HashSet<[u8; 32]>,
     updates: Option<crate::api_catalog::Subscription>,
     account: Option<AccountGuard>,
-    nodes: HashMap<String, DavNode>,
-    children: HashMap<String, Vec<String>>,
+    nodes: HashMap<String, Arc<IndexedEntry>>,
+    children: HashMap<String, DirectorySnapshot>,
     refreshed: HashMap<String, Instant>,
     #[cfg(feature = "native-e2e")]
     fixture_revision: u64,
 }
 
 impl DavIndex {
+    fn insert(&mut self, path: String, node: DavNode) -> Arc<IndexedEntry> {
+        let entry = Arc::new(IndexedEntry { path, node });
+        self.nodes.insert(entry.path.clone(), entry.clone());
+        entry
+    }
+
+    fn node(&self, path: &str) -> Option<&DavNode> {
+        self.nodes.get(path).map(|entry| &entry.node)
+    }
+
     fn bind(&mut self, account: &AccountGuard) -> FsResult<()> {
         account.validate().map_err(|_| FsError::Forbidden)?;
         if self.account.as_ref().is_none_or(|previous| {
@@ -313,9 +333,9 @@ impl DavIndex {
         // A partial inventory normally keeps older rows. Remove all
         // disclosed names/sizes before such a merge. Retain only a digest
         // so attempts to reopen a revoked URL remain forbidden.
-        self.nodes.retain(|path, node| {
+        self.nodes.retain(|path, entry| {
             if matches!(
-                node,
+                &entry.node,
                 DavNode::File {
                     access: Some(_),
                     ..
@@ -328,16 +348,20 @@ impl DavIndex {
             }
         });
         for children in self.children.values_mut() {
-            children.retain(|name| self.nodes.contains_key(name));
+            Arc::make_mut(children).retain(|entry| self.nodes.contains_key(&entry.path));
         }
         self.refreshed.retain(|path, _| path == "/");
         self.generation = generation;
     }
 
     fn invalidate_files(&mut self, folder: Option<i64>, ids: &[i32]) {
-        let Some(path) = self.children.get("/").and_then(|paths| paths.iter().find(|path| {
-            matches!(self.nodes.get(*path), Some(DavNode::Folder{folder_id,..}) if *folder_id == folder)
-        })).cloned() else { return };
+        let Some(path) = self.children.get("/").and_then(|entries| {
+            entries.iter().find(|entry| {
+                matches!(&entry.node, DavNode::Folder { folder_id, .. } if *folder_id == folder)
+            }).map(|entry| entry.path.clone())
+        }) else {
+            return;
+        };
         self.refreshed.remove(&path);
         if ids.is_empty() {
             return;
@@ -346,9 +370,9 @@ impl DavIndex {
         // stale aliases so a deleted file cannot survive that merge.
         let ids = ids.iter().copied().collect::<HashSet<_>>();
         if let Some(children) = self.children.get_mut(&path) {
-            children.retain(|leaf| {
-                if matches!(self.nodes.get(leaf), Some(DavNode::File{message_id,..}) if ids.contains(message_id)) {
-                    self.nodes.remove(leaf);
+            Arc::make_mut(children).retain(|entry| {
+                if matches!(&entry.node, DavNode::File{message_id,..} if ids.contains(message_id)) {
+                    self.nodes.remove(&entry.path);
                     false
                 } else {
                     true
@@ -604,7 +628,7 @@ impl TelegramDavFs {
         let retained = incoming
             .iter()
             .filter(|(path, folder_id, _)| {
-                matches!(index.nodes.get(path), Some(DavNode::Folder { folder_id: previous, .. }) if previous == folder_id)
+                matches!(index.node(path), Some(DavNode::Folder { folder_id: previous, .. }) if previous == folder_id)
             })
             .map(|(path, folder_id, _)| (path.clone(), *folder_id))
             .collect::<HashMap<_, _>>();
@@ -613,7 +637,7 @@ impl TelegramDavFs {
         // reset its own refresh clock. Alias reuse is safe only for the same ID.
         // Remove leaf nodes as well as directory indexes for changed/removed
         // folders, so their former file URLs cannot survive a path reassignment.
-        index.nodes.retain(|path, node| match node {
+        index.nodes.retain(|path, entry| match &entry.node {
             DavNode::Root => path == "/",
             DavNode::Folder { folder_id, .. } => retained.get(path) == Some(folder_id),
             DavNode::File { folder_id, .. } => path
@@ -624,19 +648,18 @@ impl TelegramDavFs {
         index
             .refreshed
             .retain(|path, _| retained.contains_key(path));
-        index.nodes.insert("/".to_string(), DavNode::Root);
-        let mut children = Vec::new();
+        index.insert("/".to_string(), DavNode::Root);
+        let mut children = Vec::with_capacity(incoming.len());
         for (path, folder_id, modified) in incoming {
-            index.nodes.insert(
-                path.clone(),
+            children.push(index.insert(
+                path,
                 DavNode::Folder {
                     folder_id,
                     modified,
                 },
-            );
-            children.push(path);
+            ));
         }
-        index.children.insert("/".to_string(), children);
+        index.children.insert("/".to_string(), Arc::new(children));
         index.refreshed.insert("/".to_string(), Instant::now());
         Ok(())
     }
@@ -650,8 +673,7 @@ impl TelegramDavFs {
             .index
             .read()
             .await
-            .nodes
-            .get(folder_path)
+            .node(folder_path)
             .cloned()
             .ok_or(FsError::NotFound)?;
         let DavNode::Folder { folder_id, .. } = folder else {
@@ -796,18 +818,18 @@ impl TelegramDavFs {
             .with(account, || {
                 index.bind(account).map_err(|error| error.to_string())?;
                 self.account().map_err(|_| "ACCOUNT_CHANGED")?;
-                if !matches!(index.nodes.get(folder_path), Some(DavNode::Folder { folder_id: current, .. }) if *current == folder_id) {
+                if !matches!(index.node(folder_path), Some(DavNode::Folder { folder_id: current, .. }) if *current == folder_id) {
                     return Err("Folder not found".into());
                 }
                 let previous = index.children.remove(folder_path).unwrap_or_default();
                 let fresh_ids = raw_files.iter().map(|file| file.message_id).collect::<HashSet<_>>();
-                let mut children = Vec::new();
-                for path in previous {
-                    let refreshed = matches!(index.nodes.get(&path), Some(DavNode::File { message_id, .. }) if fresh_ids.contains(message_id));
-                    if complete || refreshed { index.nodes.remove(&path); }
-                    else { children.push(path); }
+                let mut children = Vec::with_capacity(raw_files.len());
+                for entry in Arc::unwrap_or_clone(previous) {
+                    let refreshed = matches!(&entry.node, DavNode::File { message_id, .. } if fresh_ids.contains(message_id));
+                    if complete || refreshed { index.nodes.remove(&entry.path); }
+                    else { children.push(entry); }
                 }
-                let mut occupied = children.iter().map(|path| path.to_lowercase()).collect::<HashSet<_>>();
+                let mut occupied = children.iter().map(|entry| entry.path.to_lowercase()).collect::<HashSet<_>>();
                 for (DavFolderFile {message_id, size, modified, encrypted, access, ..}, alias) in
                     raw_files.into_iter().zip(aliases)
                 {
@@ -818,8 +840,8 @@ impl TelegramDavFs {
                         path = format!("{}/{}", folder_path, disambiguate_name(&alias, suffix));
                         counter += 1;
                     }
-                    index.nodes.insert(
-                        path.clone(),
+                    children.push(index.insert(
+                        path,
                         DavNode::File {
                             folder_id,
                             message_id,
@@ -828,10 +850,9 @@ impl TelegramDavFs {
                             encrypted,
                             access,
                         },
-                    );
-                    children.push(path);
+                    ));
                 }
-                index.children.insert(folder_path.to_string(), children);
+                index.children.insert(folder_path.to_string(), Arc::new(children));
                 #[cfg(feature = "native-e2e")]
                 {
                     index.fixture_revision = crate::api_catalog::fixture_revision();
@@ -857,7 +878,7 @@ impl TelegramDavFs {
         self.refresh_for_path(path).await?;
         let index = self.index.read().await;
         self.account()?;
-        match index.nodes.get(path) {
+        match index.node(path) {
             Some(node) => Ok(node.clone()),
             None if !index.revoked.is_empty()
                 && index.revoked.contains(&encrypted::fingerprint(path)) =>
@@ -1432,30 +1453,30 @@ impl DavFileSystem for TelegramDavFs {
             if matches!(node, DavNode::Folder { .. }) {
                 self.refresh_folder(&path).await?;
             }
-            let index = self.index.read().await;
-            let account = self.account()?;
-            let entries: Vec<FsResult<Box<dyn DavDirEntry>>> = index
+            let snapshot = self
+                .index
+                .read()
+                .await
                 .children
                 .get(&path)
-                .into_iter()
-                .flatten()
-                .filter_map(|child_path| {
-                    let child = index.nodes.get(child_path)?.clone();
-                    let name = child_path.rsplit('/').next()?.as_bytes().to_vec();
-                    Some(Ok(Box::new(TelegramDavDirEntry {
-                        account: account.clone(),
-                        name,
-                        metadata: child.metadata(),
-                        access: match child {
-                            DavNode::File {
-                                access: Some(access),
-                                ..
-                            } => Some((self.consent.clone()?, access)),
-                            _ => None,
-                        },
-                    }) as Box<dyn DavDirEntry>))
-                })
-                .collect();
+                .cloned()
+                .unwrap_or_default();
+            let account = Arc::new(self.account()?);
+            let consent = self.consent.clone();
+            let entries = (0..snapshot.len()).filter_map(move |index| {
+                let entry = &snapshot[index];
+                let permission = match &entry.node {
+                    DavNode::File {
+                        access: Some(_), ..
+                    } => Some(consent.clone()?),
+                    _ => None,
+                };
+                Some(Ok(Box::new(TelegramDavDirEntry {
+                    account: account.clone(),
+                    entry: entry.clone(),
+                    consent: permission,
+                }) as Box<dyn DavDirEntry>))
+            });
             Ok(Box::pin(stream::iter(entries)) as FsStream<Box<dyn DavDirEntry>>)
         }))
     }
@@ -1868,17 +1889,20 @@ impl DavMetaData for DavMetadata {
 }
 
 struct TelegramDavDirEntry {
-    access: Option<(Consent, Exposure)>,
-    account: AccountGuard,
-    name: Vec<u8>,
-    metadata: DavMetadata,
+    account: Arc<AccountGuard>,
+    entry: Arc<IndexedEntry>,
+    consent: Option<Consent>,
 }
 
 impl TelegramDavDirEntry {
     fn validate(&self) -> FsResult<()> {
         self.account.validate().map_err(|_| FsError::Forbidden)?;
-        if let Some((state, access)) = &self.access {
-            access.validate(state)?;
+        if let DavNode::File {
+            access: Some(access),
+            ..
+        } = &self.entry.node
+        {
+            access.validate(self.consent.as_ref().ok_or(FsError::Forbidden)?)?;
         }
         Ok(())
     }
@@ -1887,17 +1911,22 @@ impl TelegramDavDirEntry {
 impl DavDirEntry for TelegramDavDirEntry {
     fn name(&self) -> Vec<u8> {
         if self.validate().is_ok() {
-            self.name.clone()
+            self.entry
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec()
         } else {
             Vec::new()
         }
     }
 
     fn metadata(&self) -> FsFuture<'_, Box<dyn DavMetaData>> {
-        let metadata = self.metadata.clone();
         Box::pin(async move {
             self.validate()?;
-            Ok(Box::new(metadata) as Box<dyn DavMetaData>)
+            Ok(Box::new(self.entry.node.metadata()) as Box<dyn DavMetaData>)
         })
     }
 }

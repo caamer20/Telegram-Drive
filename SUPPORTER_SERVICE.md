@@ -38,7 +38,9 @@ The Worker’s existing delivery acknowledgement follows durable local storage. 
 
 ## Required Cloudflare configuration
 
-Create or select the D1 database named `telegram-drive-supporter`, apply `migrations/0001_initial.sql`, and set these Worker secrets:
+For a new D1 database, apply the full [migration sequence](supporter-service/migrations) in order using D1 migrations. Verify that the ledger lists `0001_initial.sql` followed by `0002_webhook_recovery.sql`. For an existing database, check the ledger before proposing any change. The [production release record](Docs/SUPPORTER_WORKER_RELEASE.md) documents both migrations on `telegram-drive-supporter`. Production changes require separate authorization.
+
+Configure these Worker secrets for the intended environment.
 
 - `PAYPAL_CLIENT_ID`
 - `PAYPAL_CLIENT_SECRET`

@@ -18,6 +18,7 @@ struct Session {
     account: AccountGuard,
     created: Instant,
     touched: AtomicU64,
+    total_files: usize,
     state: Mutex<State>,
 }
 static SESSIONS: LazyLock<Mutex<HashMap<String, Arc<Session>>>> =
@@ -106,7 +107,10 @@ pub(super) fn read(
                 .execute("BEGIN DEFERRED")
                 .map_err(|error| error.to_string())?;
             let id = uuid::Uuid::new_v4().to_string();
+            // Every page shares this read transaction, including its visibility rules.
+            let total_files = store.snapshot_count()?;
             let session = Arc::new(Session {
+                total_files,
                 account: account.clone(),
                 created: Instant::now(),
                 touched: AtomicU64::new(0),
@@ -145,7 +149,8 @@ pub(super) fn read(
         if expired(&session) {
             return Err("WORKSPACE_PAGE_EXPIRED: Reload the library".into());
         }
-        let (snapshot, total_files) = state.store.snapshot_page(state.offset, limit)?;
+        let total_files = session.total_files;
+        let snapshot = state.store.snapshot_page(state.offset, limit)?;
         state.offset += snapshot.files.len();
         account.validate()?;
         session.touched.store(

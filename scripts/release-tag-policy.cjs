@@ -18,6 +18,9 @@ function verify(options) {
     const text = fs.readFileSync(options.changelog, 'utf8');
     const first = /^## \[([^\]]+)\].*$/m.exec(text);
     if (!first || first[1] !== policy.applicationVersion) throw new Error(`First changelog block must be ${policy.applicationVersion}, not Unreleased or an older version`);
+    if (options.requireFinalStableNotes && !policy.prerelease && /\bUnreleased\b/i.test(first[0])) {
+      throw new Error('Stable release authorization requires a changelog heading without the Unreleased marker.');
+    }
     const rest = text.slice(first.index + first[0].length);
     const next = /^## \[/m.exec(rest);
     const body = rest.slice(0, next?.index ?? rest.length).trim();

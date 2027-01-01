@@ -111,13 +111,26 @@ export function useDesktopPlayback(
                 throw reason;
             }
         };
-        const save = () => {
+        // Scoped to this owner, media identity and player lifetime. Writes are
+        // serialized by playbackHistory. Never suppress an explicit close or pause.
+        let lastProgress: Extract<PlaybackMutation, { type: 'progress' }> | undefined;
+        const saveProgress = (periodic: boolean) => {
             if (!ready || !owner || !mayPersist || !restored) return;
-            void mutate({ type: 'progress', file: descriptor,
+            const progress = {
+                type: 'progress' as const, file: descriptor,
                 positionMs: milliseconds(media.currentTime), durationMs: milliseconds(media.duration),
                 volume: media.muted ? 0 : media.volume, speed: media.playbackRate,
-            }).catch(reportError);
+            };
+            if (periodic && media.paused && lastProgress
+                && progress.positionMs === lastProgress.positionMs && progress.durationMs === lastProgress.durationMs
+                && progress.volume === lastProgress.volume && progress.speed === lastProgress.speed) return;
+            lastProgress = progress;
+            void mutate(progress).catch(() => {
+                // mutate reports errors. Retry the latest failed state at the next tick.
+                if (lastProgress === progress) lastProgress = undefined;
+            });
         };
+        const save = () => saveProgress(false);
         const applyResume = () => {
             if (!ready || restored) return;
             const duration = milliseconds(media.duration);
@@ -131,6 +144,7 @@ export function useDesktopPlayback(
         const restart = async () => {
             if (restartInFlight) return;
             restartInFlight = true;
+            lastProgress = undefined;
             try {
                 await mutate({ type: 'restart', file: descriptor });
                 if (disposed) return;
@@ -184,7 +198,7 @@ export function useDesktopPlayback(
         media.addEventListener('volumechange', onPreference);
         media.addEventListener('ratechange', onPreference);
         document.addEventListener('visibilitychange', onVisibility);
-        const timer = window.setInterval(save, 5000);
+        const timer = window.setInterval(() => saveProgress(true), 5000);
 
         void (async () => {
             owner = expectedOwner ?? await getCurrentAccountId();

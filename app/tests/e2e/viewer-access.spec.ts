@@ -42,6 +42,11 @@ test('image and PDF viewers announce their contents, contain keyboard focus and 
       const pdfPage = dialog.getByRole('region', { name: 'Page 1 of 1' });
       await pdfPage.focus();
       await expect(pdfPage).toContainText('Accessible fixture text', { timeout: 30_000 });
+      await page.keyboard.press('Shift+Tab');
+      await expect(pdfPage).not.toBeFocused();
+      expect(await inside()).toBe(true);
+      await page.keyboard.press('Tab');
+      await expect(pdfPage).toBeFocused();
     } else {
       await expect(dialog.getByRole('img', { name })).toBeVisible();
     }
@@ -78,20 +83,80 @@ const clip = Buffer.from('AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAx9tb292AAAAbG
 
 async function serveClip(page: Page, streamPath = '**') {
   const requests: string[] = [];
-  await page.route('http://localhost:14201/stream/' + streamPath, route => {
-    const start = Number(route.request().headers().range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
-    requests.push(route.request().resourceType());
-    return route.fulfill({status: 206, contentType: 'video/mp4', headers: {
+  await page.route('http://localhost:14201/stream/' + streamPath, async route => {
+    // WebKit first asks for bytes 0-1. Sending the entire clip for that
+    // bounded probe makes an otherwise playable MP4 look corrupt.
+    const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+    const start = Number(range?.[1] ?? 0);
+    const end = Math.min(range?.[2] ? Number(range[2]) : clip.length - 1, clip.length - 1);
+    const request = route.request();
+    const kind = request.resourceType();
+    // WebKit reports some direct video loads as "other". Require the browser's
+    // video request destination before counting one as native media.
+    requests.push(kind === 'other' && await request.headerValue('sec-fetch-dest') === 'video' ? 'media' : kind);
+    if (start > end) return route.fulfill({ status: 416, headers: { 'Content-Range': `bytes */${clip.length}` } });
+    return route.fulfill({ status: range ? 206 : 200, contentType: 'video/mp4', headers: {
       'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Content-Range',
-      'Content-Range': `bytes ${start}-${clip.length - 1}/${clip.length}`,
-    }, body: clip.subarray(start)});
+      'Accept-Ranges': 'bytes',
+      ...(range ? { 'Content-Range': `bytes ${start}-${end}/${clip.length}` } : {}),
+    }, body: clip.subarray(start, end + 1) });
   });
   return requests;
 }
 
+// The real backend returns the current owner's snapshot after each write.
+// Without it a normally ending clip looks like a profile change.
+async function recordPlayback(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as any;
+    const bridge = w.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    const records = new Map<string, any>();
+    bridge.invoke = async (command: string, args: any) => {
+      if (command !== 'cmd_playback_mutate' && command !== 'cmd_playback_read') return invoke(command, args);
+      const { ownerId, mutation } = args;
+      if (ownerId !== w.__desktopTest.owner) throw new Error('ACCOUNT_CHANGED');
+      const file = mutation?.file;
+      if (file) {
+        const mediaId = ownerId + ':' + (file.folderId ?? 'saved') + ':' + file.messageId;
+        const previous = records.get(mediaId);
+        records.set(mediaId, { ...file, mediaId, ownerId, bookmarks: [], updatedAt: Date.now(),
+          completed: mutation.type === 'finish' || (mutation.type === 'progress' && !!previous?.completed),
+          positionMs: mutation.positionMs ?? 0, durationMs: mutation.durationMs ?? 0,
+          volume: mutation.volume ?? 1, speed: mutation.speed ?? 1 });
+      }
+      return { ownerId, items: [...records.values()].filter(item => item.ownerId === ownerId),
+        queue: [], preferences: { volume: 1, speed: 1 } };
+    };
+  });
+}
+
+test('marking a video finished keeps keyboard focus inside the player', async ({ page }) => {
+  await desktopFixture(page, { video: true, settings: { viewMode: 'grid' } });
+  await recordPlayback(page);
+  await serveClip(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Saved Messages', exact: true }).click();
+  const name = 'Holiday saved video.mp4';
+  await page.getByRole('group', { name, exact: true }).hover();
+  const opener = page.getByRole('button', { name: 'Preview ' + name, exact: true });
+  await opener.press('Enter');
+  const dialog = page.getByRole('dialog', { name, exact: true });
+  await dialog.locator('video').first().evaluate((video: HTMLVideoElement) => video.pause());
+  const finish = dialog.getByRole('button', { name: 'Mark finished', exact: true });
+  await expect(finish).toBeEnabled();
+  await finish.press('Enter');
+  await expect(dialog.getByRole('button', { name: 'Finished', exact: true })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Restart', exact: true })).toBeEnabled();
+  expect(await dialog.evaluate(el => el.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(opener).toBeFocused();
+});
+
 for (const multipart of [false, true]) {
   test(`${multipart ? 'direct multipart' : 'adaptive'} video recovers startup, traps focus and restores its opener`, async ({page}) => {
     await desktopFixture(page, {video: true, multipart, rejectFirstStream: true, settings: {viewMode: 'grid'}});
+    await recordPlayback(page);
     const requests = await serveClip(page);
     await page.goto('/');
     await page.getByRole('button', {name:'Saved Messages', exact:true}).click();
@@ -111,6 +176,14 @@ for (const multipart of [false, true]) {
     await expect.poll(() => dialog.locator('video').first().evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(16);
     expect(requests).toContain(multipart ? 'media' : 'fetch');
     if (multipart) expect(requests).not.toContain('fetch');
+    const speed = dialog.getByRole('combobox', { name: 'Playback speed' });
+    const forward = dialog.getByRole('button', { name: 'Skip forward 10 seconds' });
+    await forward.focus();
+    await page.keyboard.press('Tab');
+    await expect(speed).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(forward).toBeFocused();
+    await dialog.getByRole('button', { name: 'Close media player' }).focus();
     for (const key of ['Shift+Tab', ...Array(16).fill('Tab')]) {
       await page.keyboard.press(key);
       expect(await dialog.evaluate(el => el.contains(document.activeElement))).toBe(true);
@@ -210,4 +283,52 @@ test('unlocking a vault in Settings restores the protected MP4 name and player i
   await expect(player).toHaveCount(0);
   await expect(hidden).toBeVisible();
   await expect(restored).toHaveCount(0);
+});
+
+test('paused playback skips unchanged periodic writes but retries a changed position after failure', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-25T12:00:00Z') });
+  await desktopFixture(page, { video: true, settings: { viewMode: 'grid' } });
+  await page.addInitScript(() => {
+    const w = window as any;
+    const bridge = w.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    w.progressWrites = [];
+    bridge.invoke = async (command: string, args: any) => {
+      if (command !== 'cmd_playback_mutate') return invoke(command, args);
+      if (args.mutation.type === 'progress') {
+        w.progressWrites.push(args.mutation.positionMs);
+        if (w.failNextProgress) {
+          w.failNextProgress = false;
+          throw new Error('Temporary storage failure');
+        }
+      }
+      return { ownerId: args.ownerId, items: [], queue: [], preferences: { volume: 1, speed: 1 } };
+    };
+  });
+  await serveClip(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Saved Messages', exact: true }).click();
+  const name = 'Holiday saved video.mp4';
+  await page.getByRole('group', { name, exact: true }).hover();
+  await page.getByRole('button', { name: 'Preview ' + name, exact: true }).press('Enter');
+  const video = page.getByRole('dialog').locator('video').first();
+  await expect(video).toBeAttached();
+  await page.waitForFunction(() => [...document.querySelectorAll('video')].some(v => v.duration > 0 && v.readyState > 0));
+  await video.evaluate(v => { v.pause(); v.currentTime = 0.25; });
+  await page.clock.runFor(1300);
+  await video.evaluate(v => v.pause());
+  await page.clock.runFor(5100);
+  const writes = () => page.evaluate(() => (window as any).progressWrites as number[]);
+  const settled = await writes();
+  expect(settled.at(-1)).toBe(250);
+  await page.clock.runFor(15000);
+  expect(await writes()).toEqual(settled);
+  await video.evaluate(v => { (window as any).failNextProgress = true; v.currentTime = 0.5; });
+  await page.clock.runFor(16000);
+  expect((await writes()).slice(settled.length)).toEqual([500, 500]);
+  await video.evaluate(v => { v.volume = 0.5; });
+  await page.clock.runFor(5200);
+  expect((await writes()).slice(settled.length)).toEqual([500, 500, 500]);
+  await page.keyboard.press('Escape');
+  await expect(video).toHaveCount(0);
 });

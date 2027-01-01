@@ -23,6 +23,6 @@ export function RuntimeCopyBrowserFixture(){
   <button onClick={()=>setPhase('downloading')}>Download phase</button><button onClick={()=>setPhase('verifying')}>Verify phase</button><button onClick={()=>setPhase('installing')}>Install phase</button>
   <UpdateBanner available version="4.0.0" downloading={phase!==null} progress={42} phase={phase} managedByPackageManager={false} onUpdate={()=>setPhase('downloading')} onDismiss={()=>setPhase(null)} />
   <ErrorBoundary><Failure failed={failed}/></ErrorBoundary>
-  {notes&&<WhatsNewDialog details={{version:'4.0.0',updated:true}} onClose={()=>setNotes(false)} />}
+  {notes&&<WhatsNewDialog details={{version:'4.0.0',viaUpdater:true}} onClose={()=>setNotes(false)} />}
  </main>;
 }

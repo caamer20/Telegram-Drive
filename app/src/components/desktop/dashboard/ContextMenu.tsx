@@ -23,9 +23,10 @@ interface ContextMenuProps {
     activeFolderId?: number | null;
     onToggleFavorite?: () => void;
     onTogglePinned?: () => void;
+    onShowInFolder?: () => void;
 }
 
-export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPreview, onShare, onRename, onMove, folders, activeFolderId, onToggleFavorite, onTogglePinned }: ContextMenuProps) {
+export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPreview, onShare, onRename, onMove, folders, activeFolderId, onToggleFavorite, onTogglePinned, onShowInFolder }: ContextMenuProps) {
     const [adjustedPos, setAdjustedPos] = useState({ x, y });
     const menuRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -85,6 +86,11 @@ export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPrevi
                 <bdi dir="auto">{sanitizeDisplayName(file.name)}</bdi>
             </div>
 
+            {onShowInFolder && !actions.isFolder && (
+                <button type="button" onClick={onShowInFolder} className="quiet-control flex w-full items-center gap-2 px-2 py-1.5 text-start text-sm">
+                    <FolderOpen className="h-4 w-4 text-app-accent"/>{t('common.show_in_folder')}
+                </button>
+            )}
             {!actions.isFolder && (
                 <button onClick={onPreview} className="flex items-center gap-2 px-2 py-1.5 text-sm text-telegram-text hover:bg-telegram-hover rounded transition-colors text-left w-full">
                     {actions.previewAction === 'play' ? (

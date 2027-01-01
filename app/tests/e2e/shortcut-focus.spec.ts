@@ -19,7 +19,11 @@ test('focused toolbar controls keep Delete and file selection shortcuts out of t
   await expect(sort).toBeFocused();
   await sort.press('Control+a');
   await expect(selection).toBeVisible();
+  const currentPage = page.url();
   await sort.press('Backspace');
+  await expect(page).toHaveURL(currentPage);
+  await expect(sort).toBeFocused();
+  await expect(selection).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await sort.press('Enter');
   await expect(page.getByRole('group', { name: 'Sort files', exact: true })).toBeVisible();

@@ -1,7 +1,7 @@
 import { UploadCloud } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-export function DragDropOverlay({ currentFolderName, fileCount }: { currentFolderName: string; fileCount: number }) {
+export function DragDropOverlay({ currentFolderName, fileCount }: { currentFolderName: string | null; fileCount: number }) {
     const { t } = useTranslation();
 
     return (
@@ -18,10 +18,10 @@ export function DragDropOverlay({ currentFolderName, fileCount }: { currentFolde
                 </div>
                 <div className="text-center">
                     <h3 className="text-xl font-bold text-telegram-text">
-                        {t('files.drop_to_upload', { folder: currentFolderName })}
+                        {currentFolderName === null ? t('v5.uploadDestination') : t('files.drop_to_upload', { folder: currentFolderName })}
                     </h3>
                     <p className="mt-1 text-sm text-telegram-subtext">
-                        {t('files.drop_hint', { count: fileCount })}
+                        {currentFolderName === null ? t('v5.chooseFolder') : t('files.drop_hint', { count: fileCount })}
                     </p>
                 </div>
             </div>

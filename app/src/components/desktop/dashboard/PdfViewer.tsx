@@ -2,7 +2,7 @@ import { sanitizeDisplayName } from '../../../utils/displayName';
 import { useModalFocus } from '../../../hooks/useModalFocus';
 import {useTranslation} from 'react-i18next';
 import { useEffect, useState, useRef } from 'react';
-import { X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize, CornerDownLeft } from 'lucide-react';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 // Use the legacy build — the modern build uses Map.getOrInsertComputed()
 // which isn't available in Tauri's WebKit WebView
@@ -46,11 +46,25 @@ interface PdfViewerProps {
     localPath?: string;
 }
 
+function focusPage(container: HTMLDivElement | null, number: number, scroll = true) {
+    const region = container?.querySelector<HTMLElement>(`[data-page="${number}"]`);
+    if (!region) return false;
+    region.focus({ preventScroll: true });
+    // Keep the selected page at the same reference point as the scroll counter.
+    if (scroll) region.scrollIntoView({ block: region.offsetHeight >= (container?.clientHeight ?? 0) ? 'start' : 'center' });
+    return true;
+}
+
 export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalItems, activeFolderId, localPath }: PdfViewerProps) {
     useTranslation();
     const name = sanitizeDisplayName(file.name);
     const viewerRef = useRef<HTMLDivElement>(null);
-    useModalFocus(viewerRef, onClose);
+    const pageForm = useRef<HTMLFormElement>(null);
+    useModalFocus(viewerRef, () => {
+        // The modal handles Escape during capture, before the input's key handler.
+        if (pageForm.current?.contains(document.activeElement)) pageForm.current.reset();
+        else onClose();
+    });
     const [pdf, setPdf] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
     const [numPages, setNumPages] = useState<number>(0);
     const [estimate, setEstimate] = useState<PageSize>({ width: 816, height: 1056 });
@@ -237,12 +251,7 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
 
             if ((e.key === 'Home' || e.key === 'End') && numPages > 0) {
                 const targetPage = e.key === 'Home' ? 1 : numPages;
-                const region = containerRef.current?.querySelector<HTMLElement>(`[data-page="${targetPage}"]`);
-                if (region) {
-                    e.preventDefault();
-                    region.focus({ preventScroll: true });
-                    region.scrollIntoView({ block: 'start' });
-                }
+                if (focusPage(containerRef.current, targetPage)) e.preventDefault();
                 return;
             }
 
@@ -355,6 +364,10 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
                 <ChevronRight className="h-5 w-5 rtl:rotate-180" />
             </button>
 
+            {/* Keep page entry before the many focusable document pages in tab order. */}
+            <PdfCounters key={numPages} pageForm={pageForm} containerRef={containerRef} currentIndex={currentIndex}
+                totalItems={totalItems} numPages={numPages} />
+
             {/* Scrollable Document Container */}
             <div
                 ref={containerRef}
@@ -399,15 +412,14 @@ export function PdfViewer({ file, onClose, onNext, onPrev, currentIndex, totalIt
                 )}
             </div>
 
-            <PdfCounters containerRef={containerRef} currentIndex={currentIndex}
-                totalItems={totalItems} numPages={numPages} />
         </div>
     );
 }
 
 // Keep scrolling updates inside the footer so a new page number does not
 // re-render every canvas in a long document.
-function PdfCounters({ containerRef, currentIndex, totalItems, numPages }: {
+function PdfCounters({ pageForm, containerRef, currentIndex, totalItems, numPages }: {
+    pageForm: React.RefObject<HTMLFormElement | null>;
     containerRef: React.RefObject<HTMLDivElement | null>;
     currentIndex?: number;
     totalItems?: number;
@@ -416,6 +428,28 @@ function PdfCounters({ containerRef, currentIndex, totalItems, numPages }: {
     const { t, i18n } = useTranslation();
     const format = new Intl.NumberFormat(i18n.resolvedLanguage).format;
     const [page, setPage] = useState(1);
+    const [draft, setDraft] = useState<string | null>(null);
+    const [invalid, setInvalid] = useState(false);
+    const field = useRef<HTMLInputElement>(null);
+    const discard = () => { setDraft(null); setInvalid(false); };
+    const submit = (event: React.FormEvent) => {
+        event.preventDefault();
+        // Accept the decimal keypads of the shipped languages without treating
+        // signs, fractions or exponents as valid page numbers.
+        const text = (draft ?? String(page)).trim().replace(/[٠-٩۰-۹०-९০-৯๐-๙０-９]/g,
+            digit => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹०१२३४५६७८९০১২৩৪৫৬৭৮৯๐๑๒๓๔๕๖๗๘๙０１２３４５６７８９'.indexOf(digit) % 10));
+        const target = Number(text);
+        if (!/^\d+$/.test(text) || target < 1 || target > numPages) {
+            setInvalid(true);
+            field.current?.focus();
+            field.current?.select();
+            return;
+        }
+        if (focusPage(containerRef.current, target)) {
+            setPage(target);
+            discard();
+        }
+    };
     useEffect(() => {
         setPage(1);
         const container = containerRef.current;
@@ -424,19 +458,51 @@ function PdfCounters({ containerRef, currentIndex, totalItems, numPages }: {
             const { left, top, width, height } = container.getBoundingClientRect();
             const visible = document.elementFromPoint(left + width / 2, top + height / 2)
                 ?.closest<HTMLElement>('[data-page]');
-            if (container.scrollTop === 0) setPage(1);
-            else if (container.scrollTop + container.clientHeight >= container.scrollHeight - 1) setPage(numPages);
+            const start = container.scrollTop === 0;
+            const end = container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
+            // Short pages can share an edge. Preserve a visible jump target
+            // there even when the browser cannot center it.
+            const focused = document.activeElement;
+            if ((start || end) && focused instanceof HTMLElement && focused.dataset.page && container.contains(focused)) {
+                const rect = focused.getBoundingClientRect();
+                if (rect.top >= top && rect.bottom <= top + height) {
+                    setPage(Number(focused.dataset.page));
+                    return;
+                }
+            }
+            if (start) setPage(1);
+            else if (end) setPage(numPages);
             else if (visible && container.contains(visible)) setPage(Number(visible.dataset.page));
         };
         container.addEventListener('scroll', update, { passive: true });
         return () => container.removeEventListener('scroll', update);
     }, [containerRef, numPages]);
 
-    return <div className="viewer-toolbar pointer-events-none absolute bottom-4 start-1/2 -translate-x-1/2 px-3 py-1.5 text-metadata text-white/80 rtl:translate-x-1/2">
+    const jump = t('v5Storage.goToPage');
+    return <div className="viewer-toolbar pointer-events-none absolute bottom-4 start-1/2 z-10 -translate-x-1/2 px-3 py-1.5 text-metadata text-white/80 rtl:translate-x-1/2">
         {currentIndex !== undefined && currentIndex >= 0 && totalItems !== undefined && totalItems > 0 && (
             <span className="me-3 border-e border-white/20 pe-3">{t('settings.video_upload_file')} <bdi dir="ltr">{format(currentIndex + 1)} / {format(totalItems)}</bdi></span>
         )}
-        {numPages > 0 && <span>{t('syncPreview.page', { current: format(page), total: format(numPages) })}</span>}
+        {numPages === 1 && <span>{t('syncPreview.page', { current: format(page), total: format(numPages) })}</span>}
+        {numPages > 1 && <form ref={pageForm} className="pointer-events-auto flex items-center gap-2"
+            onClick={event => event.stopPropagation()} onSubmit={submit}
+            onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) discard(); }}
+            onReset={event => { event.preventDefault(); discard(); focusPage(containerRef.current, page, false); }}>
+            <input ref={field} type="text" inputMode="numeric" autoComplete="off" aria-label={jump}
+                aria-invalid={invalid} aria-describedby={invalid ? 'pdf-jump-error' : 'pdf-current-page'}
+                dir="ltr" className="h-8 w-16 rounded-control border border-white/20 bg-white/10 px-1 text-center tabular-nums text-white"
+                value={draft ?? String(page)} onFocus={event => event.currentTarget.select()}
+                onChange={event => { setDraft(event.currentTarget.value); setInvalid(false); }} />
+            <span id="pdf-current-page" className="sr-only">{t('syncPreview.page', { current: format(page), total: format(numPages) })}</span>
+            <bdi dir="ltr" aria-hidden="true">/ {format(numPages)}</bdi>
+            <button type="submit" className="viewer-control" title={jump} aria-label={jump}
+                onMouseDown={event => event.preventDefault()}>
+                <CornerDownLeft className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+            </button>
+            {invalid && <p role="alert" id="pdf-jump-error" className="viewer-panel absolute bottom-full inset-x-0 mb-2 p-2 text-center text-white">
+                {t('v5Storage.pageRange', { total: format(numPages) })}
+            </p>}
+        </form>}
     </div>;
 }
 

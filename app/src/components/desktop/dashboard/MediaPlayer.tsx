@@ -6,7 +6,7 @@ import { X, ChevronLeft, ChevronRight, Maximize2, Minimize2 } from 'lucide-react
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { TelegramFile } from '../../../types';
-import { isVideoFile, isAudioFile } from '../../../utils';
+import { fileTypeFacet } from '../../../services/searchPolicy';
 import { shouldHandleMediaShortcut } from '../../../services/mediaKeyboard';
 import { type DesktopPlayback, useDesktopPlayback } from '../../../hooks/useDesktopPlayback';
 import { PlaybackControls } from '../playback/PlaybackControls';
@@ -171,8 +171,7 @@ function NativeMediaPlayer({
 }: NativeMediaPlayerProps) {
     const closeRef = useRef<HTMLButtonElement>(null);
     useModalFocus(containerRef, () => isFullscreen || document.fullscreenElement ? toggleFullscreen() : onClose());
-    const isVideo = isVideoFile(file.name);
-    const isAudio = isAudioFile(file.name);
+    const kind = fileTypeFacet(file);
 
     // This listener unmounts when the adaptive player takes over.
     useEffect(() => {
@@ -274,7 +273,7 @@ function NativeMediaPlayer({
                             <div className="w-10 h-10 border-4 border-telegram-primary border-t-transparent rounded-full animate-spin"></div>
                             <p>{i18n.t('viewer.preparing_stream')}</p>
                         </div>
-                    ) : isVideo ? (
+                    ) : kind === 'video' ? (
                         <video
                             ref={playback.attachMedia}
                             src={streamUrl}
@@ -283,7 +282,7 @@ function NativeMediaPlayer({
                             autoPlay
                             className="w-full h-full object-contain"
                         />
-                    ) : isAudio ? (
+                    ) : kind === 'audio' ? (
                         <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-telegram-primary/20 to-black">
                             <div className={`${isFullscreen ? 'w-32 h-32 mb-8' : 'media-viewer-audio-art'} rounded-full bg-telegram-surface flex items-center justify-center shadow-xl animate-pulse-slow`}>
                                 <svg xmlns="http://www.w3.org/2000/svg" className="w-1/2 h-1/2 text-telegram-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>

@@ -83,6 +83,10 @@ for (const width of [390, 1280]) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
         await mount(page, 'storage');
         await expect(page.getByRole('heading', { name: 'Device storage', exact: true })).toBeVisible();
+        const comparison = page.getByRole('table', { name: 'This device', exact: true });
+        await expect(comparison).toBeVisible();
+        expect(await comparison.evaluate(table => table.parentElement!.scrollWidth <= table.parentElement!.clientWidth),
+            'All storage columns remain visible together').toBe(true);
         const category = (name: string) => page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) });
         await expect(category('Kept offline files').getByRole('button')).toHaveCount(0);
         await expect(category('Downloaded files').getByRole('button')).toHaveCount(0);

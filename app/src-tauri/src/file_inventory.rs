@@ -768,6 +768,12 @@ impl<R: Row> Job<R> {
             .get_or_insert(result);
         self.notify.notify_waiters();
     }
+    fn finished(&self) -> bool {
+        self.result
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+    }
     async fn wait(&self) -> Result<GuardedListing<R>, String> {
         loop {
             let notified = self.notify.notified();
@@ -809,8 +815,9 @@ struct Entry<R: Row> {
     stale: std::sync::atomic::AtomicBool,
 }
 type Key = (PathBuf, i64, Option<i64>);
+type Entries<R> = HashMap<Key, Arc<Entry<R>>>;
 pub struct InventoryCache<R: Row> {
-    entries: Mutex<HashMap<Key, Arc<Entry<R>>>>,
+    entries: Arc<Mutex<Entries<R>>>,
     timing: Timing,
     budget: Arc<AuditBudget>,
     audit_round: Mutex<Instant>,
@@ -821,7 +828,7 @@ pub struct InventoryCache<R: Row> {
 impl<R: Row> Default for InventoryCache<R> {
     fn default() -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
+            entries: Arc::default(),
             budget: Arc::new(AuditBudget::default()),
             audit_round: Mutex::new(Instant::now()),
             rotation: std::sync::atomic::AtomicUsize::new(0),
@@ -835,7 +842,7 @@ impl<R: Row + 'static> InventoryCache<R> {
     #[cfg(feature = "native-e2e")]
     pub fn with_timing(timing: Timing) -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
+            entries: Arc::default(),
             budget: Arc::new(AuditBudget::new(timing.audit_window)),
             audit_round: Mutex::new(Instant::now()),
             rotation: std::sync::atomic::AtomicUsize::new(0),
@@ -896,6 +903,40 @@ impl<R: Row + 'static> InventoryCache<R> {
             folder,
         )
     }
+    // A completed listing is delivered once to a late reader. If its only
+    // subscriber went away, the pending slot itself can own the last pin.
+    // Under pressure release just the oldest idle slot and recheck pins so
+    // a search still using the same generation always keeps its inventory.
+    fn evict_oldest(entries: &mut Entries<R>) -> bool {
+        loop {
+            let Some((key, entry)) = entries
+                .iter()
+                .filter(|(_, entry)| {
+                    Arc::strong_count(entry) == 1
+                        && (entry.pins.load(std::sync::atomic::Ordering::SeqCst) == 0
+                            || entry
+                                .pending
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .as_ref()
+                                .is_some_and(|job| Arc::strong_count(job) == 1 && job.finished()))
+                })
+                .min_by_key(|(_, entry)| *entry.touched.lock().unwrap_or_else(|e| e.into_inner()))
+            else {
+                return false;
+            };
+            entry
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if entry.pins.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                let key = key.clone();
+                entries.remove(&key);
+                return true;
+            }
+        }
+    }
     fn entry(
         &self,
         account: &AccountGuard,
@@ -928,23 +969,10 @@ impl<R: Row + 'static> InventoryCache<R> {
             }
             return Ok(entry.clone());
         }
-        if entries.len() >= MAX_ENTRIES {
-            let oldest = entries
-                .iter()
-                .filter(|(_, entry)| {
-                    Arc::strong_count(entry) == 1
-                        && entry.pins.load(std::sync::atomic::Ordering::SeqCst) == 0
-                })
-                .min_by_key(|(_, entry)| {
-                    *entry
-                        .touched
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                })
-                .map(|(key, _)| key.clone());
-            if let Some(oldest) = oldest {
-                entries.remove(&oldest);
-            } else {
+        while entries.len() >= MAX_ENTRIES {
+            if !Self::evict_oldest(&mut entries)
+                && !crate::local_search::release_idle_index(account)
+            {
                 return Err("INVENTORY_BUSY: Too many concurrent folder listings".into());
             }
         }
@@ -1002,12 +1030,7 @@ impl<R: Row + 'static> InventoryCache<R> {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .as_ref()
-                .is_some_and(|job| {
-                    job.result
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .is_none()
-                })
+                .is_some_and(|job| !job.finished())
         }))
     }
     #[cfg(feature = "native-e2e")]
@@ -1062,14 +1085,17 @@ impl<R: Row + 'static> InventoryCache<R> {
     {
         account.validate()?;
         let entry = self.entry(account, folder, consumer)?;
+        let mut retried_join = false;
         loop {
-            let job = {
+            let (job, joined) = {
                 let mut pending = entry
                     .pending
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                if let Some(job) = pending.as_ref() {
-                    job.clone()
+                // A forced refresh can share a walk still in flight, never a
+                // completed reply from before the refresh was requested.
+                if let Some(job) = pending.as_ref().filter(|job| !poll || !job.finished()) {
+                    (job.clone(), true)
                 } else {
                     let job = Arc::new(Job {
                         forced_poll: poll,
@@ -1083,6 +1109,7 @@ impl<R: Row + 'static> InventoryCache<R> {
                     let task = job.clone();
                     let deadline = self.timing.reconciliation;
                     let capacity = self.capacity.clone();
+                    let entries = self.entries.clone();
                     tokio::spawn(async move {
                         let completion = Completion(task.clone());
                         let work = async {
@@ -1107,6 +1134,9 @@ impl<R: Row + 'static> InventoryCache<R> {
                             };
                             let previous_audit = inventory.last_audit;
                             let rows = inventory.read(&source, audit).await?;
+                            // The inventory has committed its rows even if all
+                            // waiters time out or a later ticket check fails.
+                            let cached = Self::account_rows(&entries, &target, rows.len());
                             if inventory.last_audit != previous_audit
                                 && target
                                     .stale
@@ -1131,7 +1161,7 @@ impl<R: Row + 'static> InventoryCache<R> {
                             Ok(GuardedListing {
                                 complete: inventory.complete
                                     && !target.stale.load(std::sync::atomic::Ordering::SeqCst),
-                                cached: true,
+                                cached,
                                 rows,
                                 ticket,
                                 serial: inventory.serial,
@@ -1158,10 +1188,14 @@ impl<R: Row + 'static> InventoryCache<R> {
                         task.complete(outcome);
                         drop(completion);
                     });
-                    job
+                    (job, false)
                 }
             };
-            let mut result = job.wait().await.and_then(|listing| {
+            // A post-upload refresh can join a forced walk started before publication.
+            // Capture the waiter's own revision outside the pending lock.
+            let joined_at = (joined && consumer && poll && job.forced_poll && !retried_join)
+                .then(|| RevisionTicket::capture(account));
+            let result = job.wait().await.and_then(|listing| {
                 account.validate()?;
                 listing.ticket.validate(account)?;
                 if consumer {
@@ -1191,17 +1225,26 @@ impl<R: Row + 'static> InventoryCache<R> {
             if poll && !job.forced_poll {
                 continue;
             }
-            if let Ok(listing) = &mut result {
-                entry
-                    .row_count
-                    .store(listing.rows.len(), std::sync::atomic::Ordering::Relaxed);
-                listing.cached = self.trim(&entry);
+            if let Some(ticket) = joined_at {
+                if matches!(&result, Err(reason) if reason.starts_with("INVENTORY_CHANGED:")) {
+                    // Only a still-current waiter gets one fresh poll. Older requests
+                    // must never retry or publish after another change.
+                    ticket.validate(account)?;
+                    retried_join = true;
+                    continue;
+                }
             }
             return result;
         }
     }
-    fn trim(&self, current: &Arc<Entry<R>>) -> bool {
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+    fn account_rows(entries: &Mutex<Entries<R>>, current: &Arc<Entry<R>>, count: usize) -> bool {
+        let mut entries = entries.lock().unwrap_or_else(|e| e.into_inner());
+        if !entries.values().any(|entry| Arc::ptr_eq(entry, current)) {
+            return false;
+        }
+        current
+            .row_count
+            .store(count, std::sync::atomic::Ordering::Relaxed);
         loop {
             let rows: usize = entries
                 .values()
@@ -1219,17 +1262,9 @@ impl<R: Row + 'static> InventoryCache<R> {
             if rows <= MAX_RETAINED_ROWS && batches <= MAX_AUDIT_BATCHES {
                 break;
             }
-            let oldest = entries
-                .iter()
-                .filter(|(_, entry)| {
-                    !Arc::ptr_eq(entry, current)
-                        && entry.pins.load(std::sync::atomic::Ordering::SeqCst) == 0
-                })
-                .min_by_key(|(_, entry)| *entry.touched.lock().unwrap_or_else(|e| e.into_inner()))
-                .map(|(key, _)| key.clone());
-            if let Some(key) = oldest {
-                entries.remove(&key);
-            } else {
+            if !Self::evict_oldest(&mut entries)
+                && !crate::local_search::release_idle_index(&current.account)
+            {
                 entries.retain(|_, entry| !Arc::ptr_eq(entry, current));
                 return false;
             }

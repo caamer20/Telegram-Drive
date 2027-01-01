@@ -143,7 +143,13 @@ export function PhotoSlideshow({ ownerId, files, initialKey, autoPlay = false, o
                 if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) move(dx < 0 ? 1 : -1);
             }}>
             {source ? <img key={identity} src={source} alt={sanitizeDisplayName(file.name)} className="max-h-full max-w-full object-contain" onLoad={() => setLoaded(true)} onError={() => { setAsset(null); setError(true); setLoaded(false); }} />
-                : <div className="space-y-3 text-center"><p role={error ? 'alert' : 'status'} className="text-sm text-white/70">{t(error ? 'workspace.preview_failed' : 'common.loading')}</p>{error && <button type="button" onClick={() => setAttempt(value => value + 1)} className="min-h-11 rounded-xl bg-white/15 px-4 text-sm">{t('workspace.retry_preview')}</button>}</div>}
+                : <div className="space-y-3 text-center">
+                    <p role={error ? 'alert' : 'status'} className="text-sm text-white/70">{t(error ? 'workspace.preview_failed' : 'common.loading')}</p>
+                    {error && <div className="flex flex-wrap justify-center gap-2">
+                        <button type="button" onClick={() => setAttempt(value => value + 1)} className="min-h-11 rounded-xl bg-white/15 px-4 text-sm">{t('workspace.retry_preview')}</button>
+                        {files.length > 1 && <button type="button" onClick={() => move(1)} className="min-h-11 rounded-xl bg-white/15 px-4 text-sm">{t('v5Workspace.skipPhoto')}</button>}
+                    </div>}
+                </div>}
         </div>
         <footer className="flex flex-wrap items-center justify-center gap-2 px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
             <button type="button" aria-label={t('workspace.previous')} onClick={() => move(-1)} className="min-h-11 min-w-11 rounded-xl hover:bg-white/10"><ArrowLeft className="mx-auto h-5 w-5" /></button>

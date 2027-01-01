@@ -158,11 +158,14 @@ async fn profile_switch_revokes_streams_and_swaps_every_owner_store() {
     for records in a["records"].as_object().unwrap().values() {
         assert_eq!(records.as_array().unwrap().len(), 1);
     }
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap();
+    let loopback_client = || {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap()
+    };
+    let client = loopback_client();
     let url = boot["url"].as_str().unwrap();
     let path = root.join("streaming/fmp4/101_0_42");
     fs::create_dir_all(&path).unwrap();
@@ -269,7 +272,13 @@ async fn profile_switch_revokes_streams_and_swaps_every_owner_store() {
     assert!(app
         .failure(json!({"command":"validate_account"}))
         .contains("ACCOUNT_CHANGED"));
-    assert_eq!(client.get(&media).send().await.unwrap().status(), 403);
+    // Vault creation and the switch back can outlast the server's keep-alive
+    // while this test thread is blocked. Probe the original URL on a fresh
+    // connection so a stale pooled socket cannot mask the required 403.
+    assert_eq!(
+        loopback_client().get(&media).send().await.unwrap().status(),
+        403
+    );
     decrypt(&mut app, &fixture);
     app.ok(targeted("switch", "202"));
     app.stop();

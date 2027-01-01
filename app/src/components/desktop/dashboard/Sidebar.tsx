@@ -1,7 +1,9 @@
+import { openFromButton } from '../../shared/dialogTrigger';
+import { isTabKey } from '../../../utils/isTabKey';
 import { sanitizeDisplayName } from '../../../utils/displayName';
 import i18n from '../../../i18n';
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { Bookmark, HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, type LucideIcon } from 'lucide-react';
+import { lazy, Suspense, useState } from 'react';
+import { House, CircleHelp, Images, Folders, Palette, Settings, ChartPie, Bookmark, HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SidebarItem, sidebarRowClass } from './SidebarItem';
 import { BandwidthWidget } from './BandwidthWidget';
@@ -15,7 +17,8 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { quietMetrics } from '../../../design/contracts';
-import { CreateFolderDialog } from './CreateFolderDialog';
+import { desktopLayout } from '../../../services/desktopLayout';
+import type { WorkspaceHubTab } from '../../workspace/WorkspaceHub';
 import { SyncStatusBadge } from '../sync/SyncStatusBadge';
 
 const AccountTrigger = lazy(() => import('./AccountTrigger').then(module => ({ default: module.AccountTrigger })));
@@ -71,6 +74,18 @@ function GroupTab({ id, groupId, label, colorHex, active, onClick, onEdit, isSor
         <div
             ref={setNodeRef}
             style={style}
+            onKeyDown={event => {
+                // WebKit can skip both buttons. Only handle the step within this pair.
+                if (!isTabKey(event) || event.defaultPrevented || isDragging
+                    || event.altKey || event.ctrlKey || event.metaKey) return;
+                const button = event.target;
+                if (!(button instanceof HTMLButtonElement)) return;
+                const next = event.shiftKey ? button.previousElementSibling : button.nextElementSibling;
+                if (next instanceof HTMLButtonElement && !next.disabled) {
+                    event.preventDefault();
+                    next.focus();
+                }
+            }}
             className={`quiet-control flex h-7 flex-shrink-0 cursor-pointer select-none items-center gap-1 border text-badge font-medium ${
                 active
                     ? 'border-app-accent/30 bg-app-selected text-app-accent'
@@ -117,7 +132,13 @@ interface SidebarProps {
     onRename: (id: number, name: string) => void;
     onToggleVisibility: (id: number, name: string, isPublic: boolean) => void;
     onExportInvite: (id: number, name: string) => void;
-    onCreate: (name: string) => Promise<void>;
+    onCreate: () => void;
+    onWorkspace?: (tab: WorkspaceHubTab) => void;
+    onPreferences?: (appearance: boolean) => void;
+    hidden?: boolean;
+    home?: boolean;
+    onHome?: () => void;
+    onHelp?: () => void;
     isSyncing: boolean;
     isConnected: boolean;
     onSync: () => void;
@@ -128,7 +149,6 @@ interface SidebarProps {
     onCreateGroup: (name: string, colorHex: string) => Promise<void>;
     onUpdateGroup: (groupId: number, name: string, colorHex: string) => Promise<void>;
     onDeleteGroup: (group: FolderGroup) => Promise<boolean>;
-    createFolderRequest?: number;
     activeSmartView?: SmartView | null;
     onSmartViewChange?: (view: SmartView | null) => void;
 }
@@ -136,9 +156,9 @@ interface SidebarProps {
 export function Sidebar({
     folders, groups = [], activeFolderId, setActiveFolderId, onDelete, onRename, onToggleVisibility, onExportInvite, onCreate,
     isSyncing, isConnected, onSync, onLogout, ownerId, bandwidth, accountingUnavailable,
-    onAssignFolderToGroup, onCreateGroup, onUpdateGroup, onDeleteGroup, createFolderRequest = 0, activeSmartView = null, onSmartViewChange
+    onAssignFolderToGroup, onCreateGroup, onUpdateGroup, onDeleteGroup, hidden, home, onHome, onHelp, onPreferences, onWorkspace, activeSmartView = null, onSmartViewChange
 }: SidebarProps) {
-    const [showNewFolderInput, setShowNewFolderInput] = useState(false);
+
     const { t } = useTranslation();
     const { settings, updateSetting, hasStoredSettings } = useSettings();
 
@@ -149,9 +169,6 @@ export function Sidebar({
     const [groupName, setGroupName] = useState("");
     const [groupColor, setGroupColor] = useState("#3B82F6");
 
-    useEffect(() => {
-        if (createFolderRequest > 0) setShowNewFolderInput(true);
-    }, [createFolderRequest]);
 
     const handleSaveGroup = async () => {
         if (!groupName.trim()) return;
@@ -190,18 +207,25 @@ export function Sidebar({
             type="button"
             onClick={() => onSmartViewChange?.(view)}
             title={label}
-            aria-current={activeSmartView === view ? 'page' : undefined}
-            className={sidebarRowClass(activeSmartView === view, settings.sidebarCollapsed)}
+            aria-current={!home && activeSmartView === view ? 'page' : undefined}
+            className={sidebarRowClass(!home && activeSmartView === view, settings.sidebarCollapsed)}
         >
             <Icon className="h-4 w-4 shrink-0" />
             {!settings.sidebarCollapsed && <span className="truncate">{label}</span>}
         </button>
     );
 
+    const shortcut = (Icon: LucideIcon, label: string, action: () => void) => (
+        <button type="button" title={label} aria-label={label} onClick={action} className={sidebarRowClass(false, settings.sidebarCollapsed)}>
+            <Icon className="h-4 w-4 shrink-0" />
+            {!settings.sidebarCollapsed && <span className="truncate">{label}</span>}
+        </button>
+    );
     return (
-        <aside
+        <aside id="drive-sidebar" hidden={hidden} inert={hidden}
             className="flex shrink-0 flex-col border-e border-app-border-subtle bg-app-sidebar transition-[width] duration-[var(--motion-slow)]"
-            style={{ width: settings.sidebarCollapsed ? quietMetrics.sidebarWidth.collapsed : quietMetrics.sidebarWidth.expanded }}
+            style={{ display: hidden ? 'none' : undefined, width: settings.sidebarCollapsed ? quietMetrics.sidebarWidth.collapsed
+                : 'min(' + desktopLayout(settings.layoutV1).sidebarWidth + 'px, max(184px, 100vw - 752px))' }}
             onClick={e => e.stopPropagation()}
         >
             <div className={`desktop-chrome-row bg-app-canvas ${settings.sidebarCollapsed ? 'flex-col justify-center gap-px' : 'justify-between'}`}>
@@ -225,11 +249,16 @@ export function Sidebar({
                 <SidebarItem
                     icon={Bookmark}
                     label={t('common.saved_messages')}
-                    active={activeFolderId === null && !activeSmartView}
+                    active={!home && activeFolderId === null && !activeSmartView}
                     onClick={() => { onSmartViewChange?.(null); setActiveFolderId(null); }}
                     folderId={null}
                     collapsed={settings.sidebarCollapsed}
                 />
+                {onHome && <button type="button" className={sidebarRowClass(Boolean(home),settings.sidebarCollapsed)}
+                    title={t('v5.home')} aria-current={home ? 'page' : undefined} onClick={onHome}>
+                    <House className="h-4 w-4 shrink-0" />
+                    {!settings.sidebarCollapsed && <span>{t('v5.home')}</span>}
+                </button>}
                 {([
                     ['recents', Clock3, t('common.recents')],
                     ['favorites', Star, t('common.favorites')],
@@ -237,6 +266,12 @@ export function Sidebar({
                     ['offline', HardDrive, t('common.offline_files')],
                 ] as const).map(renderSmartViewButton)}
 
+                {!settings.sidebarCollapsed && onWorkspace && <p className={sectionTitle + ' pt-3'}>{t('workspace.title')}</p>}
+                {onWorkspace && <>
+                    {shortcut(Images,t('v5.gallery'),() => onWorkspace('timeline'))}
+                    {shortcut(Folders,t('v5Workspace.smart'),() => onWorkspace('smart'))}
+                    {shortcut(ChartPie,t('v5.storage'),() => onWorkspace('storage'))}
+                </>}
                 {!settings.sidebarCollapsed && (
                     <>
                         <div className="flex items-center justify-between pt-3">
@@ -401,7 +436,7 @@ export function Sidebar({
                             icon={Folder}
                             color={settings.hideGroups || folder.group_id == null ? undefined : groupColors.get(folder.group_id)}
                             label={sanitizeDisplayName(folder.name)}
-                            active={activeFolderId === folder.id && !activeSmartView}
+                            active={!home && activeFolderId === folder.id && !activeSmartView}
                             onClick={() => { onSmartViewChange?.(null); setActiveFolderId(folder.id); }}
                             onDelete={() => onDelete(folder.id, folder.name)}
                             onRename={() => onRename(folder.id, folder.name)}
@@ -422,11 +457,31 @@ export function Sidebar({
                     ['duplicates', Copy, t('common.duplicates')],
                 ] as const).map(renderSmartViewButton)}
             </nav>
+            {onPreferences && (
+                <div className={`flex shrink-0 items-center gap-1 border-t border-app-border-subtle px-2 py-1 ${settings.sidebarCollapsed ? 'flex-col' : ''}`}>
+                    <button type="button" title={t('common.settings')} aria-label={t('common.settings') + ' · ' + t('v5.sidebar')}
+                        onClick={openFromButton(() => onPreferences(false))}
+                        className={`${sidebarRowClass(false, settings.sidebarCollapsed)} min-w-0 flex-1`}>
+                        <Settings className="h-4 w-4 shrink-0" />
+                        {!settings.sidebarCollapsed && <span className="truncate">{t('common.settings')}</span>}
+                    </button>
+                    <button type="button" title={t('v5.appearance')} aria-label={t('v5.appearance')}
+                        className="quiet-control flex h-8 w-8 shrink-0 items-center justify-center text-app-text-secondary hover:text-app-text"
+                        onClick={openFromButton(() => onPreferences(true))}>
+                        <Palette className="h-4 w-4" />
+                    </button>
+                    {onHelp && <button type="button" title={t('v5.help')} aria-label={t('v5.help')}
+                        className="quiet-control flex h-8 w-8 shrink-0 items-center justify-center text-app-text-secondary hover:text-app-text"
+                        onClick={openFromButton(onHelp)}>
+                        <CircleHelp className="h-4 w-4" />
+                    </button>}
+                </div>
+            )}
             {/* Sticky Create Folder section — always visible above the footer */}
             {!settings.sidebarCollapsed && (
-                <div className="shrink-0 overflow-y-auto border-t border-app-border-subtle p-2" style={{ maxHeight: '40%' }}>
+                <div className="shrink-0 overflow-y-auto border-t border-app-border-subtle p-2" style={{ maxHeight: '30%' }}>
                     <button
-                        onClick={() => setShowNewFolderInput(true)}
+                        onClick={onCreate}
                         className="quiet-control flex min-h-9 w-full items-center gap-2 border border-app-border bg-app-surface px-2.5 text-start text-ui font-medium text-app-text hover:border-app-border-strong"
                     >
                         <Plus className="h-4 w-4 shrink-0 text-app-accent" />
@@ -440,9 +495,6 @@ export function Sidebar({
                 </div>
             )}
 
-            {showNewFolderInput && (
-                <CreateFolderDialog onClose={() => setShowNewFolderInput(false)} onCreate={onCreate} />
-            )}
 
             <div className={`flex max-h-[45%] shrink-0 flex-col gap-1.5 overflow-y-auto border-t border-app-border-subtle py-2 ${settings.sidebarCollapsed ? 'items-center px-2' : 'px-3'}`}>
                 {ownerId && <Suspense fallback={null}>

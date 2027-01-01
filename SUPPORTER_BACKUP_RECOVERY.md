@@ -19,15 +19,15 @@ Backup health must never become a runtime dependency of the $5 lifetime supporte
 
 ## One-time setup
 
-Create a private R2 bucket dedicated to backups and give its API token object read/write access only to that bucket. Configure these GitHub Actions repository secrets:
+Confirm that R2 is enabled on the account hosting D1. Create a dedicated private [R2 bucket](https://developers.cloudflare.com/r2/buckets/create-buckets/). Leave public access disabled. Create a separate [R2 token](https://developers.cloudflare.com/r2/api/tokens/) with Object Read & Write limited to this bucket. Use its S3 access key pair. Configure the following GitHub Actions repository secrets without surrounding spaces or line breaks.
 
-- `CLOUDFLARE_BACKUP_API_TOKEN` — a dedicated token with the minimum Cloudflare permissions required to export this D1 database. Wrangler receives it as `CLOUDFLARE_API_TOKEN`. Keep it separate from the production deployment token.
+- `CLOUDFLARE_BACKUP_API_TOKEN` — use a dedicated token limited to the supporter account. Cloudflare's [D1 export endpoint](https://developers.cloudflare.com/api/d1/methods/export/) requires D1 Write even for an export. Grant no Worker deployment rights. Keep the token separate from the deployment and R2 credentials. Wrangler receives it as `CLOUDFLARE_API_TOKEN`.
 - `CLOUDFLARE_ACCOUNT_ID`
 - `R2_ACCESS_KEY_ID`
 - `R2_SECRET_ACCESS_KEY`
 - `R2_BACKUP_BUCKET` — the private bucket name
 
-After the owner authorizes setup, verify the exact workflow on protected `main`, run it manually and confirm the private archive and checksum. Record two consecutive successful scheduled runs and a private restore drill. Enable Actions failure notifications for the operator and alert independently when the latest verified object is older than the agreed recovery interval. A workflow run failure emits a generic annotation. No automated notification proves the last restore date. Verify both backup age and restore-drill age operationally. Configure an R2 lifecycle rule appropriate for the project's recovery policy; 90 days is the minimum recommended starting point. Protect or replicate the bucket separately if the threat model includes account-wide Cloudflare loss.
+Cloudflare may briefly pause queries during an export. Choose a quiet window for the first run. After the owner authorizes setup, verify the exact workflow on protected `main`, run it manually and confirm the private archive and checksum. Record two consecutive successful scheduled runs and a private restore drill. Enable Actions failure notifications for the operator and alert independently when the latest verified object is older than the agreed recovery interval. A workflow run failure emits a generic annotation. No automated notification proves the last restore date. Verify both backup age and restore-drill age operationally. Configure an R2 lifecycle rule appropriate for the project's recovery policy; 90 days is the minimum recommended starting point. Protect or replicate the bucket separately if the threat model includes account-wide Cloudflare loss.
 
 ## Local recovery rehearsal
 
@@ -50,7 +50,7 @@ Perform restore drills against a new D1 database. Never use the production datab
 3. Run `sha256sum -c <archive>.sha256` from the directory containing both files.
 4. Decompress the archive with `gzip -dc <archive>.sql.gz > supporter-restore.sql`.
 5. Create a temporary D1 database, then import the SQL with `npx wrangler d1 execute <temporary-database> --remote --file=supporter-restore.sql`.
-6. Query the restored database and compare counts for `entitlements`, `entitlement_devices`, `checkout_claims`, and `webhook_events` with the source or backup-date operational record.
+6. Check the restored migration ledger. Compare row counts with the record for that snapshot, including zero counts for empty tables. Check `checkout_claims`, `entitlements`, `entitlement_devices`, `activation_challenges` and `webhook_events`. Include `payment_revocations` for every snapshot with `0002_webhook_recovery.sql` applied.
 7. Confirm active and revoked entitlements, device bindings, PayPal order/capture IDs, and recovery lookup hashes are present. Do not attempt to decrypt recovery-code ciphertext during a drill.
 8. Delete the temporary drill database only after recording the date, selected backup key, checksum result, row counts, and operator.
 
@@ -80,6 +80,8 @@ The local process suite uses a fake exporter and a filesystem object store. Run 
 The manual Supporter Service workflow verifies the Worker and can rehearse local packaging without credentials. A request with `deploy=true` fails explicitly before any live operation and points to the operator runbook. The former unconditional migration and plain deployment path did not enforce the TD-020 safeguards. Re-enable automated production writes only after a reviewed operator-controlled workflow reproduces them and its protected environment is actually configured.
 
 For a separately authorized staging rehearsal, record the current source with `node scripts/verify-supporter-deployment.cjs --source-summary`. Use a dedicated `telegram-drive-supporter-staging` target with synthetic purchase data and independent staging keys. Give the private receipt a `recordedAt` UTC timestamp and reconcile it within one hour. Collect before and after secret names, ordered migration names, sole-traffic version IDs, health responses, the source fingerprint, restore-verified backup digest and counts, schema/webhook verification and a fresh Time Travel bookmark. Keep these records in private storage. Never put secret values in the receipt.
+
+In `backup.sourceCounts` and `backup.restoredCounts`, record exactly the application tables listed in step 6 of the [quarterly restore drill](#quarterly-restore-drill) for the ledger in `before.ledger`. Record each count as a nonnegative integer. Both inventories must match even when a migration will add a table during deployment.
 
 Reconcile the private receipt using `node scripts/verify-supporter-deployment.cjs --receipt PRIVATE_FILE --origin STAGING_HTTPS_ORIGIN --public-key STAGING_PUBLIC_KEY`. The verifier accepts staging targets only. It compares the checked-out source, exact eight-name inventories, contiguous initial ledger and full final ledger, matching archive digests and counts, schema checks, unchanged public contract, `keepVars`, `workersDev` and 100% traffic on the intended before/after version. It validates supplied evidence and makes no service request. The process E2E contains the receipt format and failure cases. Source summary fingerprints include service source, migrations, package manifests, lockfile and configuration. Never equate this receipt check with independently observing a live deployment.
 

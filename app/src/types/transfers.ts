@@ -6,6 +6,8 @@ export type DownloadCollisionPolicy = 'keep_both' | 'skip' | 'replace';
 export type DownloadOutcome = 'saved' | 'skipped';
 
 export interface QueueItem {
+  persistencePending?: boolean;
+  protectMetadata?: boolean;
     ownerId?: string;
   origin?: string;
   id: string;
@@ -55,6 +57,8 @@ export interface DropUploadResult {
 }
 
 export interface DownloadItem {
+  persistencePending?: boolean;
+  protectMetadata?: boolean;
   expectedIdentity?: string;
     ownerId?: string;
   id: string;

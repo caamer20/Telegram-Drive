@@ -625,9 +625,9 @@ struct RefreshQuery {
 }
 
 #[derive(Serialize)]
-struct FilesResponse {
-    data: Vec<serde_json::Value>,
-    files: Vec<serde_json::Value>, // For backwards compatibility
+struct FilesResponse<'a> {
+    data: &'a [serde_json::Value],
+    files: &'a [serde_json::Value], // For backwards compatibility
     page: u32,
     limit: u32,
     total: usize,
@@ -694,51 +694,76 @@ async fn api_list_files(
 
     let search = query.search.as_ref().map(|search| search.to_lowercase());
     let mime_type = query.mime_type.as_ref().map(|mime| mime.to_lowercase());
-    let mut filtered: Vec<ApiFile> = files
-        .into_iter()
-        .filter(|file| {
-            search
-                .as_ref()
-                .is_none_or(|search| file.name.to_lowercase().contains(search))
-                && mime_type.as_ref().is_none_or(|wanted| {
-                    file.mime_type
-                        .as_ref()
-                        .is_some_and(|mime| mime.to_lowercase().contains(wanted))
-                })
-                && query.size_min.is_none_or(|minimum| file.size >= minimum)
-                && query.size_max.is_none_or(|maximum| file.size <= maximum)
-                && created_after.is_none_or(|after| file.timestamp >= after)
-                && created_before.is_none_or(|before| file.timestamp <= before)
-                // Files older than a known one, for cursor-style clients.
-                && query.offset_id.is_none_or(|offset| file.id < offset)
-        })
-        .collect();
-
     let sort_field = query.sort.as_deref().unwrap_or("created_at");
     let descending = query
         .order
         .as_deref()
         .is_some_and(|order| order.eq_ignore_ascii_case("desc"));
-    filtered.sort_by(|a, b| {
-        let ordering = match sort_field {
-            "name" => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            "size" => a.size.cmp(&b.size),
-            _ => a.timestamp.cmp(&b.timestamp),
-        };
-        let ordering = if descending {
-            ordering.reverse()
-        } else {
-            ordering
-        };
-        // Equal keys keep one order, so pages never repeat or skip a file.
-        ordering.then_with(|| (a.folder_id, a.id).cmp(&(b.folder_id, b.id)))
-    });
+    let mut filtered: Vec<_> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| {
+            query.size_min.is_none_or(|minimum| file.size >= minimum)
+                && query.size_max.is_none_or(|maximum| file.size <= maximum)
+                && created_after.is_none_or(|after| file.timestamp >= after)
+                && created_before.is_none_or(|before| file.timestamp <= before)
+                && query.offset_id.is_none_or(|offset| file.id < offset)
+                && mime_type.as_ref().is_none_or(|wanted| {
+                    file.mime_type
+                        .as_ref()
+                        .is_some_and(|mime| mime.to_lowercase().contains(wanted))
+                })
+        })
+        .filter_map(|(position, file)| {
+            // Compute Unicode lowercase at most once, even for a name search
+            // sorted by name. Unrelated sorts need no filename allocation.
+            let name = (search.is_some() || sort_field == "name").then(|| file.name.to_lowercase());
+            if let (Some(needle), Some(key)) = (&search, &name) {
+                if !key.contains(needle) {
+                    return None;
+                }
+            }
+            Some((file, name, position))
+        })
+        .collect();
 
     let page = query.page.unwrap_or(1).max(1);
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let total = filtered.len();
     let total_pages = u32::try_from(total.div_ceil(limit as usize)).unwrap_or(u32::MAX);
-    let start = (page as usize - 1).saturating_mul(limit as usize);
+    let start = (page as usize - 1)
+        .saturating_mul(limit as usize)
+        .min(total);
+    type Candidate<'a> = (&'a ApiFile, Option<String>, usize);
+    let compare = |(a, an, ai): &Candidate<'_>, (b, bn, bi): &Candidate<'_>| {
+        let primary = match sort_field {
+            "name" => an.cmp(bn),
+            "size" => a.size.cmp(&b.size),
+            _ => a.timestamp.cmp(&b.timestamp),
+        };
+        let primary = if descending {
+            primary.reverse()
+        } else {
+            primary
+        };
+        // Identity ties always ascend, and encounter order reproduces the
+        // former stable sort even if the input repeats an identical identity.
+        primary
+            .then_with(|| (a.folder_id, a.id).cmp(&(b.folder_id, b.id)))
+            .then_with(|| ai.cmp(bi))
+    };
+
+    // Partition at page boundaries, then order only the requested slice.
+    if start > 0 && start < total {
+        filtered.select_nth_unstable_by(start, compare);
+    }
+    let remaining = &mut filtered[start..];
+    let length = remaining.len().min(limit as usize);
+    if length < remaining.len() {
+        remaining.select_nth_unstable_by(length, compare);
+    }
+    let selected = &mut remaining[..length];
+    selected.sort_unstable_by(compare);
 
     let fields: Option<Vec<String>> = query.fields.as_ref().map(|fields| {
         fields
@@ -746,18 +771,16 @@ async fn api_list_files(
             .map(|field| field.trim().to_string())
             .collect()
     });
-    let data: Vec<serde_json::Value> = filtered
+    let data: Vec<serde_json::Value> = selected
         .iter()
-        .skip(start)
-        .take(limit as usize)
-        .map(|file| project_file(file, fields.as_deref()))
+        .map(|(file, _, _)| project_file(file, fields.as_deref()))
         .collect();
 
     account_response(
         &account,
         HttpResponse::Ok().json(FilesResponse {
-            files: data.clone(),
-            data,
+            files: &data,
+            data: &data,
             page,
             limit,
             total,
@@ -1374,8 +1397,8 @@ async fn api_search_files(
         Ok(listing) => listing,
         Err(error) => return catalog_error(error),
     };
-    let matching: Vec<ApiFile> = files
-        .into_iter()
+    let matching: Vec<&ApiFile> = files
+        .iter()
         .filter(|file| file.name.to_lowercase().contains(&search))
         .collect();
 
@@ -2319,7 +2342,7 @@ async fn api_storage_stats(
         total_file_count += file_count;
         folder_stats.push(FolderStat {
             id: folder.id,
-            name: folder.name,
+            name: api_catalog::display_from_alias(&folder.name),
             file_count,
             size_bytes,
         });
@@ -2455,7 +2478,7 @@ async fn api_empty_folders(
         .filter_map(|(folder, _)| {
             folder.id.map(|id| FolderMetadata {
                 id,
-                name: folder.name,
+                name: api_catalog::display_from_alias(&folder.name),
                 parent_id: None,
                 username: None,
                 is_public: false,

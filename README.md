@@ -55,7 +55,7 @@ Telegram Drive turns Telegram's familiar file storage into a focused, desktop-st
 
 ## Download and install
 
-[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. This source tree targets desktop **4.7.2** and may be ahead of the published installers. Android / Google TV **4.1.3** ships separately.
+[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. This source tree targets desktop **5.0.0** and may be ahead of the published installers. Android / Google TV **4.1.3** ships separately.
 
 | Platform | Download | Notes |
 | --- | --- | --- |
@@ -322,7 +322,7 @@ Do not expose these ports to a LAN or the internet. See the [REST API endpoint r
 | [Security Policy](SECURITY.md) | Private vulnerability reporting, redaction guidance, and responsible testing boundaries |
 | [Folder Sync guide](SYNC_GUIDE.md) | Sync safety model, limits, conflict resolution, and integration behavior |
 | [WebDAV guide](WEBDAV_GUIDE.md) | Setup instructions for macOS, Windows, and Linux clients |
-| [Desktop command line](cli/README.md) | Build the optional `td` client and connect it to the desktop REST API |
+| [Desktop command line](REST_API_Documentation.md#local-command-line-client) | Build the optional `td` client and connect it to the desktop REST API |
 | [REST API reference](REST_API_Documentation.md) | Authentication, endpoints, request examples, and error responses |
 | [Linux packaging guide](Docs/LINUX_PACKAGING.md) | Linux formats, Arch installation, rendering safe mode, diagnostics, and release safeguards |
 | [Linux/Arch implementation plan](Docs/LINUX_ARCH_IMPLEMENTATION_PLAN.md) | Design decisions, compatibility rules, release gates, acceptance matrix, and rollback |
@@ -337,6 +337,7 @@ Do not expose these ports to a LAN or the internet. See the [REST API endpoint r
 | [Supporter backup and recovery](SUPPORTER_BACKUP_RECOVERY.md) | D1 backup provisioning, restore drills, and production recovery |
 | [Android and Google TV release runbook](Docs/ANDROID_SIDELOAD_RELEASE.md) | Signing, packaging, acceptance, and sideload-release checks |
 | [Desktop code signing](Docs/CODE_SIGNING.md) | macOS notarization and Windows Authenticode settings, and first-signed-release acceptance |
+| [Desktop 5.0.0 acceptance](Docs/RELEASE_ACCEPTANCE_5.0.0.md) | Installation, upgrade, recovery and release checks for each package |
 
 ## Build from source
 

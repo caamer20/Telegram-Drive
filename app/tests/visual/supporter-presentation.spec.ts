@@ -38,6 +38,26 @@ for (const locale of ['en', 'de', 'ar', 'ja', 'hi']) {
   });
 }
 
+test('weekly dialog keeps forward and reverse Tab on its buttons without activating one', async ({ page }) => {
+  await page.goto('/?a11y-fixture=supporter&locale=en');
+  const dialog = page.getByRole('dialog');
+  const close = dialog.getByRole('button', { name: 'Close supporter offer' });
+  const later = dialog.getByRole('button', { name: 'Not now' });
+  const details = dialog.getByRole('button', { name: 'See supporter details' });
+  await expect(later).toBeFocused();
+  for (const target of [details, close, later]) {
+    await page.keyboard.press('Tab');
+    await expect(target).toBeFocused();
+  }
+  for (const target of [close, details, later]) {
+    await page.keyboard.press('Shift+Tab');
+    await expect(target).toBeFocused();
+  }
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#desktop-supporter-section')).toBeHidden();
+});
+
 test('weekly link opens and focuses the existing desktop license section', async ({ page }) => {
   await page.goto('/?a11y-fixture=supporter');
   await page.getByRole('button', { name: 'See supporter details' }).click();

@@ -190,6 +190,89 @@ test('paging uses the last examined message even on empty pages, and refresh rep
     .toEqual([['101', null], ['101', 50], ['101', null], ['101', null]]);
 });
 
+test('Find on next page carries the filter once without crawling, changing Files, or opening any site', async ({ page }) => {
+  const hits: string[] = [];
+  await page.route(/^https:\/\/(walks|maps)\.example\//, route => {
+    hits.push(route.request().url());
+    return route.abort();
+  });
+  const links = await saved(page, [
+    { items: [map], nextBeforeId: 41 },
+    { items: [{ ...guide, messageId: 40 }, map], nextBeforeId: 39 },
+    { items: [], nextBeforeId: 32 },
+    { items: [{ ...map, messageId: 31 }], nextBeforeId: null },
+    { items: [], nextBeforeId: 32 },
+  ]);
+  await page.locator('[data-file-search]').fill('Holiday');
+  await links.click();
+  const next = page.getByRole('button', { name: 'Find on next page', exact: true });
+  const filter = page.getByRole('searchbox', { name: 'Filter this page' });
+  await expect(filter).toBeEnabled();
+  await expect(next).toHaveCount(0);
+  await filter.fill('Coastal');
+  await expect(page.getByText('No matching links on this page')).toBeVisible();
+  await next.click();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: guide.title })).toBeVisible();
+  await expect(filter).toHaveValue('Coastal');
+  expect(await nativeCalls(page, command)).toHaveLength(2);
+  await page.getByRole('article').getByRole('button', { name: 'Open' }).click();
+  await expect(page.getByRole('dialog')).toContainText(guide.url);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await next.click();
+  await expect(page.getByText('No matching links on this page')).toBeVisible();
+  await expect(filter).toHaveValue('Coastal');
+  await expect(next).toBeEnabled();
+  expect(await nativeCalls(page, command)).toHaveLength(3);
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByText(map.title)).toBeVisible();
+  await expect(filter).toHaveValue('');
+  await filter.fill('trail');
+  await expect(next).toHaveCount(0);
+  await page.getByRole('button', { name: 'Previous', exact: true }).click();
+  await expect(filter).toHaveValue('');
+  await page.getByRole('tab', { name: 'Files', exact: true }).click();
+  await expect(page.locator('[data-file-search]')).toHaveValue('Holiday');
+  expect((await nativeCalls(page, command)).map(({ args }) => args.beforeId)).toEqual([null, 41, 39, 32, 39]);
+  expect(await nativeCalls(page, 'plugin:opener|open_url')).toHaveLength(0);
+  expect(hits).toEqual([]);
+});
+
+test('Find on next page stops at an invalid cursor or cooldown and drops the term across account changes', async ({ page }) => {
+  const links = await saved(page, [
+    { items: [map], nextBeforeId: 41 }, { items: [guide], nextBeforeId: 41 },
+    'TELEGRAM_COOLDOWN: private sentinel', { items: [map], nextBeforeId: 37 },
+    'hold', { items: [map], nextBeforeId: null },
+  ]);
+  await links.click();
+  const filter = page.getByRole('searchbox', { name: 'Filter this page' });
+  const find = page.getByRole('button', { name: 'Find on next page', exact: true });
+  await filter.fill('Coastal');
+  await find.click();
+  await expect(page.getByRole('alert')).toContainText('Couldn’t load saved links');
+  await expect(find).toHaveCount(0);
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Telegram');
+  await expect(page.getByText(/private sentinel/)).toHaveCount(0);
+  expect(await nativeCalls(page, command)).toHaveLength(3);
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(filter).toHaveValue('');
+  await filter.fill('Coastal');
+  await find.click();
+  await expect.poll(async () => (await nativeCalls(page, command)).length).toBe(5);
+  await page.evaluate(() => {
+    (window as any).__desktopTest.owner = '202';
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByText('Work saved photo.jpg')).toBeVisible();
+  await links.click();
+  await expect(filter).toHaveValue('');
+  await page.evaluate(guide => (window as any).__desktopTest.releaseLinks({ items: [guide], nextBeforeId: null }), guide);
+  await expect(page.getByText(map.title)).toBeVisible();
+  await expect(page.getByText(guide.title)).toHaveCount(0);
+  expect((await nativeCalls(page, command)).map(({ args }) => args.beforeId)).toEqual([null, 41, 41, 41, 37, null]);
+});
+
 test('private errors and rejected destinations stay out of Links and never launch external requests', async ({ page }) => {
   const links = await saved(page, [
     'SAVED_LINKS_OFFLINE', 'TELEGRAM_COOLDOWN: private sentinel',

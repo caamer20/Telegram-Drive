@@ -1,3 +1,4 @@
+import { openFromButton } from '../shared/dialogTrigger';
 import { LocalizationArraysBrowserFixture } from './LocalizationArraysBrowserFixture';
 import {RuntimeCopyBrowserFixture} from './RuntimeCopyBrowserFixture';
 import { SupporterBrowserFixture } from './SupporterBrowserFixture';
@@ -54,7 +55,7 @@ export default function AccessibilityFixtures() {
       <h1>TV navigation fixture</h1>
       <input aria-label="Edge number" type="number" defaultValue={1} className="quiet-control absolute end-3 top-0 w-28 px-3 py-1" />
       <input aria-label="Fixed edge number" type="number" defaultValue={1} className="quiet-control fixed end-36 top-0 w-28 px-3 py-1" />
-      <button type="button" onClick={()=>setSettingsOpen(true)} className="quiet-control my-3 px-3 py-2">Open settings</button>
+      <button type="button" onClick={openFromButton(() => setSettingsOpen(true))} className="quiet-control my-3 px-3 py-2">Open settings</button>
       <div className="mb-4 flex gap-4">
         <label>Text input<input aria-label="Text input" defaultValue="abc" className="quiet-control block px-3 py-2" /></label>
         <label>Number input<input aria-label="Number input" type="number" defaultValue={1} className="quiet-control block px-3 py-2" /></label>
@@ -124,7 +125,6 @@ export default function AccessibilityFixtures() {
       <FileExplorer
         files={[file]}
         loading={false}
-        error={null}
         viewMode="grid"
         selectedIds={[]}
         activeFolderId={folder.id}

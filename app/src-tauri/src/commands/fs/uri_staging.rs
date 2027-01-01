@@ -383,8 +383,7 @@ impl ProgressReader {
         }
     }
 
-    /// Open `path` counting into `counter`, which survives a restart of the
-    /// same upload so progress is reported continuously.
+    /// Open `path` counting into this upload attempt's progress counter.
     pub(crate) async fn with_counter(
         path: &str,
         counter: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -442,48 +441,80 @@ pub(crate) fn spawn_upload_progress(
         return None;
     }
     let app = app.clone();
-    let transfer_id = transfer_id.to_string();
-    Some(AbortOnDrop(tokio::spawn(async move {
-        let mut last_bytes = 0u64;
-        let mut last_time = std::time::Instant::now();
-        let mut idle_reported = false;
+    Some(watch_upload_progress(
+        cancelled,
+        transfer_id,
+        total_bytes,
+        counter,
+        move |payload| {
+            let _ = app.emit("upload-progress", payload);
+        },
+    ))
+}
+
+/// Telegram accepts several parts in flight. A reader can fill those slots in
+/// one tick, then wait for replies. Keep byte updates responsive and measure
+/// speed separately, including the quiet time between batches.
+pub(super) fn watch_upload_progress(
+    cancelled: Arc<tokio::sync::RwLock<HashSet<String>>>,
+    transfer_id: &str,
+    total_bytes: u64,
+    counter: Arc<std::sync::atomic::AtomicU64>,
+    emit: impl Fn(ProgressPayload) + Send + 'static,
+) -> AbortOnDrop {
+    use std::time::{Duration, Instant};
+
+    let transfer_id = transfer_id.to_owned();
+    AbortOnDrop(tokio::spawn(async move {
+        let mut window_start = Instant::now();
+        let mut window_bytes = 0;
+        let mut last_advance = window_start;
+        let mut last_report = None;
+        let mut speed = 0;
+
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if cancelled.read().await.contains(&transfer_id) {
+                break;
+            }
             let current = counter.load(std::sync::atomic::Ordering::Relaxed);
-            let now = std::time::Instant::now();
-            // While nothing moves (waiting on Telegram, or finished reading)
-            // one report of zero speed is enough.
-            if current != last_bytes || !idle_reported {
-                let elapsed = now.duration_since(last_time).as_secs_f64();
-                let speed = if elapsed > 0.0 {
-                    (current.saturating_sub(last_bytes) as f64 / elapsed) as u64
-                } else {
+            let now = Instant::now();
+            if last_report.is_none_or(|(bytes, _)| current != bytes) {
+                last_advance = now;
+            }
+            // Count an empty window towards the next burst's elapsed time.
+            // A longer stall clears the rate even without another byte update.
+            let elapsed = now.duration_since(window_start);
+            let stalled = now.duration_since(last_advance) >= Duration::from_secs(2);
+            if stalled || (elapsed >= Duration::from_secs(1) && current > window_bytes) {
+                speed = if stalled {
                     0
+                } else {
+                    ((current - window_bytes) as f64 / elapsed.as_secs_f64()) as u64
                 };
+                window_start = now;
+                window_bytes = current;
+            }
+            if last_report != Some((current, speed)) {
                 let percent = if total_bytes == 0 {
                     0
                 } else {
                     ((current as f64 / total_bytes as f64) * 100.0).min(99.0) as u8
                 };
-                let _ = app.emit(
-                    "upload-progress",
-                    ProgressPayload {
-                        id: transfer_id.clone(),
-                        percent,
-                        uploaded_bytes: current.min(total_bytes),
-                        total_bytes,
-                        speed_bytes_per_sec: speed,
-                    },
-                );
-                idle_reported = current == last_bytes;
+                emit(ProgressPayload {
+                    id: transfer_id.clone(),
+                    percent,
+                    uploaded_bytes: current.min(total_bytes),
+                    total_bytes,
+                    speed_bytes_per_sec: speed,
+                });
+                last_report = Some((current, speed));
             }
-            last_bytes = current;
-            last_time = now;
-            if cancelled.read().await.contains(&transfer_id) {
+            if stalled && current >= total_bytes {
                 break;
             }
         }
-    })))
+    }))
 }
 
 static UPLOAD_CANCELLATIONS: OnceLock<Mutex<HashMap<String, oneshot::Sender<()>>>> =

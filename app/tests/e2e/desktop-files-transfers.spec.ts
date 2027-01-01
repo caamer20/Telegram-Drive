@@ -124,6 +124,65 @@ test('a download waiting through cooldown can still be paused and resumed at que
   await expect(row).toContainText('Queued');
 });
 
+test('an upload awaiting publication stays below 100 percent in the row and collapsed total', async ({ page }) => {
+  await desktopFixture(page, { transfers: [
+    transfer('publishing', 'upload', 'uploading', { progress: 99, transferredBytes: 4096, totalBytes: 4096 }),
+  ] });
+  await ready(page);
+  const center = page.getByTestId('transfer-center');
+  const row = center.getByTestId('transfer-row-publishing');
+  await expect(row.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '99');
+  await expect(row).toContainText('99% complete');
+  await center.getByRole('button', { name: 'Close Transfers' }).click();
+  await expect(center.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '99');
+  await expect(center).toContainText('99% complete');
+  await page.evaluate(() => (window as any).__desktopTest.upsertTransfer('publishing', { status: 'completed', progress: 100 }));
+  await expect(center.getByRole('progressbar')).toHaveCount(0);
+  await center.getByRole('button', { name: 'Open Transfers' }).click();
+  await expect(row).toContainText('Completed');
+});
+
+test('desktop upload speed stays visible between rate samples and clears independently of downloads', async ({ page }) => {
+  const mb = 1024 * 1024;
+  await desktopFixture(page, { transfers: [
+    transfer('burst', 'upload', 'uploading', { progress: 25, transferredBytes: 4 * mb, totalBytes: 16 * mb, speedBytesPerSec: 2 * mb }),
+    transfer('steady', 'download', 'downloading', { progress: 50, transferredBytes: 8 * mb, totalBytes: 16 * mb, speedBytesPerSec: mb }),
+  ] });
+  await ready(page);
+  const center = page.getByTestId('transfer-center');
+  const header = center.locator('header').first();
+  const upload = center.getByTestId('transfer-row-burst');
+  const update = (patch: Record<string, unknown>) =>
+    page.evaluate(patch => (window as any).__desktopTest.upsertTransfer('burst', patch), patch);
+
+  await expect(upload.getByText('2 MB/s', { exact: true })).toBeVisible();
+  await expect(header.getByText(/3 MB\/s/)).toBeVisible();
+  await update({ progress: 50, transferredBytes: 8 * mb, speedBytesPerSec: 2 * mb });
+  await expect(upload.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
+  await expect(upload.getByText('2 MB/s', { exact: true })).toBeVisible();
+  await expect(header.getByText(/3 MB\/s/)).toBeVisible();
+
+  await header.getByRole('button', { name: 'Close Transfers' }).click();
+  await expect(upload).toHaveCount(0);
+  await update({ progress: 75, transferredBytes: 12 * mb, speedBytesPerSec: 4 * mb });
+  await expect(header.getByText(/5 MB\/s/)).toBeVisible();
+  await header.getByRole('button', { name: 'Open Transfers' }).click();
+  await expect(upload.getByText('4 MB/s', { exact: true })).toBeVisible();
+
+  // The native sampler reports zero after sustained idle, then new throughput on recovery.
+  await update({ speedBytesPerSec: 0 });
+  await expect(upload.getByText(/\/s$/)).toHaveCount(0);
+  await expect(header.getByText(/1 MB\/s/)).toBeVisible();
+  await update({ progress: 87, transferredBytes: 14 * mb, speedBytesPerSec: 2 * mb });
+  await expect(upload.getByText('2 MB/s', { exact: true })).toBeVisible();
+  await expect(header.getByText(/3 MB\/s/)).toBeVisible();
+  await update({ status: 'completed', progress: 100, transferredBytes: 16 * mb, speedBytesPerSec: 0 });
+  await expect(upload).toContainText('Completed');
+  await expect(upload.getByText(/\/s$/)).toHaveCount(0);
+  await expect(header.getByText(/1 MB\/s/)).toBeVisible();
+  await expect(center.getByTestId('transfer-row-steady').getByText('1 MB/s', { exact: true })).toBeVisible();
+});
+
 test('desktop transfer controls preserve queue direction, per-file cancellation, retry and details', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await desktopFixture(page, { transfers: [
@@ -168,9 +227,13 @@ test('desktop transfer controls preserve queue direction, per-file cancellation,
   }));
   await expect(upload).toContainText('Cancelled');
   await center.getByRole('region', { name: 'Uploads', exact: true }).getByRole('button', { name: 'Clear', exact: true }).click();
+  await expect(upload).toBeVisible();
+  await page.getByRole('dialog', { name: 'Clear upload records?' }).getByRole('button', { name: 'Clear records' }).click();
   await expect(upload).toHaveCount(0);
   await expect(download).toBeVisible();
-  expect((await nativeCalls(page, 'cmd_transfer_clear_terminal')).at(-1)?.args).toEqual({ direction: 'upload', includeFailedAndCancelled: true, ownerId: '101' });
+  expect((await nativeCalls(page, 'cmd_transfer_clear_terminal')).at(-1)?.args).toEqual({
+    direction: 'upload', includeFailedAndCancelled: true, ownerId: '101', approvedRecords: [['active-upload','cancelled']],
+  });
 });
 
 test('the folder header grows only for visible selection actions and existing view, sort, search and picker actions work', async ({ page }) => {
