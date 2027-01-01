@@ -46,7 +46,8 @@ async function normalLaunch(exe, version, firstRun, settled) {
     // The Windows desktop edition includes the .NET Framework UI Automation assemblies.
     driver = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File',
       path.join(__dirname, 'smoke-windows-ui.ps1'), '-ApplicationId', String(pid),
-      '-Phase', firstRun ? 'first' : settled ? 'restart' : 'upgrade'],
+      '-Phase', firstRun ? 'first' : settled ? 'restart' : 'upgrade',
+      ...(['4.6.0', '4.7.0'].includes(version) ? ['-Historical'] : [])],
       { env, stdio: ['ignore', 'inherit', 'inherit'] });
     const code = await new Promise((resolve, reject) => {
       driver.once('error', reject);

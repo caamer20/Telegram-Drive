@@ -120,3 +120,25 @@ test('returning to the original app after an interrupted update discards the aba
   expect(await nativeCalls(page, 'plugin:updater|install')).toHaveLength(0);
   expect(await nativeCalls(page, 'cmd_begin_supporter_checkout')).toHaveLength(0);
 });
+
+test('dismissing an update during setup keeps the theme and keyboard help usable without installing', async ({ page }) => {
+  await desktopFixture(page, {
+    signedOut: true, update: true, settings: { crashReportingConsentSeen: false, autoUpdate: true },
+  });
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('No thanks').click();
+  await expect(button('Update & Restart')).toBeVisible({ timeout: 15_000 });
+  await button('Close').focus();
+  await page.keyboard.press('Enter');
+  await expect(button('Update & Restart')).toHaveCount(0);
+  await button('Switch to Light Mode').click();
+  await expect(button('Switch to Dark Mode')).toBeVisible();
+  await button('How do I get my API credentials?').focus();
+  await page.keyboard.press('Enter');
+  await button('Close help').click();
+  await expect(button('Switch to Dark Mode')).toBeVisible();
+  for (const command of ['plugin:updater|download', 'plugin:updater|install', 'plugin:process|restart']) {
+    expect(await nativeCalls(page, command)).toHaveLength(0);
+  }
+});

@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][int]$ApplicationId,
-  [Parameter(Mandatory)][ValidateSet('first', 'upgrade', 'restart')][string]$Phase
+  [Parameter(Mandatory)][ValidateSet('first', 'upgrade', 'restart')][string]$Phase,
+  [switch]$Historical
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or [IntPtr]::Size -ne 8) {
@@ -77,16 +78,18 @@ if ($handle -eq [IntPtr]::Zero) { throw 'No visible application window.' }
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
 $buttons = [Windows.Automation.PropertyCondition]::new(
   [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-function Find-InstalledButton([string]$Pattern) {
+function Find-InstalledButton([string]$Pattern, [switch]$All) {
   $elements = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)
   foreach ($item in $elements) {
     try {
-      if ($item.Current.Name -match $Pattern -and $item.Current.IsEnabled) { return $item }
+      if ($item.Current.Name -match $Pattern -and $item.Current.IsEnabled) {
+        if (!$All) { return $item }
+        $item
+      }
     } catch [Windows.Automation.ElementNotAvailableException] { continue }
   }
 }
-function Wait-InstalledButton([string]$Pattern, [switch]$Gone) {
-  $until = [DateTime]::UtcNow.AddSeconds(15)
+function Wait-InstalledButton([string]$Pattern, [switch]$Gone, [DateTime]$Until = [DateTime]::UtcNow.AddSeconds(15)) {
   do {
     $item = Find-InstalledButton $Pattern
     if ($Gone -and $null -eq $item) { return }
@@ -99,6 +102,24 @@ function Wait-InstalledButton([string]$Pattern, [switch]$Gone) {
 function Invoke-InstalledClick($Button) {
   $point = $Button.GetClickablePoint()
   [InstalledWindow]::Click($handle, [int]$point.X, [int]$point.Y)
+}
+# Historical installers can discover a newer stable release during setup.
+# Dismiss only the verified banner. Never invoke the update action.
+function Close-HistoricalBanner([DateTime]$Until) {
+  $updateAction = '^Update & Restart$'
+  if (!$Historical -or !(Find-InstalledButton $updateAction)) { return $false }
+  $dismiss = @(Find-InstalledButton '^Close$' -All)
+  if ($dismiss.Count -ne 1) { throw 'Cannot identify a unique updater close button.' }
+  Write-Host '[windows-interaction] dismiss historical updater banner'
+  $dismiss[0].SetFocus()
+  Start-Sleep -Milliseconds 200
+  if (![Windows.Automation.Automation]::Compare($dismiss[0], [Windows.Automation.AutomationElement]::FocusedElement)) {
+    throw 'Updater close did not receive keyboard focus.'
+  }
+  [InstalledWindow]::Enter($handle)
+  Wait-InstalledButton $updateAction -Gone -Until $Until
+  Wait-InstalledButton '^Close$' -Gone -Until $Until
+  return $true
 }
 $theme = '^Switch to (Light|Dark) Mode$'
 $consent = '^No thanks$'
@@ -121,9 +142,27 @@ if ($Phase -eq 'first') {
 }
 Write-Host '[windows-interaction] theme click'
 $toggle = Wait-InstalledButton $theme
+$themeDeadline = [DateTime]::UtcNow.AddSeconds(15)
+$dismissed = Close-HistoricalBanner $themeDeadline
+if ($dismissed) { $toggle = Wait-InstalledButton $theme -Until $themeDeadline }
+$original = '^' + [regex]::Escape($toggle.Current.Name) + '$'
 $opposite = if ($toggle.Current.Name -match 'Light') { '^Switch to Dark Mode$' } else { '^Switch to Light Mode$' }
 Invoke-InstalledClick $toggle
-$null = Wait-InstalledButton $opposite
+# A banner can arrive between finding the toggle and sending the mouse input.
+# Recover once, only with the banner present and the original label unchanged.
+if ($Historical -and !$dismissed) {
+  while ([DateTime]::UtcNow -lt $themeDeadline) {
+    if (Find-InstalledButton $opposite) { break }
+    if ((Find-InstalledButton $original) -and (Close-HistoricalBanner $themeDeadline)) {
+      if (!(Find-InstalledButton $opposite)) {
+        Invoke-InstalledClick (Wait-InstalledButton $original -Until $themeDeadline)
+      }
+      break
+    }
+    Start-Sleep -Milliseconds 150
+  }
+}
+$null = Wait-InstalledButton $opposite -Until $themeDeadline
 Write-Host '[windows-interaction] keyboard and help'
 $help = Wait-InstalledButton '^How do I get my API credentials\?$'
 $help.SetFocus()
