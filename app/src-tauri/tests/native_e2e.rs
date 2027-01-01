@@ -9141,8 +9141,16 @@ async fn webdav_inflight_folder_listing_cannot_publish_into_a_replacement_collec
     app.stop();
 }
 
+// On Intel macOS under Rosetta, the compressed 100k-row audit competes
+// with the 50k DAV listing. Schedule their independent processes separately
+// before fixture setup. Each keeps its original clock and validation counts.
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+static LARGE_CATALOG_RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn release_partial_catalog_serves_rest_and_dav_without_pruning_known_older_files() {
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    let _catalog = LARGE_CATALOG_RUN.lock().await;
     let fixture = Fixture::new();
     let mut app = Backend::start(&fixture.0);
     app.ok(json!({"command":"seed_account","owner":101}));
@@ -9515,6 +9523,8 @@ fn release_search_text_overflow_keeps_the_authenticated_fitting_prefix() {
 
 #[test]
 fn release_maximum_retained_audit_set_rechecks_every_id_within_one_hour() {
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    let _catalog = LARGE_CATALOG_RUN.blocking_lock();
     let fixture = Fixture::new();
     fixture.write("bound-large.json", json!({"highwater":49000,"rows":(1..=49000).map(|id|json!({"id":id,"name":format!("Large {id}")})).collect::<Vec<_>>()} ).to_string());
     fixture.write("bound-small.json", json!({"highwater":100,"rows":(1..=100).map(|id|json!({"id":id,"name":format!("Small {id}")})).collect::<Vec<_>>()} ).to_string());
