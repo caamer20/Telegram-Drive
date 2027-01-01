@@ -11,6 +11,9 @@ interface UseKeyboardShortcutsProps {
     onRename?: () => void;
     onShowShortcuts?: () => void;
     enabled?: boolean;
+    navigationOnly?: boolean;
+    onCycleSidebar?: () => void;
+    onCommands?: () => void;
 }
 
 export function useKeyboardShortcuts({
@@ -23,11 +26,37 @@ export function useKeyboardShortcuts({
     onShare,
     onRename,
     onShowShortcuts,
-    enabled = true
+    onCycleSidebar, onCommands,
+    navigationOnly, enabled = true
 }: UseKeyboardShortcutsProps) {
 
     const handleKeyDown = useCallback((e: KeyboardEvent) => {
-        if (!enabled || e.defaultPrevented) return;
+        if (e.defaultPrevented || e.isComposing) return;
+        if (document.querySelector('[data-file-menu-open]')) return;
+        const shortcut = e.key.toLowerCase() === 'b' ? onCycleSidebar : e.key.toLowerCase() === 'k' ? onCommands : undefined;
+        if (shortcut && e.ctrlKey !== e.metaKey && !e.shiftKey && !e.altKey && !e.repeat) {
+            if (!(e.target instanceof HTMLElement) || e.target.closest('input,textarea,select,[contenteditable],[role="textbox"],[role="combobox"]')
+                || document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"], #search-filter-panel')) return;
+            e.preventDefault();
+            shortcut();
+            return;
+        }
+        if (!enabled) return;
+        if (navigationOnly) {
+            if (!(e.target instanceof HTMLElement) || e.target.closest('select,textarea,[contenteditable]')) return;
+            if (e.target.closest('input')) {
+                if (e.key==='Escape' && e.target.matches('[data-file-search]')) e.target.blur();
+                return;
+            }
+            if (e.ctrlKey !== e.metaKey && e.key.toLowerCase()==='f' && !e.altKey && !e.shiftKey) {
+                e.preventDefault();
+                onSearch();
+            } else if (e.key==='?' || (e.key==='/' && e.shiftKey)) {
+                e.preventDefault();
+                onShowShortcuts?.();
+            }
+            return;
+        }
 
         // Don't trigger shortcuts when typing in inputs
         const target = e.target as HTMLElement;
@@ -106,7 +135,7 @@ export function useKeyboardShortcuts({
             onShare?.();
             return;
         }
-    }, [enabled, onSelectAll, onDelete, onEscape, onSearch, onEnter, onDownload, onShare, onRename, onShowShortcuts]);
+    }, [enabled, navigationOnly, onCycleSidebar, onCommands, onSelectAll, onDelete, onEscape, onSearch, onEnter, onDownload, onShare, onRename, onShowShortcuts]);
 
     useEffect(() => {
         window.addEventListener('keydown', handleKeyDown);

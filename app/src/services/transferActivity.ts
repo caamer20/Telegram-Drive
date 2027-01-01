@@ -3,6 +3,7 @@ import { version as appVersion } from '../../package.json';
 import { invoke } from '@tauri-apps/api/core';
 import type { DesktopTransferJob, TransferDirection, TransferKind, TransferStatus } from './desktopTransferEngine';
 import { safeTransferReason } from './transferError';
+import { isProtectedTransfer } from './transferAttention';
 
 export type TransferErrorCategory = 'network' | 'rate_limit' | 'unlock' | 'source_missing' | 'storage' | 'integrity' | 'account' | 'interrupted' | 'persistence' | 'cancelled' | 'other';
 export interface ActivityJob extends DesktopTransferJob {
@@ -27,10 +28,7 @@ interface TransferActivitySnapshot {
   legacy: LegacyTransfer[];
 }
 
-export const protectedActivityMetadata = (job: DesktopTransferJob): boolean =>
-  Boolean(job.protectionMode && job.protectionMode !== 'standard')
-  || Boolean(job.protectMetadata && job.protectionMode !== 'standard')
-  || ['waiting_for_unlock', 'encrypting', 'decrypting'].includes(job.status);
+export const protectedActivityMetadata = isProtectedTransfer;
 
 function projectActivityJob(job: ActivityJob): ActivityJob {
   const reason = safeTransferReason(job.reason);

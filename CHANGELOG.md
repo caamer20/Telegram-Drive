@@ -1,3 +1,39 @@
+## [5.0.0] - 2027-01-01
+
+### Your workspace
+
+- Saving settings now keeps the previous file intact until the new one is ready. Closing the settings store with a pending autosave no longer hangs. An interrupted write is less likely to reset your preferences or repeat the crash reporting prompt.
+- Click the sidebar divider to hide navigation. Click the grip at the edge to restore it. Use **Cmd+B** on macOS or **Ctrl+B** on Linux and Windows to cycle through Expanded, Compact and Hidden.
+- Open **Settings → Themes → Layout** to preview density, sidebar width and startup preferences. Recents remains the default. Choose Home to resume recent work, check transfers and arrange the sections you use most.
+- Preview a search before saving it as a smart folder. Relative dates update when you reopen it. In Gallery, jump between months, filter photos and videos and return to the same place after previewing a file.
+- Use **Cmd/Ctrl+K** to find a setting, switch views or act on a selected file. Help now offers tips for the current task and a tour you can replay.
+
+### Files, transfers and storage
+
+- When a view such as Recents hides a public channel or the previous folder is unavailable, choose an upload destination before sending files. File and URL upload menus identify public channels and show a username or channel ID so folders with the same name are easier to tell apart.
+- Protected transfers keep filenames out of live status messages and the first-file guide. Ordinary download notifications still offer **Show in folder**.
+- Upload speed now stays visible between short bursts of activity in the transfer row and the combined speed display. The estimate refreshes about once a second and clears when an upload stalls.
+- Upload progress stays below 100% until Telegram confirms publication. If you try to clear a transfer while cancellation is still in progress, the app keeps the whole selection. You can clear it again when cancellation finishes.
+- The first-file guide can reopen a downloaded file from Home. If the file is unavailable, the guide remains available to retry or dismiss.
+- Large file selections open the delete confirmation more quickly. Selecting a different file during deletion keeps the new selection and refreshes completed changes.
+- Cleared transfers stay cleared while the queue loads. Search can reuse recent library and folder results while they remain valid and fit in memory.
+- Gallery and Photos recognize BMP, HEIF and AVIF files consistently. Protection filters show when no files match.
+- Paused videos skip repeated progress saves when nothing changes. Proxy Settings and the toolbar share one live status check and ignore outdated replies.
+- Refresh checks for new files even after an earlier request was interrupted. Searches can retry folders that were temporarily unavailable while other searches were running.
+- The file list distinguishes loading, incomplete results and refresh errors from an empty folder. A refresh after uploading to Saved Messages can recover from an older scan that finished late.
+- Search beyond the current page in Saved Links, jump to a page in a PDF and return to search results after visiting a file’s folder.
+- Review transfer errors, sync conflicts and offline problems in Notifications. The transfer dock shows what is waiting. Before clearing failed or cancelled entries, review which entries will be removed.
+- Storage separates local usage from estimates for indexed files. You can inspect cleanup candidates before removing local copies.
+- Linux builds update the D-Bus library to address [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) and [RUSTSEC-2026-0752](https://github.com/z-galaxy/zbus/security/advisories/GHSA-jpqc-cvpm-8cx4).
+
+### Settings and lifetime access
+
+- Reopening this version after an interrupted update clears the abandoned release notice so a later manual upgrade cannot reuse it.
+- Open Settings from the gear or the More menu. Sidebar width, Hidden mode, density, startup view and Home sections stay on this device. If you sync settings, your choice of Expanded or Compact still syncs.
+- Use Tab and Shift+Tab in the PDF and video viewers, in the weekly supporter offer and between an active folder group and its Edit button. Closing a settings explanation or cancelling a confirmation returns focus to its opener.
+- Pressing Backspace on a toolbar button keeps the current view and selection in place.
+- All features remain free. The optional **$5.00 USD one-time lifetime license** removes sponsor ads on up to three supported devices. Existing supporters never need to buy again. When a known purchase needs verification or recovery, the banner leads to license settings without a new purchase prompt.
+
 ## [4.7.2] - 2026-12-22
 
 Telegram Drive 4.7.2 brings saved links, a refreshed desktop workspace and Windows stability improvements to users updating from 4.7.0 or earlier.

@@ -217,10 +217,13 @@ export async function desktopFixture(page: Page, options: {
             return bulk ? jobs : jobs[0];
           }
           if (command === 'cmd_transfer_clear_terminal') {
-            const removed = state.transfers.filter(job => job.ownerId === args.ownerId && job.direction === args.direction
-              && (job.status === 'completed' || (args.includeFailedAndCancelled && ['failed', 'cancelled'].includes(job.status))))
-              .map(job => job.id as string);
-            state.transfers = state.transfers.filter(job => !removed.includes(job.id));
+            if (state.owner !== args.ownerId) throw 'ACCOUNT_CHANGED';
+            const rows = state.transfers.filter(job => !job.persistencePending && job.ownerId === args.ownerId && job.direction === args.direction
+              && (job.status === 'completed' || (args.includeFailedAndCancelled && ['failed', 'cancelled'].includes(job.status))));
+            const approved = new Map(args.approvedRecords);
+            if (!rows.length || rows.length !== args.approvedRecords?.length || !rows.every(job => approved.get(job.id) === job.status)) throw 'TRANSFER_QUEUE_CHANGED';
+            const removed = rows.map(job => job.id as string);
+            state.transfers = state.transfers.filter(job => !rows.includes(job));
             removed.forEach(id => state.emit('transfer-removed', id));
             return removed;
           }

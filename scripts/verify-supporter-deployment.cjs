@@ -58,10 +58,19 @@ try {
   exact(backup.foreignKeys, []);
   requireTrue(backup.schemaVerified === true && backup.webhookColumnsVerified === true && receipt.after.schemaVerified === true);
   requireTrue(typeof backup.timeTravelBookmark === 'string' && backup.timeTravelBookmark.length > 0);
-  requireTrue(Object.keys(backup.sourceCounts).length > 0);
-  for (const value of Object.values(backup.sourceCounts)) requireTrue(Number.isSafeInteger(value) && value >= 0);
-  exact(Object.keys(backup.sourceCounts).sort(), Object.keys(backup.restoredCounts).sort());
-  for (const name of Object.keys(backup.sourceCounts)) exact(backup.sourceCounts[name], backup.restoredCounts[name]);
+  // The backup predates any pending migration. Matching partial inventories are insufficient.
+  const initialTables = ['checkout_claims', 'entitlements', 'entitlement_devices', 'activation_challenges', 'webhook_events'];
+  const tablesByRevision = {
+    '0001_initial.sql': initialTables,
+    '0002_webhook_recovery.sql': [...initialTables, 'payment_revocations'],
+  };
+  const tables = tablesByRevision[receipt.before.ledger.at(-1)].sort();
+  exact(Object.keys(backup.sourceCounts).sort(), tables);
+  exact(Object.keys(backup.restoredCounts).sort(), tables);
+  for (const name of tables) {
+    const count = backup.sourceCounts[name];
+    requireTrue(Number.isSafeInteger(count) && count >= 0 && backup.restoredCounts[name] === count);
+  }
   const deployment = receipt.deployment;
   requireTrue(deployment.keepVars === true && deployment.workersDev === true);
   requireTrue(typeof deployment.version === 'string' && deployment.version && deployment.previousVersion && deployment.version !== deployment.previousVersion);

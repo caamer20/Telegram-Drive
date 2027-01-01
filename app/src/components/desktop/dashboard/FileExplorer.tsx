@@ -1,5 +1,8 @@
+import { sanitizeDisplayName } from '../../../utils/displayName';
+import { desktopLayout } from '../../../services/desktopLayout';
+import { workspaceFileKey } from '../../../services/workspace';
 import { sourceFolder } from '../../../services/fileIdentity';
-import { useState, useMemo, useCallback, useEffect } from 'react';
+import { lazy, useState, useMemo, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { Plus, ArrowUpDown, ArrowUp, ArrowDown, FolderUp } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +10,7 @@ import { useSettings } from '../../../context/SettingsContext';
 import { FileCard } from './FileCard';
 import { EmptyState } from './EmptyState';
 import { TelegramFile, TelegramFolder } from '../../../types';
-import { ContextMenu } from './ContextMenu';
+import { LazyFeatureBoundary } from '../../shared/LazyFeatureBoundary';
 import { fileListColumns } from './FileListItem';
 import { Skeleton } from '../../ui';
 import { quietMetrics } from '../../../design/contracts';
@@ -15,6 +18,7 @@ import { quietMetrics } from '../../../design/contracts';
 export type SortField = 'name' | 'size' | 'date';
 export type SortDirection = 'asc' | 'desc';
 
+const ContextMenu = lazy(() => import('./ContextMenu').then(module => ({default:module.ContextMenu})));
 const GRID_GAP = quietMetrics.fileGrid.gap;
 const MIN_CARD_WIDTH = quietMetrics.fileGrid.minimumCardWidth;
 const MIN_CARD_HEIGHT = quietMetrics.fileGrid.minimumCardHeight;
@@ -25,7 +29,6 @@ interface FileExplorerProps {
     files: TelegramFile[];
     loading: boolean;
     showEmptyFolder?: boolean;
-    error: Error | null;
     viewMode: 'grid' | 'list';
     selectedIds: number[];
     activeFolderId: number | null;
@@ -49,6 +52,9 @@ interface FileExplorerProps {
     onTogglePinned?: (file: TelegramFile) => void;
     syncProgress?: { active: boolean; count: number };
     selectionDisabled?: boolean;
+    onShowInFolder?: (file:TelegramFile)=>void;
+    focusFile?: {key:string; offset?:number};
+    onFocused?: () => void;
 }
 
 
@@ -70,34 +76,48 @@ function useGridWidth(container: HTMLDivElement | null) {
 }
 
 export function FileExplorer({
-    files, loading, showEmptyFolder = true, error, viewMode, selectedIds, activeFolderId,
+    files, loading, showEmptyFolder = true, viewMode, selectedIds, activeFolderId,
     onFileClick, onDelete, onDownload, onPreview, onManualUpload, onFolderUpload, showFolderUpload, onToggleSelection, onShare, onRename, onFileMove,
-    folders, cardScale, sortField, sortDirection, onSortChange, onToggleFavorite, onTogglePinned, syncProgress, selectionDisabled = false
+    folders, cardScale, sortField, sortDirection, onSortChange, onToggleFavorite, onTogglePinned, syncProgress, selectionDisabled = false, onShowInFolder, focusFile, onFocused
 }: FileExplorerProps) {
-    const [contextMenu, setContextMenu] = useState<{ x: number; y: number; file: TelegramFile } | null>(null);
+    const [contextMenu, setContextMenu] = useState<{ x: number; y: number; file: TelegramFile; trigger: HTMLElement } | null>(null);
+    useLayoutEffect(() => {
+        if (!contextMenu) return;
+        const escape = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            event.preventDefault();
+            setContextMenu(null);
+            if (contextMenu.trigger.isConnected) contextMenu.trigger.focus({preventScroll:true});
+        };
+        document.addEventListener('keydown',escape,true);
+        return () => document.removeEventListener('keydown',escape,true);
+    },[contextMenu]);
     const { t } = useTranslation();
     const { settings } = useSettings();
 
     const [container, setContainer] = useState<HTMLDivElement | null>(null);
     const containerWidth = useGridWidth(container);
     const grid = viewMode === 'grid';
-    const baseColumns = Math.min(6, Math.round((containerWidth + GRID_GAP) / 250));
+    const { density } = desktopLayout(settings.layoutV1);
+    const gap = grid ? density === 'compact' ? 8 : density === 'comfortable' ? 18 : GRID_GAP : 0;
+    const baseColumns = Math.min(6, Math.round((containerWidth + gap) / 250));
 
     // Scale columns by cardScale: higher scale = fewer columns = larger cards.
     // Keep a compact protected footprint so 50–75% zoom can add columns while
     // long names, metadata, thumbnails, and actions remain clipped per card.
     const desiredColumns = Math.max(1, Math.round(baseColumns / cardScale));
-    const safeColumns = Math.max(1, Math.floor((containerWidth + GRID_GAP) / (MIN_CARD_WIDTH + GRID_GAP)));
+    const safeColumns = Math.max(1, Math.floor((containerWidth + gap) / (MIN_CARD_WIDTH + gap)));
     const columns = grid ? Math.min(desiredColumns, safeColumns) : 1;
 
-    const cardWidth = (containerWidth - (GRID_GAP * (columns - 1))) / columns;
-    const rowHeight = grid ? Math.max(MIN_CARD_HEIGHT, cardWidth * 0.75) : LIST_ROW_HEIGHT;
+    const cardWidth = (containerWidth - (gap * (columns - 1))) / columns;
+    const height = density === 'compact' ? 46 : density === 'comfortable' ? 66 : LIST_ROW_HEIGHT;
+    const rowHeight = grid ? Math.max(MIN_CARD_HEIGHT, cardWidth * 0.75) : height;
 
     const handleContextMenu = useCallback((e: React.MouseEvent, file: TelegramFile) => {
         e.preventDefault();
         e.stopPropagation();
         const anchor = e.type === 'click' && e.detail === 0 ? e.currentTarget.getBoundingClientRect() : null;
-        setContextMenu({ x: anchor?.left ?? e.clientX, y: anchor?.bottom ?? e.clientY, file });
+        setContextMenu({ trigger:e.currentTarget as HTMLElement, x: anchor?.left ?? e.clientX, y: anchor?.bottom ?? e.clientY, file });
     }, []);
 
     // Drop stale actions (and any decrypted name) when a vault lock or
@@ -137,16 +157,41 @@ export function FileExplorer({
         getScrollElement: () => container,
         estimateSize: useCallback(() => rowHeight, [rowHeight]),
         overscan: grid ? 2 : 5,
-        gap: grid ? GRID_GAP : 0,
+        gap,
     });
 
-    useEffect(() => {
-        virtualizer.scrollToOffset(0);
-    }, [activeFolderId, virtualizer]);
+    const previous = useRef({folder:activeFolderId, columns, stride:rowHeight+gap, files:sortedFiles});
+    useLayoutEffect(() => {
+        const old = previous.current;
+        previous.current = {folder:activeFolderId,columns,stride:rowHeight+gap,files:sortedFiles};
+        if (!container) return;
+        if (old.folder !== activeFolderId) virtualizer.scrollToOffset(0);
+        if (old.columns !== columns || old.stride !== rowHeight + gap) {
+            const first = old.files[Math.floor(container.scrollTop / old.stride) * old.columns];
+            virtualizer.measure();
+            if (first && old.folder === activeFolderId) {
+                const index = sortedFiles.findIndex(item => workspaceFileKey(item) === workspaceFileKey(first));
+                if (index >= 0) virtualizer.scrollToIndex(Math.floor(index / columns), {align:'start'});
+            }
+        }
+    }, [activeFolderId, columns, rowHeight, gap, sortedFiles, container, virtualizer]);
 
-    useEffect(() => {
-        virtualizer.measure();
-    }, [columns, rowHeight, grid, virtualizer]);
+    useLayoutEffect(() => {
+        if (!container || !focusFile || !sortedFiles.length) return;
+        const index = sortedFiles.findIndex(file => workspaceFileKey(file) === focusFile.key);
+        if(index < 0) return;
+        if (focusFile.offset !== undefined) virtualizer.scrollToOffset(focusFile.offset);
+        virtualizer.scrollToIndex(Math.floor(index/columns), {align:'auto'});
+        let frame = 0;
+        const focus = () => {
+            const item = container.querySelector<HTMLElement>('[data-drive-file="'+focusFile.key+'"]');
+            if (item) {item.focus({preventScroll:true}); onFocused?.();}
+        };
+        const observer = new MutationObserver(focus);
+        observer.observe(container,{childList:true,subtree:true});
+        frame = requestAnimationFrame(focus);
+        return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+    },[container,focusFile,sortedFiles,columns,virtualizer,onFocused]);
 
     const SortIcon = ({ field }: { field: SortField }) => {
         if (sortField !== field) return <ArrowUpDown className="h-3 w-3 opacity-40" />;
@@ -155,7 +200,7 @@ export function FileExplorer({
             : <ArrowDown className="h-3 w-3 text-app-accent" />;
     };
 
-    if (loading || (!error && syncProgress?.active && files.length === 0)) {
+    if (loading) {
         return (
             <div className="custom-scrollbar flex-1 overflow-hidden p-3 lg:px-5" aria-label={t('common.loading')}>
                 {viewMode === 'grid' ? (
@@ -183,9 +228,6 @@ export function FileExplorer({
         );
     }
 
-    if (error) {
-        return <div className="flex flex-1 items-center justify-center p-3 text-ui text-app-danger">Error loading files</div>;
-    }
 
     if (files.length === 0) {
         if (!showEmptyFolder) return null;
@@ -199,7 +241,7 @@ export function FileExplorer({
     return (
         <div
             ref={setContainer}
-            data-testid="file-explorer"
+            data-testid="file-explorer" data-file-menu-open={contextMenu ? true : undefined}
             className="custom-scrollbar flex-1 overflow-auto px-3 py-4 lg:px-5"
         >
             {syncProgress?.active && syncProgress.count > 0 && (
@@ -230,7 +272,7 @@ export function FileExplorer({
                                 height: rowHeight,
                                 transform: `translateY(${virtualRow.start}px)`,
                                 gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-                                gap: GRID_GAP,
+                                gap,
                             }}
                         >
                             {items.slice(start, start + columns).map(file => {
@@ -254,6 +296,8 @@ export function FileExplorer({
                                     <FileCard
                                         key={`${file.folder_id ?? 'home'}:${file.id}`}
                                         grid={grid}
+                                        source={onShowInFolder ? (file.folder_id===null ? t('common.saved_messages')
+                                            : sanitizeDisplayName(folders?.find(folder=>folder.id===file.folder_id)?.name || t('v5.unavailable'))) : undefined}
                                         file={file}
                                         isSelected={selectedIds.includes(file.id)}
                                         onClick={e => onFileClick(e, file, sortedFiles)}
@@ -276,10 +320,11 @@ export function FileExplorer({
             </div>
 
             {contextMenu && (
-                <ContextMenu
+                <LazyFeatureBoundary nonModal><ContextMenu
                     x={contextMenu.x}
                     y={contextMenu.y}
                     file={contextMenu.file}
+                    onShowInFolder={onShowInFolder ? () => { onShowInFolder(contextMenu.file); setContextMenu(null); } : undefined}
                     onClose={() => setContextMenu(null)}
                     onDownload={() => {
                         onDownload(contextMenu.file);
@@ -310,7 +355,7 @@ export function FileExplorer({
                         setContextMenu(null);
                     } : undefined}
                     folders={folders}
-                    activeFolderId={activeFolderId}
+                    activeFolderId={selectionDisabled ? undefined : activeFolderId}
                     onToggleFavorite={onToggleFavorite ? () => {
                         onToggleFavorite(contextMenu.file);
                         setContextMenu(null);
@@ -319,7 +364,7 @@ export function FileExplorer({
                         onTogglePinned(contextMenu.file);
                         setContextMenu(null);
                     } : undefined}
-                />
+                /></LazyFeatureBoundary>
             )}
         </div>
     )

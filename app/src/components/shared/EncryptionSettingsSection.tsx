@@ -1,3 +1,4 @@
+import { openFromButton } from './dialogTrigger';
 import { SettingsRow, SettingsToggle } from './SettingsControls';
 import i18n from '../../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -302,7 +303,7 @@ function ImportRecoverySection({ encryption, vaultUnlocked }: { encryption: Retu
                         </>
                     )}
                     <button
-                        onClick={() => void handleImport()}
+                        onClick={openFromButton(() => void handleImport())}
                         disabled={importing || !importBundle || !importPassphrase || (needsVaultPassphrase && !vaultPassphrase)}
                         className="w-full py-1.5 rounded-md text-xs font-medium bg-telegram-primary/10 text-telegram-primary hover:bg-telegram-primary/20 transition disabled:opacity-50"
                     >
@@ -463,7 +464,7 @@ function VaultSettings({ encryption, vaultOnly }: { encryption: ReturnType<typeo
             <section className="grid gap-2 sm:grid-cols-3" aria-label={i18n.t('ui_copy.security_center')}>
                 <div className="rounded-lg border border-app-border-subtle bg-app-surface-sunken/25 p-3"><span className="text-[10px] font-semibold uppercase tracking-wider text-app-text-tertiary">{i18n.t('ui_copy.vault')}</span><p className={`mt-1 text-xs font-medium ${vaultUnlocked || vaultExists ? 'text-app-text' : 'text-app-text-secondary'}`}>{vaultUnlocked ? i18n.t('ui_copy.unlocked_session') : vaultExists ? i18n.t('settings.vault_locked') : i18n.t('ui_copy.not_configured')}</p></div>
                 <div className="rounded-lg border border-app-border-subtle bg-app-surface-sunken/25 p-3"><span className="text-[10px] font-semibold uppercase tracking-wider text-app-text-tertiary">{i18n.t('ui_copy.recovery')}</span><p className="mt-1 text-xs font-medium text-app-text">{drillCompleted ? i18n.t('ui_copy.recovery_verified') : i18n.t('ui_copy.action_required')}</p></div>
-                <button type="button" onClick={() => setShowTransparency(true)} className="rounded-lg border border-app-border-subtle bg-app-surface-sunken/25 p-3 text-start hover:border-app-accent/30"><span className="text-[10px] font-semibold uppercase tracking-wider text-app-text-tertiary">{i18n.t("workspace.protection")}</span><p className="mt-1 flex items-center gap-1 text-xs font-medium text-app-accent">{i18n.t('ui_copy.how_it_works')} <HelpCircle className="h-3.5 w-3.5" /></p></button>
+                <button type="button" onClick={openFromButton(() => setShowTransparency(true))} className="rounded-lg border border-app-border-subtle bg-app-surface-sunken/25 p-3 text-start hover:border-app-accent/30"><span className="text-[10px] font-semibold uppercase tracking-wider text-app-text-tertiary">{i18n.t("workspace.protection")}</span><p className="mt-1 flex items-center gap-1 text-xs font-medium text-app-accent">{i18n.t('ui_copy.how_it_works')} <HelpCircle className="h-3.5 w-3.5" /></p></button>
             </section>
 
             {encryption.capabilityState === 'loading' && (

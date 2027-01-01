@@ -29,7 +29,12 @@ export function PlaybackControls({ playback }: { playback: DesktopPlayback }) {
             </div>
             <div className="playback-control-group playback-actions">
                 <button type="button" className="viewer-control playback-action" disabled={!playback.historyAvailable} onClick={() => void playback.restart()} title={t('playback.restart_title')}><RotateCcw className="h-4 w-4" />{t('playback.restart')}</button>
-                <button type="button" className="viewer-control playback-action" disabled={!playback.historyAvailable || playback.completed} onClick={() => void playback.finish()}><Check className="h-4 w-4" />{t(playback.completed ? 'playback.finished' : 'playback.mark_finished')}</button>
+                {/* Native disabling at the end of a clip drops keyboard focus out of the dialog. */}
+                <button type="button" className="viewer-control playback-action aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                    disabled={!playback.historyAvailable} aria-disabled={playback.completed || undefined}
+                    onClick={() => { if (!playback.completed) void playback.finish(); }}>
+                    <Check className="h-4 w-4" />{t(playback.completed ? 'playback.finished' : 'playback.mark_finished')}
+                </button>
                 <button type="button" className="viewer-control playback-action" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}><ChevronDown className={`h-4 w-4 ${expanded ? 'rotate-180' : ''}`} />{t('playback.details')}</button>
             </div>
         </div>

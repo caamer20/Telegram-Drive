@@ -3,6 +3,7 @@ import { Heart, X } from 'lucide-react';
 import { useSupporter } from '../../../context/SupporterContext';
 import { openSponsorDestination, openSponsorLink } from '../../../services/sponsorLinks';
 import {
+  shouldOfferNewSupporterPurchase,
   shouldShowSponsorContent,
   sponsorAdCooldownRemaining,
 } from '../../../services/supporterVisibility';
@@ -158,6 +159,11 @@ export function DesktopAdBanner({ suppressed = false, onSupport, onManualDismiss
   }, []);
 
   if (!eligible || !visible) return null;
+  // The banner always opens license settings. Only invite a new purchase
+  // when that same screen would actually offer checkout.
+  const licenseLabel = shouldOfferNewSupporterPurchase(supporterStatus) && !supporterStatus.checkout_pending
+    ? i18n.t('supporter_license.purchase_action')
+    : i18n.t('supporter_license.title');
 
   return (
     <aside
@@ -217,9 +223,9 @@ export function DesktopAdBanner({ suppressed = false, onSupport, onManualDismiss
       </div>
 
       {onSupport && (
-        <button type="button" onClick={onSupport} className="flex w-full items-center justify-center gap-2 border-t border-app-border-subtle bg-app-selected/40 px-3 py-2.5 text-xs font-semibold text-app-accent hover:bg-app-selected" aria-label={i18n.t("supporter_license.purchase_action")}>
+        <button type="button" onClick={onSupport} className="flex w-full items-center justify-center gap-2 border-t border-app-border-subtle bg-app-selected/40 px-3 py-2.5 text-xs font-semibold text-app-accent hover:bg-app-selected" aria-label={licenseLabel}>
           <Heart className="h-3.5 w-3.5" aria-hidden="true" />
-          {i18n.t("supporter_license.purchase_action")}
+          {licenseLabel}
         </button>
       )}
 

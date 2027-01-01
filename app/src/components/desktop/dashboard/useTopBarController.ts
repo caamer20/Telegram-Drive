@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-
-interface ProxyStatus {
-  reachable: boolean;
-  latency_ms: number;
-}
+import { useProxyStatus } from './ProxyStatus';
 
 export function stopControlShortcuts(event: KeyboardEvent) {
-  if ((event.target as HTMLElement).closest('button, select, summary') && !event.metaKey && !event.ctrlKey && !event.altKey) event.stopPropagation();
+  const control = (event.target as HTMLElement).closest('button, select, summary');
+  if (!control || event.metaKey || event.ctrlKey || event.altKey) return;
+  // The toolbar owns the key. WebKit must not navigate back or delete a selected file.
+  if (event.key === 'Backspace' && !event.shiftKey && control.matches('button')) event.preventDefault();
+  event.stopPropagation();
 }
 
-export function useTopBarController(proxyEnabled: boolean, proxyLiveStateEnabled: boolean) {
-  const [proxyStatus, setProxyStatus] = useState<ProxyStatus | null>(null);
+export function useTopBarController() {
+  const proxyStatus = useProxyStatus();
   const [showMore, setShowMore] = useState(false);
   const [showViewOptions, setShowViewOptions] = useState(false);
   const [showSearchFilters, setShowSearchFilters] = useState(false);
@@ -36,23 +35,6 @@ export function useTopBarController(proxyEnabled: boolean, proxyLiveStateEnabled
       closeSearchFilters();
     }
   };
-
-  useEffect(() => {
-    if (!proxyEnabled || !proxyLiveStateEnabled) {
-      setProxyStatus(null);
-      return;
-    }
-    const checkProxy = async () => {
-      try {
-        setProxyStatus(await invoke<ProxyStatus>('cmd_get_proxy_status'));
-      } catch {
-        setProxyStatus({ reachable: false, latency_ms: -1 });
-      }
-    };
-    void checkProxy();
-    const interval = setInterval(checkProxy, 5000);
-    return () => clearInterval(interval);
-  }, [proxyEnabled, proxyLiveStateEnabled]);
 
   useEffect(() => {
     if (!showMore && !showViewOptions && !showSearchFilters) return;

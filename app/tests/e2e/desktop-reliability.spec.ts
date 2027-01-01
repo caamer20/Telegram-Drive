@@ -121,10 +121,53 @@ test('a busy account read retries, and an empty cache stays loading until its fo
   expect((await nativeCalls(page, 'cmd_workspace_account')).length).toBeGreaterThan(1);
   await page.getByRole('button', { name: 'Saved Messages', exact: true }).click();
   await expect(page.getByLabel('Loading...', { exact: true })).toBeVisible();
-  await expect(page.getByText('No files yet', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'This folder is empty' })).toHaveCount(0);
   await page.evaluate(() => (window as any).__desktopTest.releaseFiles());
   await expect(page.getByText('Holiday saved photo.jpg', { exact: true })).toBeVisible();
   await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toHaveCount(0);
+});
+
+test('Saved Messages shows loading instead of zero while a completed upload awaits its listing', async ({ page }) => {
+  await desktopFixture(page, { holdFiles: true, pickedUploadPaths: ['/synthetic/Receipt.txt'],
+    settings: { uploadProtectionPreference: 'standard', viewMode: 'grid' } });
+  await page.goto('/');
+  await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Saved Messages', exact: true }).click();
+  await expect(page.getByLabel('Loading...', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Upload', exact: true }).click();
+  const enqueue = () => nativeCalls(page, 'cmd_transfer_enqueue_many');
+  await expect.poll(async () => (await enqueue()).length).toBe(1);
+  const upload = (await enqueue())[0].args.requests[0];
+  expect(upload).toMatchObject({ filename: 'Receipt.txt', folderId: null, ownerId: '101' });
+  const reads = async () => (await nativeCalls(page, 'cmd_get_files'))
+    .filter(({ args }) => args.ownerId === '101' && args.folderId === null).length;
+  await expect.poll(reads).toBeGreaterThan(0);
+  const before = await reads();
+  await page.evaluate(id => (window as any).__desktopTest.completeTransfer(id, 77), upload.id);
+  await expect(page.getByTestId(`transfer-row-${upload.id}`)).toContainText('Completed');
+  await expect.poll(reads).toBeGreaterThan(before);
+  const toolbar = page.getByRole('region', { name: 'Files', exact: true });
+  await expect(toolbar.getByText('0 files', { exact: true })).toHaveCount(0);
+  await expect(toolbar.getByRole('status')).toHaveText('Loading...');
+  await expect(page.getByRole('heading', { name: 'This folder is empty' })).toHaveCount(0);
+  await page.evaluate(() => (window as any).__desktopTest.releaseFiles());
+  await expect(page.getByTestId('file-explorer').getByText('Receipt.txt', { exact: true })).toHaveCount(1);
+  await expect(toolbar.getByText('2 files', { exact: true })).toBeVisible();
+  await expect(toolbar.getByText('Loading...', { exact: true })).toHaveCount(0);
+  expect(await enqueue()).toHaveLength(1);
+});
+
+test('Saved Messages shows zero and the empty state after a completed empty listing', async ({ page }) => {
+  await desktopFixture(page, { holdFiles: true, emptySavedMessages: true, settings: { viewMode: 'list' } });
+  await page.goto('/');
+  await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Saved Messages', exact: true }).click();
+  const toolbar = page.getByRole('region', { name: 'Files', exact: true });
+  await expect(page.getByLabel('Loading...', { exact: true })).toBeVisible();
+  await expect(toolbar.getByRole('status')).toHaveText('Loading...');
+  await page.evaluate(() => (window as any).__desktopTest.releaseFiles());
+  await expect(page.getByRole('heading', { name: 'This folder is empty' })).toBeVisible();
+  await expect(toolbar.getByText('0 files', { exact: true })).toBeVisible();
 });
 
 test('a delayed old-account folder result cannot replace the new account files', async ({ page }) => {
@@ -287,6 +330,7 @@ test('an expired inventory verification failure is shown instead of certifying c
     state.emit('file-inventory-changed', { ownerId: '101', folderId: null });
   });
   await expect(page.getByText('Error loading files', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('region', { name: 'Files', exact: true }).getByText(/^\d+ files?$/)).toHaveCount(0);
   await expect(page.getByText('Holiday saved photo.jpg', { exact: true })).toHaveCount(0);
   await page.evaluate(() => {
     const state = (window as any).__desktopTest;

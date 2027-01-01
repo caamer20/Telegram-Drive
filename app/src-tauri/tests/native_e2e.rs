@@ -27,9 +27,13 @@ mod flood_wait;
 #[cfg(unix)]
 #[path = "native_e2e/integrations.rs"]
 mod integrations;
+#[path = "native_e2e/listing_snapshots.rs"]
+mod listing_snapshots;
 #[cfg(unix)]
 #[path = "native_e2e/local_staging.rs"]
 mod local_staging;
+#[path = "native_e2e/media_membership.rs"]
+mod media_membership;
 #[path = "native_e2e/media_policy.rs"]
 mod media_policy;
 #[cfg(unix)]
@@ -53,6 +57,10 @@ mod profiles;
 mod remote_upload;
 #[path = "native_e2e/saved_links.rs"]
 mod saved_links;
+#[path = "native_e2e/saved_upload.rs"]
+mod saved_upload;
+#[path = "native_e2e/search_continuity.rs"]
+mod search_continuity;
 #[path = "native_e2e/sync_paths.rs"]
 mod sync_paths;
 #[path = "native_e2e/sync_transactions.rs"]
@@ -4979,6 +4987,60 @@ async fn webdav_maps_remote_permissions_missing_files_and_transport_failures_to_
 }
 
 #[test]
+fn abandoned_inventory_refresh_does_not_satisfy_a_new_forced_read() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "abandoned.json",
+        json!({"historyGate":true,"highwater":1,"rows":[{"id":1,"name":"Existing.pdf"}]})
+            .to_string(),
+    );
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    app.ok(json!({"command":"inventory_waiter","owner":"101","source":"abandoned.json","poll":true,"finishWithoutWaiter":true}));
+    // Telegram has changed since reconciliation finished. There was no local mutation.
+    fixture.write(
+        "abandoned.json",
+        json!({"highwater":2,"rows":[{"id":1,"name":"Existing.pdf"},{"id":2,"name":"Remote.pdf"}]})
+            .to_string(),
+    );
+    let latest = app.ok(
+        json!({"command":"inventory_list","owner":"101","source":"abandoned.json","poll":true}),
+    );
+    assert_eq!(latest["rows"][0]["name"], "Remote.pdf");
+    assert_eq!(latest["historyCalls"], 2);
+    assert_eq!(latest["historyWalks"], 1);
+    app.stop();
+}
+
+#[test]
+fn abandoned_inventory_results_obey_the_same_retained_row_limit() {
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let source = json!({"historyGate":true,"highwater":34000,"rows":(1..=34000).map(|id| json!({"id":id,"name":"Item.pdf"})).collect::<Vec<_>>()}).to_string();
+    for folder in 1..=3 {
+        let path = format!("abandoned-{folder}.json");
+        fixture.write(&path, &source);
+        app.ok(json!({"command":"inventory_waiter","owner":"101","folder":folder,"source":path,"poll":true,"finishWithoutWaiter":true}));
+    }
+    // Reading the oldest folder must now fetch it again. The two more recent
+    // folders together still fit the 100,000-row and 1,000-batch budgets.
+    for (folder, retained) in [(1, false), (2, true), (3, true)] {
+        assert_eq!(
+            app.ok(json!({"command":"inventory_touch","owner":"101","folder":folder})),
+            retained,
+            "folder {folder}"
+        );
+    }
+    let fresh = app.ok(
+        json!({"command":"inventory_list","owner":"101","folder":1,"source":"abandoned-1.json"}),
+    );
+    assert_eq!(fresh["historyWalks"], 4);
+    assert_eq!(fresh["rows"].as_array().unwrap().len(), 34000);
+    app.stop();
+}
+
+#[test]
 fn completed_inventory_jobs_are_delivered_before_another_expired_audit_is_started() {
     let fixture = Fixture::new();
     fixture.write("completed.json",serde_json::to_vec(&json!({"highwater":1,"historyDelayMs":50,"rows":[{"id":1,"name":"Completed while nobody waited"}]})).unwrap());
@@ -5251,6 +5313,54 @@ fn cancellation_during_asset_lookup_is_registered_and_cannot_publish_a_later_res
     assert_eq!(
         std::fs::read(completed["path"].as_str().unwrap()).unwrap(),
         b"later source data"
+    );
+    app.stop();
+}
+
+#[test]
+fn storage_review_keeps_new_pins_and_active_work_when_clearing_one_category() {
+    let fixture = Fixture::new();
+    fixture.write("keep.bin", vec![1; 1024]);
+    fixture.write("clear.bin", vec![2; 1024]);
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let keep = app.ok(json!({"command":"asset_read","owner":"101","source":"keep.bin"}));
+    let clear = app.ok(json!({"command":"asset_read","owner":"101","source":"clear.bin","id":2}));
+    let keep = PathBuf::from(keep["path"].as_str().unwrap());
+    let clear = PathBuf::from(clear["path"].as_str().unwrap());
+    let abandoned = clear.with_extension("source");
+    std::fs::write(&abandoned, b"temporary source").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&abandoned)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(8 * 86400))
+        .unwrap();
+    let before = app.ok(json!({"command":"asset_status"}));
+    assert!(before["file_count"].as_u64().unwrap() >= 2);
+
+    // A pin and a real preview writer appear after the original measurement.
+    assert_eq!(app.ok(json!({"command":"asset_pin","owner":"101"})), true);
+    let lease = app.ok(json!({
+        "command":"native_preview_prepare","filename":"active.bin",
+        "size":1024,"limit":65536
+    }));
+    let partial = PathBuf::from(lease["partial"].as_str().unwrap());
+    std::fs::write(&partial, vec![3; 1024]).unwrap();
+    app.ok(json!({"command":"asset_clear","owner":"101","category":"staging"}));
+    assert!(!abandoned.exists());
+    assert!(keep.is_file() && clear.is_file() && partial.is_file());
+    let completed = app.ok(json!({"command":"native_preview_finish"}));
+    let completed = PathBuf::from(completed.as_str().unwrap());
+    assert_eq!(std::fs::read(completed).unwrap(), vec![3; 1024]);
+
+    app.ok(json!({"command":"asset_clear","owner":"101","category":"previews"}));
+    assert!(!clear.exists());
+    assert_eq!(std::fs::read(&keep).unwrap(), vec![1; 1024]);
+    assert!(keep.with_extension("pin").is_file());
+    assert_eq!(
+        std::fs::read(fixture.path("clear.bin")).unwrap(),
+        vec![2; 1024]
     );
     app.stop();
 }
@@ -6271,6 +6381,20 @@ fn local_search_date_window_is_frozen_across_pages_of_one_generation() {
     let first=app.ok(json!({"command":"search_runtime","owner":"101","folders":[42],"query":{"query":"Boundary","date":"7d","limit":1}}));
     assert_eq!(first["total"], 2);
     std::thread::sleep(Duration::from_secs(4));
+    // A freshly opened rule must use today's window even if the shared index is warm.
+    let reopened = app.ok(
+        json!({"command":"search_runtime","owner":"101","folders":[42],
+        "query":{"query":"Boundary","date":"7d","limit":1}}),
+    );
+    assert_eq!(reopened["total"], 0);
+    let resumed = app.ok(
+        json!({"command":"search_runtime","owner":"101","folders":[42],
+        "query":{"query":"Boundary","date":"7d","limit":1,"offset":0,"indexId":first["indexId"]}}),
+    );
+    assert_eq!(resumed["total"], 2);
+    assert_eq!(resumed["indexId"], first["indexId"]);
+    assert_eq!(resumed["files"][0]["id"], first["files"][0]["id"]);
+    // Reopening must not move the original query's date cut-off between pages.
     let next=app.ok(json!({"command":"search_runtime","owner":"101","folders":[42],"query":{"query":"Boundary","date":"7d","limit":1,"offset":1,"indexId":first["indexId"]}}));
     assert_eq!(next["total"], 2);
     assert_ne!(next["files"][0]["id"], first["files"][0]["id"]);
@@ -9017,8 +9141,16 @@ async fn webdav_inflight_folder_listing_cannot_publish_into_a_replacement_collec
     app.stop();
 }
 
+// On Intel macOS under Rosetta, the compressed 100k-row audit competes
+// with the 50k DAV listing. Schedule their independent processes separately
+// before fixture setup. Each keeps its original clock and validation counts.
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+static LARGE_CATALOG_RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn release_partial_catalog_serves_rest_and_dav_without_pruning_known_older_files() {
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    let _catalog = LARGE_CATALOG_RUN.lock().await;
     let fixture = Fixture::new();
     let mut app = Backend::start(&fixture.0);
     app.ok(json!({"command":"seed_account","owner":101}));
@@ -9391,6 +9523,8 @@ fn release_search_text_overflow_keeps_the_authenticated_fitting_prefix() {
 
 #[test]
 fn release_maximum_retained_audit_set_rechecks_every_id_within_one_hour() {
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    let _catalog = LARGE_CATALOG_RUN.blocking_lock();
     let fixture = Fixture::new();
     fixture.write("bound-large.json", json!({"highwater":49000,"rows":(1..=49000).map(|id|json!({"id":id,"name":format!("Large {id}")})).collect::<Vec<_>>()} ).to_string());
     fixture.write("bound-small.json", json!({"highwater":100,"rows":(1..=100).map(|id|json!({"id":id,"name":format!("Small {id}")})).collect::<Vec<_>>()} ).to_string());
@@ -12929,6 +13063,203 @@ fn retry_upload_fixture(id: &str, owner: &str, status: &str) -> Value {
         "error":"synthetic network failure","retryAt":1000,"networkRetries":5,"queuePosition":3,
         "revision":7,"createdAt":1,"updatedAt":2
     })
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_save_failure_during_a_write_preserves_the_last_good_file() {
+    let fixture = Fixture::new();
+    let original = br#"{"settings":{"language":"es","crashReportingConsentSeen":true},"extra":19}"#;
+    fixture.write("settings.json", original);
+    // Limit only the disposable backend. An oversized write will partially
+    // succeed, then return EFBIG, just as a full volume can interrupt a save.
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            r#"trap '' XFSZ && ulimit -f 1024 && exec "$@""#,
+            "driver",
+        ])
+        .arg(env!("CARGO_BIN_EXE_native-e2e-driver"));
+    let mut app = Backend::start_with(&fixture.0, command);
+    let reload = json!({"command":"fixture_settings_store","operation":"reload"});
+    let previous = app.ok(reload.clone());
+    assert_eq!(previous["language"], "es");
+    app.ok(json!({
+        "command":"fixture_settings_store","operation":"set",
+        "key":"settings","value":{"largePreference":"x".repeat(2 * 1024 * 1024)}
+    }));
+    app.failure(json!({"command":"fixture_settings_store","operation":"save"}));
+    app.stop();
+    assert!(
+        fixture.read("settings.json") == original,
+        "failed save damaged settings"
+    );
+    let mut app = Backend::start(&fixture.0);
+    assert_eq!(app.ok(reload), previous);
+    app.stop();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn settings_save_respects_read_only_files_and_recovers_with_a_reader_open() {
+    let fixture = Fixture::new();
+    let original = json!({"settings":{"language":"es"},"extra":19});
+    fixture.write("settings.json", serde_json::to_vec(&original).unwrap());
+    let path = fixture.path("settings.json");
+    let reader = std::fs::File::open(&path).unwrap();
+    let mut app = Backend::start(&fixture.0);
+    let reload = json!({"command":"fixture_settings_store","operation":"reload"});
+    assert_eq!(app.ok(reload.clone()), original["settings"]);
+    let next = json!({"language":"fr","crashReportingConsentSeen":true});
+    app.ok(json!({
+        "command":"fixture_settings_store","operation":"set","key":"settings","value":next
+    }));
+    let save = json!({"command":"fixture_settings_store","operation":"save"});
+    let permissions = std::fs::metadata(&path).unwrap().permissions();
+    let mut read_only = permissions.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&path, read_only).unwrap();
+    app.failure(save.clone());
+    assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fixture.read("settings.json")).unwrap(),
+        original
+    );
+
+    assert!(!std::fs::read_dir(&fixture.0).unwrap().any(|entry| {
+        let name = entry.unwrap().file_name();
+        let name = name.to_string_lossy();
+        name.starts_with("settings.json.") && name.ends_with(".tmp")
+    }));
+    std::fs::set_permissions(&path, permissions).unwrap();
+    app.ok(save);
+    assert_eq!(
+        serde_json::from_reader::<_, Value>(reader).unwrap(),
+        original
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fixture.read("settings.json")).unwrap(),
+        json!({"settings":next,"extra":19})
+    );
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    assert_eq!(app.ok(reload), next);
+    app.stop();
+}
+
+#[test]
+fn settings_save_on_close_flushes_a_pending_autosave_before_restart() {
+    let fixture = Fixture::new();
+    let original = json!({"settings":{"language":"es"},"extra":"legacy"});
+    fixture.write("settings.json", serde_json::to_vec(&original).unwrap());
+    let reader = std::fs::File::open(fixture.path("settings.json")).unwrap();
+    let mut app = Backend::start(&fixture.0);
+    let next =
+        json!({"language":"es","crashReportingConsentSeen":true,"crashReportingEnabled":false});
+    app.ok(json!({
+        "command":"fixture_settings_store","operation":"defer_save","value":next
+    }));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fixture.read("settings.json")).unwrap(),
+        original
+    );
+    // Release the resource before the timer fires, without a manual or exit save.
+    app.ok_before(
+        json!({"command":"fixture_settings_store","operation":"close"}),
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        app.ok(json!({"command":"fixture_settings_store","operation":"registered"})),
+        false
+    );
+    assert_eq!(
+        serde_json::from_reader::<_, Value>(reader).unwrap(),
+        original
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fixture.read("settings.json")).unwrap(),
+        json!({"settings":next,"extra":"legacy"})
+    );
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    let reload = json!({"command":"fixture_settings_store","operation":"reload"});
+    assert_eq!(app.ok(reload), next);
+    app.stop();
+}
+
+#[test]
+fn settings_save_by_debounce_replaces_a_complete_snapshot() {
+    let fixture = Fixture::new();
+    let original = json!({"settings":{"language":"es"},"extra":"legacy"});
+    fixture.write("settings.json", serde_json::to_vec(&original).unwrap());
+    let reader = std::fs::File::open(fixture.path("settings.json")).unwrap();
+    let mut app = Backend::start(&fixture.0);
+    let next =
+        json!({"language":"es","crashReportingConsentSeen":true,"crashReportingEnabled":false});
+    app.ok(json!({
+        "command":"fixture_settings_store","operation":"autosave","value":next
+    }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let current = serde_json::from_slice::<Value>(&fixture.read("settings.json")).unwrap();
+        if current != original {
+            assert_eq!(current, json!({"settings":next,"extra":"legacy"}));
+            break;
+        }
+        assert!(Instant::now() < deadline, "settings were never autosaved");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        serde_json::from_reader::<_, Value>(reader).unwrap(),
+        original
+    );
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    let reload = json!({"command":"fixture_settings_store","operation":"reload"});
+    assert_eq!(app.ok(reload), next);
+    app.stop();
+}
+
+#[test]
+fn settings_save_keeps_the_previous_snapshot_readable_and_restores_consent_after_restart() {
+    let fixture = Fixture::new();
+    let mut saved = json!({
+        "settings": {
+            "language":"es","sidebarCollapsed":true,"strictUploadOrder":true,
+            "crashReportingEnabled":false,"crashReportingConsentSeen":false,
+            "unknownPreference":{"kept":true}
+        },
+        "unrelatedStoreKey":["preserve",17]
+    });
+    fixture.write("settings.json", serde_json::to_vec(&saved).unwrap());
+    let path = fixture.path("settings.json");
+    let reload = json!({"command":"fixture_settings_store","operation":"reload"});
+    for collapsed in [true, false, true] {
+        let mut app = Backend::start(&fixture.0);
+        assert_eq!(app.ok(reload.clone()), saved["settings"]);
+        // A reader that opened the last good file must never see a partial
+        // rewrite, even if it resumes after the next save has finished.
+        let reader = std::fs::File::open(&path).unwrap();
+        let mut next = saved.clone();
+        next["settings"]["crashReportingConsentSeen"] = json!(true);
+        next["settings"]["sidebarCollapsed"] = json!(collapsed);
+        app.ok(json!({
+            "command":"fixture_settings_store","operation":"set",
+            "key":"settings","value":next["settings"]
+        }));
+        app.ok(json!({"command":"fixture_settings_store","operation":"save"}));
+        assert_eq!(serde_json::from_reader::<_, Value>(reader).unwrap(), saved);
+        app.stop();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fixture.read("settings.json")).unwrap(),
+            next
+        );
+        saved = next;
+    }
+    let mut app = Backend::start(&fixture.0);
+    assert_eq!(app.ok(reload), saved["settings"]);
+    app.stop();
 }
 
 fn verify_missing_settings_store_recovery() {

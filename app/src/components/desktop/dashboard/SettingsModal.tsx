@@ -1,3 +1,5 @@
+import { advanced, focusSetting } from './settings/settingsTargets';
+import { HelpTip } from './HelpTip';
 import { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, RotateCcw, Globe, Key, Check, Shield, Gauge, Link, Info, Palette, Search, Bug, FolderSync } from 'lucide-react';
@@ -11,6 +13,7 @@ import { useModalFocus } from '../../../hooks/useModalFocus';
 import { AccessTransparencyDialog, type LocalAccessService } from '../../shared/AccessTransparencyDialog';
 import { AboutSettingsTab, AdvancedSettingsTab, EncryptionSettingsTab, LicenseSettingsTab, PrivacySettingsTab, ThemeSettingsTab } from './settings/SettingsTabs';
 import { SyncSettingsPanel } from '../sync/SyncSettingsPanel';
+import { useProxyChange } from './ProxyStatus';
 import { applyProxySettings, applyVpnSettings } from '../../../services/networkSettings';
 import { useMotionPolicy } from '../../../context/MotionContext';
 import { MotionPane } from '../../shared/MotionPane';
@@ -23,6 +26,7 @@ interface SettingsModalProps {
     onClose: () => void;
     initialTab?: SettingsTab;
     focusSupporter?: boolean;
+    target?: string;
 }
 
 const GeneralSettingsTab = lazy(() => import('./settings/SettingsTabs/GeneralSettingsTab'));
@@ -38,7 +42,7 @@ export function SettingsModal(props: SettingsModalProps) {
     return <OwnedSettingsModal key={props.ownerId ?? 'signed-out'} {...props} />;
 }
 
-function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', focusSupporter = false }: SettingsModalProps) {
+function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', target, focusSupporter = false }: SettingsModalProps) {
     const { settings, updateSetting, updateSettings, setCrashReportingConsent, resetSettings, isLoaded, persistenceStatus } = useSettings();
     const { reducedMotion, transition } = useMotionPolicy();
     const { t } = useTranslation();
@@ -61,6 +65,11 @@ function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', 
     const [accessTransparency, setAccessTransparency] = useState<LocalAccessService | null>(null);
     const modalRef = useRef<HTMLDivElement>(null);
     useModalFocus(modalRef, onClose, isOpen, !!accessTransparency);
+    useEffect(() => {
+        if (!target || !isOpen || !modalRef.current || activeTab !== initialTab) return;
+        if (advanced.has(target)) setShowGeneralAdvanced(true);
+        return focusSetting(modalRef.current, initialTab, t(target), target === 'v5.layout');
+    }, [activeTab, initialTab, isOpen, target, t]);
     const [globalDomain, setGlobalDomain] = useState('');
     const [sessionId, setSessionId] = useState(0);
     const requested = isOpen ? initialTab : null;
@@ -96,6 +105,7 @@ function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', 
     }, [activeTab, focusSupporter, isOpen]);
     const [networkApplyFailed, setNetworkApplyFailed] = useState<{ proxy: 'apply' | 'legacy' | null; vpn: boolean }>({ proxy: null, vpn: false });
     const [networkRetry, setNetworkRetry] = useState(0);
+    const trackProxyChange = useProxyChange();
     const networkSettingsReady = isLoaded && persistenceStatus !== 'loading' && persistenceStatus !== 'error';
     // Diagnostics state
     const [diagLoading, setDiagLoading] = useState(false);
@@ -106,7 +116,9 @@ function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', 
     useEffect(() => {
         if (!networkSettingsReady) return;
         let cancelled = false;
-        void applyProxySettings(settings).then(
+        const applying = applyProxySettings(settings);
+        trackProxyChange(applying);
+        void applying.then(
             () => { if (!cancelled) setNetworkApplyFailed(current => ({ ...current, proxy: null })); },
             error => {
                 if (!cancelled) setNetworkApplyFailed(current => ({
@@ -116,7 +128,7 @@ function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', 
         );
         return () => { cancelled = true; };
     }, [
-        networkSettingsReady, networkRetry,
+        networkSettingsReady, networkRetry, trackProxyChange,
         settings.proxyEnabled, settings.proxyType, settings.proxyHost,
         settings.proxyPort, settings.proxyUsername, settings.proxyPassword,
     ]);
@@ -166,6 +178,7 @@ function OwnedSettingsModal({ ownerId, isOpen, onClose, initialTab = 'general', 
                                 <h2 id="settings-dialog-title" className="text-base font-semibold text-app-text">{t('settings.title')}</h2>
                                 <p className="mt-0.5 text-xs text-app-text-tertiary">{tabLabel(activeTab)}</p>
                             </div>
+                            <div className="ms-auto me-2"><HelpTip topic="settings" /></div>
                             <button
                                 onClick={onClose}
                                 aria-label={t('common.close')}

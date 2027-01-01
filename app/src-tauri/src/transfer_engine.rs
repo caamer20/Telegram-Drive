@@ -2149,13 +2149,15 @@ impl TransferEngine {
         &self,
         direction: TransferDirection,
         include_failed_and_cancelled: bool,
-        expected: Option<&str>,
+        expected: &str,
+        approved_records: Vec<(String, TransferStatus)>,
     ) -> Result<Vec<String>, String> {
         let _mutation = self.mutation_lock.lock().await;
-        let account = self.account(expected)?;
+        let account = self.account(Some(expected))?;
         let owner = account.owner.to_string();
+        let active = self.active.lock().await;
         let mut jobs = self.jobs.write().await;
-        let ids: Vec<_> = jobs
+        let mut current: HashMap<_, _> = jobs
             .values()
             .filter(|job| {
                 job.owner_id.as_deref() == Some(owner.as_str())
@@ -2168,8 +2170,29 @@ impl TransferEngine {
                                 TransferStatus::Failed | TransferStatus::Cancelled
                             )))
             })
-            .map(|job| job.id.clone())
+            .map(|job| (job.id.as_str(), job.status))
             .collect();
+        // Validate the full reviewed set under the locks, before touching
+        // URL staging, persistent jobs, prompt handles or removal events.
+        // Removing each match also rejects duplicates and status swaps.
+        if approved_records.is_empty()
+            || current.len() != approved_records.len()
+            || approved_records
+                .iter()
+                .any(|(id, status)| current.remove(id.as_str()) != Some(*status))
+        {
+            return Err("TRANSFER_QUEUE_CHANGED".into());
+        }
+        // A cancellation can be visible before its worker settles. Keep the
+        // whole batch intact so a late publication receipt can still win.
+        if approved_records
+            .iter()
+            .any(|(id, _)| active.contains_key(id))
+        {
+            return Err("TRANSFER_QUEUE_BUSY".into());
+        }
+        drop(active);
+        let ids: Vec<_> = approved_records.into_iter().map(|(id, _)| id).collect();
         account.validate()?;
         for id in &ids {
             if jobs
@@ -2810,11 +2833,15 @@ pub(crate) fn activity_for_account(
     let mut jobs: Vec<_> = records
         .values()
         .filter(|job| job.owner_id.as_deref() == Some(&owner_id))
-        .map(activity_projection)
         .collect();
     jobs.sort_by_key(|job| std::cmp::Reverse((job.updated_at, job.queue_position)));
     let total_jobs = jobs.len();
-    jobs.truncate(500);
+    // Project and redact only the displayed entries, in the original stable order.
+    let jobs = jobs
+        .into_iter()
+        .take(500)
+        .map(activity_projection)
+        .collect();
     let legacy = records
         .values()
         .filter(|job| job.owner_id.is_none())
@@ -3052,11 +3079,17 @@ pub async fn cmd_transfer_cancel_all(
 #[tauri::command]
 pub async fn cmd_transfer_clear_terminal(
     direction: TransferDirection,
-    owner_id: Option<String>,
+    owner_id: String,
     include_failed_and_cancelled: bool,
+    approved_records: Vec<(String, TransferStatus)>,
     engine: State<'_, Arc<TransferEngine>>,
 ) -> Result<Vec<String>, String> {
     engine
-        .clear_terminal(direction, include_failed_and_cancelled, owner_id.as_deref())
+        .clear_terminal(
+            direction,
+            include_failed_and_cancelled,
+            &owner_id,
+            approved_records,
+        )
         .await
 }

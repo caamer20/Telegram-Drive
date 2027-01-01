@@ -64,6 +64,8 @@ export interface Settings {
   proxyPassword: string;
   proxyLiveStateEnabled: boolean;
   sidebarCollapsed: boolean;
+  /** Optional device-local preferences. Never added to the sync allowlist. */
+  layoutV1?: import('../services/desktopLayout').DesktopLayout;
   hideGroups: boolean;
   vpnMode: boolean;
   timeoutMultiplier: number;

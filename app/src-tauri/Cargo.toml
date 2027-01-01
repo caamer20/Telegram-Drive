@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "4.7.2"
+version = "5.0.0"
 description = "A local-first file workspace for files stored in Telegram, built with Tauri, Rust, and React."
 authors = ["Cameron Amer"]
 license = "GPL-3.0-only"
@@ -37,7 +37,8 @@ grammers-mtproto = { git = "https://github.com/Lonami/grammers", rev = "d07f96f"
 grammers-tl-types = { git = "https://github.com/Lonami/grammers", rev = "d07f96f" }
 tokio = { version = "1", features = ["full"] }
 
-tauri-plugin-store = "2"
+# Preserve settings across interrupted writes. See vendor/tauri-plugin-store/PROVENANCE.md.
+tauri-plugin-store = { version = "=2.4.3", path = "vendor/tauri-plugin-store" }
 tauri-plugin-window-state = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"

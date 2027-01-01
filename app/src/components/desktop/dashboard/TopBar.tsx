@@ -1,7 +1,8 @@
+import { openFromButton } from '../../shared/dialogTrigger';
 import type { ReactNode } from 'react';
 import { sanitizeDisplayName } from '../../../utils/displayName';
 import {
-    ArrowDown,
+    Command, ArrowDown,
     ArrowUp,
     ArrowUpDown,
     Download,
@@ -31,7 +32,7 @@ import { useTheme } from '../../../context/ThemeContext';
 import { useSettings } from '../../../context/SettingsContext';
 import { Button, IconButton, MenuItem, MenuPanel, SearchField, Select } from '../../ui';
 import type { SortDirection, SortField } from './FileExplorer';
-import { DEFAULT_SEARCH_FILTERS, type FileSearchFilters } from '../../../services/fileSearch';
+import { DEFAULT_SEARCH_FILTERS, hasActiveFileFilters, type FileSearchFilters } from '../../../services/fileSearch';
 import { stopControlShortcuts, useTopBarController } from './useTopBarController';
 
 const toolbarIcon = 'h-4 w-4';
@@ -41,10 +42,14 @@ const filterPill = (active: boolean) => `quiet-control min-h-8 border px-3 text-
 
 interface TopBarProps {
     tabs?: ReactNode;
+    notifications?: ReactNode;
+    home?: boolean;
+    onCommands?: () => void;
     linkTools?: ReactNode;
     onOpenLibrary: () => void;
     currentFolderName: string;
     fileCount?: number;
+    filesLoading: boolean;
     selectedIds: number[];
     onShowMoveModal: () => void;
     onBulkDownload: () => void;
@@ -74,9 +79,10 @@ interface TopBarProps {
 export function TopBar({
     tabs,
     linkTools,
-    onOpenLibrary,
+    onOpenLibrary, notifications, home, onCommands,
     currentFolderName: rawFolderName,
     fileCount,
+    filesLoading,
     selectedIds,
     onShowMoveModal,
     onBulkDownload,
@@ -120,8 +126,12 @@ export function TopBar({
         toggleViewOptions,
         toggleMore,
         runMoreAction,
-    } = useTopBarController(settings.proxyEnabled, settings.proxyLiveStateEnabled);
-    const hasSearchFilters = Object.entries(searchFilters).some(([key, value]) => value !== DEFAULT_SEARCH_FILTERS[key as keyof FileSearchFilters]);
+    } = useTopBarController();
+    const hasSearchFilters = hasActiveFileFilters(searchFilters);
+    const protectionLabel = {
+        any: t('common.all'), plain: t('workspace.protection_plain'), protected: t('settings.protected'),
+        locked: t('workspace.protection_locked'), unlocked: t('workspace.protection_unlocked'),
+    };
     const hasSelection = selectedIds.length > 0;
 
     const sortLabel = t(`common.${sortField}`);
@@ -146,7 +156,7 @@ export function TopBar({
                             value={searchTerm}
                             onChange={(event) => onSearchChange(event.target.value)}
                         />
-                        <div className="relative shrink-0" onKeyDown={onFilterKeyDown}>
+                        {!home && <div className="relative shrink-0" onKeyDown={onFilterKeyDown}>
                             <IconButton
                                 ref={filterButtonRef}
                                 data-file-filter-trigger
@@ -161,12 +171,16 @@ export function TopBar({
                             >
                                 <SlidersHorizontal className={toolbarIcon} />
                             </IconButton>
-                        </div>
+                        </div>}
                     </>}
                 </div>
                 <div className="ms-auto flex min-w-0 items-center gap-1.5">
+                    {onCommands && <button type="button" className="quiet-control flex h-8 items-center gap-1.5 px-2 text-ui text-app-text-secondary"
+                        onClick={openFromButton(onCommands)} aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" aria-label={t('v5.commands')} title={t('v5.commands')+' · ⌘/Ctrl K'}>
+                        <Command className={toolbarIcon}/><span className="hidden xl:inline">{t('v5.commands')}</span>
+                    </button>}
                     {settings.proxyEnabled && settings.proxyLiveStateEnabled && (
-                        <div className="quiet-control hidden h-7 items-center gap-1.5 px-2 text-badge text-app-text-secondary xl:flex" title={!proxyStatus ? 'Proxy status: checking…' : proxyStatus.reachable ? `Proxy active: ${proxyStatus.latency_ms}ms latency` : 'Proxy status: unreachable'}>
+                        <div className="quiet-control hidden h-7 items-center gap-1.5 px-2 text-badge text-app-text-secondary xl:flex" title={proxyStatus?.applyFailed ? t('common.operation_failed') : !proxyStatus ? 'Proxy status: checking…' : proxyStatus.reachable ? `Proxy active: ${proxyStatus.latency_ms}ms latency` : 'Proxy status: unreachable'}>
                             <span className={`h-1.5 w-1.5 rounded-full ${!proxyStatus ? 'bg-app-warning animate-pulse' : proxyStatus.reachable ? 'bg-app-success' : 'bg-app-danger'}`} />
                             <span className="font-mono">{!proxyStatus ? '…' : proxyStatus.reachable ? `${proxyStatus.latency_ms}ms` : '—'}</span>
                         </div>
@@ -178,7 +192,8 @@ export function TopBar({
                     <IconButton label={`${t('common.theme')} · ${theme === 'dark' ? t('common.light_mode') : t('common.dark_mode')}`} onClick={toggleTheme}>
                         {theme === 'dark' ? <Sun className={toolbarIcon} /> : <Moon className={toolbarIcon} />}
                     </IconButton>
-                    <IconButton label={`${t('common.app_title')} · ${t('common.settings')}`} onClick={onSettingsClick}><Settings className={toolbarIcon} /></IconButton>
+                    {notifications}
+                    <IconButton label={`${t('common.app_title')} · ${t('common.settings')}`} onClick={openFromButton(onSettingsClick)}><Settings className={toolbarIcon} /></IconButton>
                     <div className="relative" ref={moreRef}>
                         <IconButton label={t('common.preferences')} onClick={toggleMore} aria-expanded={showMore}>
                             <MoreHorizontal className={toolbarIcon} />
@@ -187,7 +202,7 @@ export function TopBar({
                             <MenuPanel className="absolute end-0 top-9 z-50 w-56">
                                 {!linkTools && <>
                                     <MenuItem onClick={() => runMoreAction(onNewFolderClick)}><FolderPlus className={menuIcon} />{t('common.create_folder')}</MenuItem>
-                                    <MenuItem onClick={() => runMoreAction(onDownloadFolder)}><HardDrive className={menuIcon} />{t('files.download_folder')}</MenuItem>
+                                    {!home && <MenuItem onClick={() => runMoreAction(onDownloadFolder)}><HardDrive className={menuIcon} />{t('files.download_folder')}</MenuItem>}
                                     <MenuItem onClick={() => runMoreAction(onRemoteUploadClick)}><Globe className={menuIcon} />{t('files.remote_upload')}</MenuItem>
                                 </>}
                                 <MenuItem onClick={() => runMoreAction(toggleTheme)}>{theme === 'dark' ? <Sun className={menuIcon} /> : <Moon className={menuIcon} />}{theme === 'dark' ? t('common.light_mode') : t('common.dark_mode')}</MenuItem>
@@ -203,14 +218,18 @@ export function TopBar({
 
             <section className="shrink-0 space-y-2 border-b border-app-border-subtle px-3 pt-4 lg:px-5" aria-label={t(linkTools ? 'saved_links.tab' : 'common.files')} onKeyDown={stopControlShortcuts}>
                 <div className="space-y-2">
-                    <div className="flex min-h-9 items-center gap-3">
+                    <div className="flex min-h-9 items-center gap-3" style={{paddingBottom:home ? 12 : undefined}}>
                         <h1 className="truncate text-[1.375rem] font-semibold leading-tight tracking-tight text-app-text" title={currentFolderName}><bdi dir="auto">{currentFolderName}</bdi></h1>
                         {!linkTools && <>
-                            {fileCount !== undefined && <span className="shrink-0 rounded-control bg-app-surface px-2 py-0.5 text-metadata tabular-nums text-app-text-secondary">{t('workspace.result_count', { count: fileCount })}</span>}
+                            {(filesLoading || fileCount !== undefined) && (
+                                <span role={filesLoading ? 'status' : undefined} className="shrink-0 rounded-control bg-app-surface px-2 py-0.5 text-metadata tabular-nums text-app-text-secondary">
+                                    {filesLoading ? t('common.loading') : t('workspace.result_count', { count: fileCount })}
+                                </span>
+                            )}
                             <Button variant="primary" size="lg" onClick={onUploadClick} leadingIcon={<UploadCloud className={toolbarIcon} />} className="toolbar-upload-action ms-auto">{t('common.upload')}</Button>
                         </>}
                     </div>
-                    <div className="relative flex min-h-11 flex-wrap items-center gap-1.5 pb-2" onKeyDown={onFilterKeyDown}>
+                    {!home && <div className="relative flex min-h-11 flex-wrap items-center gap-1.5 pb-2" onKeyDown={onFilterKeyDown}>
                         {tabs}
                         {!linkTools && <>
                             <button type="button" onClick={() => onSearchFiltersChange(DEFAULT_SEARCH_FILTERS)} className={filterPill(!hasSearchFilters)} aria-pressed={!hasSearchFilters}>
@@ -220,6 +239,7 @@ export function TopBar({
                                 ['type', searchFilters.type !== 'all', searchFilters.type === 'all' ? t('workspace.file_type') : t(`workspace.types.${searchFilters.type}`)],
                                 ['date', searchFilters.date !== 'any', searchFilters.date === 'any' ? t('common.date') : t(`workspace.dates.${searchFilters.date}`)],
                                 ['size', true, searchFilters.size !== 'any' && t(`workspace.sizes.${searchFilters.size}`)],
+                                ['protection', true, searchFilters.protection && searchFilters.protection !== 'any' && protectionLabel[searchFilters.protection]],
                                 ['scope', true, searchFilters.scope === 'all' && t('workspace.all_folders')],
                             ] as const).map(([key, active, label]) => label && <button key={key} type="button" data-file-filter-trigger onClick={toggleSearchFilters} className={filterPill(active)} aria-expanded={showSearchFilters}>{label}</button>)}
                             <div className="relative ms-auto" ref={viewRef}>
@@ -289,7 +309,7 @@ export function TopBar({
                                     </label>
                                     <label className={filterField}>{t('workspace.protection')}
                                         <Select aria-label={t('workspace.protection')} value={searchFilters.protection ?? 'any'} onChange={event => onSearchFiltersChange({ ...searchFilters, protection: event.target.value as FileSearchFilters['protection'] })} className="search-filter-select">
-                                            <option value="any">{t('common.all')}</option><option value="plain">{t('workspace.protection_plain')}</option><option value="protected">{t('settings.protected')}</option><option value="locked">{t('workspace.protection_locked')}</option><option value="unlocked">{t('workspace.protection_unlocked')}</option>
+                                            {Object.entries(protectionLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                                         </Select>
                                     </label>
                                 </div>
@@ -298,9 +318,9 @@ export function TopBar({
                                 </div>
                             </div>
                         )}
-                    </div>
+                    </div>}
                 </div>
-                {!linkTools && hasSelection && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-control border border-app-accent/20 bg-app-selected/60 px-3 py-2" aria-label={t('workspace.selected_count', { count: selectedIds.length })}>
+                {!home && !linkTools && hasSelection && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-control border border-app-accent/20 bg-app-selected/60 px-3 py-2" aria-label={t('workspace.selected_count', { count: selectedIds.length })}>
                         <span className="me-auto min-w-0 truncate text-ui font-semibold text-app-accent">{t('workspace.selected_count', { count: selectedIds.length })}</span>
                         <Button size="sm" onClick={onBulkDownload} leadingIcon={<Download className={toolbarIcon} />}>{t('files.download')}</Button>
                         <Button size="sm" onClick={onShowMoveModal} leadingIcon={<FolderInput className={toolbarIcon} />}>{t('files.move_to')}</Button>

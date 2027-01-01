@@ -1,0 +1,53 @@
+[package]
+edition = "2021"
+rust-version = "1.77.2"
+name = "tauri-plugin-store"
+version = "2.4.3"
+authors = ["Tauri Programme within The Commons Conservancy"]
+build = "build.rs"
+links = "tauri-plugin-store"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Simple, persistent key-value store."
+publish = false
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/tauri-apps/plugins-workspace"
+
+[lib]
+name = "tauri_plugin_store"
+path = "src/lib.rs"
+
+[dependencies.dunce]
+version = "1"
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+
+[dependencies.serde_json]
+version = "1"
+
+[dependencies.tauri]
+version = "2.10"
+default-features = false
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.tokio]
+version = "1"
+features = [
+    "sync",
+    "time",
+    "macros",
+]
+
+[dependencies.tracing]
+version = "0.1"
+
+[build-dependencies.tauri-plugin]
+version = "2.5"
+features = ["build"]

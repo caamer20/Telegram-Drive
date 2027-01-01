@@ -104,6 +104,11 @@ export function SidebarItem({
                 fillOpacity={0.14}
                 style={color ? { color } : undefined}
             />
+            {collapsed && hasFolderActions && !isFileDragOver && (
+                <bdi dir="auto" aria-hidden="true" className="ms-0.5 max-w-4 truncate text-[10px] font-semibold">
+                    {Array.from(label.trim()).slice(0, 2).join('')}
+                </bdi>
+            )}
             {!collapsed && <span className="flex-1 truncate text-start"><bdi dir="auto">{label}</bdi></span>}
             {isFileDragOver && dragCount > 1 && (
                 <span className="flex-shrink-0 px-1.5 py-0.5 bg-telegram-primary text-white text-[10px] font-bold rounded-full leading-none min-w-[18px] text-center">
@@ -132,6 +137,7 @@ export function SidebarItem({
             {menuPosition && createPortal((
                 <div
                     ref={menuRef}
+                    data-file-menu-open
                     className="quiet-menu fixed z-[300] flex max-h-[calc(100dvh-1rem)] min-w-[232px] max-w-sm flex-col gap-1 overflow-y-auto break-words p-1.5 animate-in fade-in duration-100 [&>*]:shrink-0"
                     style={{ left: menuPosition.x, top: menuPosition.y }}
                     onPointerDown={(e) => e.stopPropagation()}

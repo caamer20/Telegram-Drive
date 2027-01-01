@@ -1,6 +1,6 @@
 import type { TelegramFile } from '../types';
 import {
-    classifyFileExtension,
+    fileTypeFacet,
     dateFacetDays,
     matchesSizeFacet,
     MILLISECONDS_PER_DAY,
@@ -27,6 +27,11 @@ export const DEFAULT_SEARCH_FILTERS: FileSearchFilters = {
     protection: 'any',
 };
 
+export function hasActiveFileFilters(filters: FileSearchFilters): boolean {
+    return (Object.keys(DEFAULT_SEARCH_FILTERS) as (keyof FileSearchFilters)[])
+        .some(key => filters[key] !== undefined && filters[key] !== DEFAULT_SEARCH_FILTERS[key]);
+}
+
 function normalized(value: string): string {
     return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase();
 }
@@ -52,17 +57,12 @@ function fuzzyScore(name: string, query: string): number | null {
     return score + Math.max(0, candidate.length - needle.length) * 0.05;
 }
 
-function typeFacet(file: TelegramFile): Exclude<SearchTypeFacet, 'all'> {
-    const extension = (file.file_ext || file.name.split('.').pop() || '').toLowerCase();
-    return classifyFileExtension(extension);
-}
-
 function matchesFacets(file: TelegramFile, filters: FileSearchFilters): boolean {
     const protectedFile = file.encryption_state !== 'plain';
     if (filters.protection === 'plain' && protectedFile || filters.protection === 'protected' && !protectedFile
         || filters.protection === 'locked' && (!protectedFile || file.encryption_state === 'encrypted_unlocked')
         || filters.protection === 'unlocked' && file.encryption_state !== 'encrypted_unlocked') return false;
-    if (filters.type !== 'all'  && typeFacet(file) !== filters.type) return false;
+    if (filters.type !== 'all'  && fileTypeFacet(file) !== filters.type) return false;
     const size = file.size || 0;
     if (!matchesSizeFacet(size, filters.size)) return false;
     if (filters.date !== 'any') {

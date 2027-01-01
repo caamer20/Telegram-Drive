@@ -23,6 +23,7 @@ export type TransferStatus =
     | 'cancelled';
 
 export interface DesktopTransferJob {
+    persistencePending?: boolean;
     id: string;
     ownerId?: string | null;
     direction: TransferDirection;
@@ -97,6 +98,8 @@ const downloadStatus = (status: TransferStatus): DownloadItem['status'] => {
 };
 
 export const transferJobToUploadItem = (job: DesktopTransferJob): QueueItem => ({
+    persistencePending: job.persistencePending,
+    protectMetadata: job.protectMetadata,
     id: job.id,
     messageId: job.messageId && job.messageId > 0 ? job.messageId : undefined,
     origin: job.origin,
@@ -126,6 +129,8 @@ export const transferJobToUploadItem = (job: DesktopTransferJob): QueueItem => (
 });
 
 export const transferJobToDownloadItem = (job: DesktopTransferJob): DownloadItem => ({
+    persistencePending: job.persistencePending,
+    protectMetadata: job.protectMetadata,
     id: job.id,
     createdAt: job.createdAt,
     ownerId: job.ownerId ?? undefined,
@@ -233,12 +238,15 @@ export async function transferBulkAction(
     return invoke<DesktopTransferJob[]>(`cmd_transfer_${action}_all`, { direction, ownerId });
 }
 
+export type ReviewedTerminalRecord = readonly [id: string, status: 'completed' | 'failed' | 'cancelled'];
+
 export async function clearTerminalTransfers(
     direction: TransferDirection,
-    includeFailedAndCancelled: boolean,
-    ownerId?: string,
+    ownerId: string,
+    approvedRecords: readonly ReviewedTerminalRecord[],
 ): Promise<string[]> {
-    return invoke<string[]>('cmd_transfer_clear_terminal', { direction, includeFailedAndCancelled, ownerId });
+    const includeFailedAndCancelled = approvedRecords.some(([, status]) => status !== 'completed');
+    return invoke<string[]>('cmd_transfer_clear_terminal', { direction, includeFailedAndCancelled, ownerId, approvedRecords });
 }
 
 export async function supplyTransferPromptToken(id: string, promptToken: string, ownerId: string): Promise<void> {
@@ -249,16 +257,18 @@ export async function listenToDesktopTransfers(
     onUpsert: (job: DesktopTransferJob) => void,
     onRemove: (id: string) => void,
 ): Promise<UnlistenFn> {
-    const unlistenUpsert = await listen<DesktopTransferJob>('transfer-upserted', event => {
-        onUpsert(event.payload);
+    // Subscribe to removals first. An upsert arriving between the two
+    // registrations must not survive a removal that nobody could observe.
+    const unlistenRemove = await listen<string>('transfer-removed', event => {
+        onRemove(event.payload);
     });
-    let unlistenRemove: UnlistenFn;
+    let unlistenUpsert: UnlistenFn;
     try {
-        unlistenRemove = await listen<string>('transfer-removed', event => {
-            onRemove(event.payload);
+        unlistenUpsert = await listen<DesktopTransferJob>('transfer-upserted', event => {
+            onUpsert(event.payload);
         });
     } catch (error) {
-        unlistenUpsert();
+        unlistenRemove();
         throw error;
     }
     return () => {

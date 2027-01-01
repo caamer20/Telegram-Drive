@@ -697,52 +697,26 @@ async fn cmd_upload_from_url_owned(
     }
 
     ready().await?;
-    let cancelled = state.cancelled_transfers.clone();
-    let progress_tid = transfer_id.clone();
     let progress_handle = app_handle.clone();
-    let progress_counter = bytes_counter.clone();
-    let progress_task = tokio::spawn(async move {
-        let mut last_bytes: u64 = 0;
-        let mut last_time = std::time::Instant::now();
-        loop {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            let current = progress_counter.load(std::sync::atomic::Ordering::Relaxed);
-            let now = std::time::Instant::now();
-            let dt = now.duration_since(last_time).as_secs_f64();
-            let speed = if dt > 0.0 {
-                ((current - last_bytes) as f64 / dt) as u64
-            } else {
-                0
-            };
-            let percent = if file_size > 0 {
-                ((current as f64 / file_size as f64) * 100.0).min(99.0) as u8
-            } else {
-                0
-            };
-
+    let progress = super::watch_upload_progress(
+        state.cancelled_transfers.clone(),
+        &transfer_id,
+        file_size,
+        bytes_counter,
+        move |payload| {
             let _ = progress_handle.emit(
                 "remote-upload-progress",
                 RemoteProgressPayload {
-                    id: progress_tid.clone(),
+                    id: payload.id,
                     phase: "uploading",
-                    percent,
-                    speed,
-                    uploaded_bytes: current,
-                    total_bytes: file_size,
+                    percent: payload.percent,
+                    speed: payload.speed_bytes_per_sec,
+                    uploaded_bytes: payload.uploaded_bytes,
+                    total_bytes: payload.total_bytes,
                 },
             );
-
-            last_bytes = current;
-            last_time = now;
-
-            if current >= file_size {
-                break;
-            }
-            if cancelled.read().await.contains(&progress_tid) {
-                break;
-            }
-        }
-    });
+        },
+    );
 
     if state
         .cancelled_transfers
@@ -751,7 +725,7 @@ async fn cmd_upload_from_url_owned(
         .contains(&transfer_id)
     {
         state.cancelled_transfers.write().await.remove(&transfer_id);
-        progress_task.abort();
+        drop(progress);
         let _ = tokio::fs::remove_file(&temp_file_path).await;
         return Err("Transfer cancelled".to_string());
     }
@@ -799,12 +773,12 @@ async fn cmd_upload_from_url_owned(
                 match res {
                     Ok(Ok(file)) => file,
                     Ok(Err(e)) => {
-                        progress_task.abort();
+                        drop(progress);
                         let _ = tokio::fs::remove_file(&temp_file_path).await;
                         return Err(map_error(e));
                     }
                     Err(e) => {
-                        progress_task.abort();
+                        drop(progress);
                         let _ = tokio::fs::remove_file(&temp_file_path).await;
                         return Err(format!("Task join error: {}", e));
                     }
@@ -814,14 +788,12 @@ async fn cmd_upload_from_url_owned(
                 log::info!("Aborting remote upload task for transfer ID: {}", transfer_id);
                 upload_task.abort();
                 state.cancelled_transfers.write().await.remove(&transfer_id);
-                progress_task.abort();
+                drop(progress);
                 let _ = tokio::fs::remove_file(&temp_file_path).await;
                 return Err("Transfer cancelled".to_string());
             }
         }
     };
-
-    progress_task.abort();
 
     #[cfg(desktop)]
     let (media, caption) = (
@@ -934,6 +906,7 @@ async fn cmd_upload_from_url_owned(
 
     let _ = tokio::fs::remove_file(&temp_file_path).await;
 
+    drop(progress);
     if let Some(id) = sent_id {
         upload_reservation.commit();
         download_reservation.commit();

@@ -5,6 +5,8 @@ import { Command, X } from 'lucide-react';
 import { useModalFocus } from '../../../hooks/useModalFocus';
 
 const shortcuts = [
+    { keys: '⌘/Ctrl K', labelKey: 'v5.commands' },
+    { keys: '⌘/Ctrl B', labelKey: 'v5.cycle' },
     { keys: '⌘/Ctrl F', labelKey: 'shortcut_labels.search' },
     { keys: '⌘/Ctrl A', labelKey: 'shortcut_labels.select_all' },
     { keys: 'Enter', labelKey: 'shortcut_labels.open' },
@@ -32,7 +34,7 @@ export function KeyboardShortcutsDialog({ onClose }: { onClose: () => void }) {
                     {shortcuts.map(({ keys, labelKey }) => (
                         <div key={keys} className="contents">
                             <kbd className="my-1 justify-self-end rounded border border-app-border bg-app-surface-sunken px-2 py-1 font-mono text-xs text-app-text">{keys}</kbd>
-                            <span className="my-1 self-center text-sm text-app-text-secondary">{t(labelKey)}</span>
+                            <span className="my-1 self-center text-sm text-app-text-secondary">{labelKey === 'v5.commands' ? t('v5.commands') : labelKey === 'v5.cycle' ? t('v5.cycle') : t(labelKey)}</span>
                         </div>
                     ))}
                 </div>

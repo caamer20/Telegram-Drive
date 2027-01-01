@@ -124,8 +124,8 @@ pub(crate) struct Index {
     account: AccountGuard,
     connection: Connection,
     rows: Vec<WorkspaceFile>,
+    text_bytes: usize,
     credential: Option<UnlockSessionId>,
-    date_anchor: i64,
     truncated: bool,
 }
 impl Index {
@@ -193,26 +193,24 @@ impl Index {
                 "fts5(name,folder,tags,tokenize='unicode61 remove_diacritics 2'); BEGIN",
             ))
             .map_err(|e| format!("SEARCH_INDEX_UNAVAILABLE: {e}"))?;
+        let mut insert = connection
+            .prepare("INSERT INTO search_names(rowid,name,folder,tags) VALUES(?,?,?,?)")
+            .map_err(|e| e.to_string())?;
         for (index, row) in rows.iter().enumerate() {
             if index % 128 == 0 {
                 account.validate()?;
                 check()?;
             }
-            let mut insert = connection
-                .prepare("INSERT INTO search_names(rowid,name,folder,tags) VALUES(?,?,?,?)")
-                .map_err(|e| e.to_string())?;
             insert
-                .bind(
-                    &[
-                        sqlite::Value::Integer(index as i64 + 1),
-                        row.file.name.clone().into(),
-                        row.folder_name.clone().into(),
-                        row.tags.join(" ").into(),
-                    ][..],
-                )
+                .bind((1, index as i64 + 1))
+                .and_then(|_| insert.bind((2, row.file.name.as_str())))
+                .and_then(|_| insert.bind((3, row.folder_name.as_str())))
+                .and_then(|_| insert.bind((4, row.tags.join(" ").as_str())))
+                .and_then(|_| insert.next())
+                .and_then(|_| insert.reset())
                 .map_err(|e| e.to_string())?;
-            insert.next().map_err(|e| e.to_string())?;
         }
+        drop(insert);
         check()?;
         connection.execute("COMMIT").map_err(|e| e.to_string())?;
         account.validate()?;
@@ -220,17 +218,34 @@ impl Index {
             account,
             connection,
             rows,
+            text_bytes: bytes,
             credential,
-            date_anchor: crate::app_time::unix_seconds(),
             truncated,
         })
     }
+    #[cfg(feature = "native-e2e")]
     pub(crate) fn search(
         &self,
         query: &Query,
         crypto: &CryptoState,
         complete: bool,
         offline: bool,
+    ) -> Result<Reply, String> {
+        self.search_at(
+            query,
+            crypto,
+            complete,
+            offline,
+            crate::app_time::unix_seconds(),
+        )
+    }
+    fn search_at(
+        &self,
+        query: &Query,
+        crypto: &CryptoState,
+        complete: bool,
+        offline: bool,
+        date_anchor: i64,
     ) -> Result<Reply, String> {
         self.account.validate()?;
         query.validate()?;
@@ -239,7 +254,7 @@ impl Index {
                 .with_current_session(credential, || ())
                 .map_err(|_| "VAULT_LOCKED: Reload the search index".to_string())?;
         }
-        let result = self.search_inner(query, complete && !self.truncated, offline)?;
+        let result = self.search_inner(query, complete && !self.truncated, offline, date_anchor)?;
         let result = if let Some(credential) = self.credential {
             crypto
                 .with_current_session(credential, || result)
@@ -250,12 +265,31 @@ impl Index {
         self.account.validate()?;
         Ok(result)
     }
-    fn search_inner(&self, query: &Query, complete: bool, offline: bool) -> Result<Reply, String> {
+    fn search_inner(
+        &self,
+        query: &Query,
+        complete: bool,
+        offline: bool,
+        date_anchor: i64,
+    ) -> Result<Reply, String> {
         let text = query.query.trim();
-        let mut candidates = Vec::new();
-        let mut seen = HashSet::new();
+        // Count all matching rows but only materialize the requested page.
+        let limit = query.limit.unwrap_or(100);
+        let mut total = 0;
+        let mut files = Vec::with_capacity(limit.min(self.rows.len()));
+        let mut consider = |index: usize| {
+            let row = &self.rows[index];
+            if matches(row, query, date_anchor) {
+                if total >= query.offset && files.len() < limit {
+                    files.push(row.clone());
+                }
+                total += 1;
+            }
+        };
         if text.is_empty() {
-            candidates.extend(0..self.rows.len());
+            for index in 0..self.rows.len() {
+                consider(index);
+            }
         } else {
             let expression = text
                 .split_whitespace()
@@ -271,37 +305,29 @@ impl Index {
             matched
                 .bind((1, expression.as_str()))
                 .map_err(|e| e.to_string())?;
-            while matched.next().map_err(|e| format!("INVALID_SEARCH: {e}"))? == State::Row {
-                let index = matched.read::<i64, _>(0).map_err(|e| e.to_string())? as usize - 1;
-                seen.insert(index);
-                candidates.push(index);
-            }
-            // Literal substrings cover short words, punctuation and mid-word CJK text.
+            // Only the literal fallback needs to remember FTS matches. Rowids
+            // are dense and one-based, so a bitmap suffices for deduplication.
             let literal = text.chars().count() < 3 || text.chars().any(|c| {
                 matches!(c,'\u{3040}'..='\u{30ff}'|'\u{3400}'..='\u{9fff}'|'\u{ac00}'..='\u{d7af}')
                     || (!c.is_alphanumeric() && !c.is_whitespace())
             });
-            if literal {
+            let mut seen = literal.then(|| vec![false; self.rows.len()]);
+            while matched.next().map_err(|e| format!("INVALID_SEARCH: {e}"))? == State::Row {
+                let index = matched.read::<i64, _>(0).map_err(|e| e.to_string())? as usize - 1;
+                if let Some(seen) = &mut seen {
+                    seen[index] = true;
+                }
+                consider(index);
+            }
+            if let Some(seen) = seen {
                 let needle = text.to_lowercase();
                 for (index, row) in self.rows.iter().enumerate() {
-                    if row.file.name.to_lowercase().contains(&needle) && seen.insert(index) {
-                        candidates.push(index);
+                    if !seen[index] && row.file.name.to_lowercase().contains(&needle) {
+                        consider(index);
                     }
                 }
             }
         }
-        let filtered: Vec<_> = candidates
-            .into_iter()
-            .filter(|index| matches(&self.rows[*index], query, self.date_anchor))
-            .collect();
-        let total = filtered.len();
-        let limit = query.limit.unwrap_or(100);
-        let files = filtered
-            .into_iter()
-            .skip(query.offset)
-            .take(limit)
-            .map(|i| self.rows[i].clone())
-            .collect();
         let next_offset =
             (query.offset.saturating_add(limit) < total).then_some(query.offset + limit);
         Ok(Reply {
@@ -375,30 +401,43 @@ fn matches(row: &WorkspaceFile, query: &Query, date_anchor: i64) -> bool {
     if query.kind.is_empty() || query.kind == "all" {
         return true;
     }
-    let extension = file
-        .file_ext
-        .as_deref()
-        .unwrap_or_else(|| file.name.rsplit('.').next().unwrap_or(""))
-        .to_ascii_lowercase();
-    let kind = if ["jpg", "jpeg", "png", "gif", "webp", "heic", "avif", "svg"]
-        .contains(&extension.as_str())
-    {
-        "image"
-    } else if ["mp4", "mov", "mkv", "webm", "avi", "m4v"].contains(&extension.as_str()) {
-        "video"
-    } else if ["mp3", "m4a", "wav", "flac", "aac", "ogg", "opus"].contains(&extension.as_str()) {
-        "audio"
-    } else if [
-        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "csv",
-    ]
-    .contains(&extension.as_str())
-    {
-        "document"
-    } else if ["zip", "rar", "7z", "tar", "gz", "bz2", "xz"].contains(&extension.as_str()) {
-        "archive"
-    } else {
-        "other"
+    // Match services/searchPolicy.ts. A recognized name takes precedence
+    // over a stored extension or MIME left over from a previous name.
+    let mime = file.mime_type.as_deref().unwrap_or_default().trim();
+    let media_type = mime
+        .split_once('/')
+        .map(|(kind, _)| kind)
+        .unwrap_or_default();
+    let extension_kind = |extension: &str| {
+        Some(match extension.to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "bmp" | "avif" | "svg" => {
+                "image"
+            }
+            "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => "video",
+            "ogg" if media_type.eq_ignore_ascii_case("video") => "video",
+            "mp3" | "m4a" | "wav" | "flac" | "aac" | "ogg" | "opus" => "audio",
+            "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "rtf"
+            | "csv" => "document",
+            "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" => "archive",
+            _ => return None,
+        })
     };
+    let kind = file
+        .name
+        .rsplit_once('.')
+        .and_then(|(_, ext)| extension_kind(ext))
+        .or_else(|| file.file_ext.as_deref().and_then(extension_kind))
+        .unwrap_or_else(|| {
+            if media_type.eq_ignore_ascii_case("image") {
+                "image"
+            } else if media_type.eq_ignore_ascii_case("video") {
+                "video"
+            } else if media_type.eq_ignore_ascii_case("audio") {
+                "audio"
+            } else {
+                "other"
+            }
+        });
     kind == query.kind
 }
 
@@ -474,6 +513,8 @@ pub(crate) struct Snapshot {
     pub credential: Option<UnlockSessionId>,
     pub complete: bool,
     pub offline: bool,
+    /// A folder could not enter the inventory cache, even if earlier ones succeeded.
+    pub capacity_limited: bool,
     pub inventory: Vec<InventoryStamp>,
 }
 pub(crate) trait Source: Send + Sync {
@@ -496,12 +537,84 @@ struct Ready {
     created: std::time::Instant,
     complete: bool,
     offline: bool,
+    capacity_limited: bool,
     id: String,
+    date_windows: std::collections::VecDeque<(String, i64)>,
     ticket: crate::file_inventory::RevisionTicket,
     inventory: Vec<InventoryStamp>,
 }
+impl Ready {
+    fn valid(
+        &self,
+        account: &AccountGuard,
+        revision: u64,
+        credential: Option<UnlockSessionId>,
+    ) -> bool {
+        self.index.account.same_session(account)
+            && self.revision == revision
+            && self.credential == credential
+            // Offline snapshots have no monitored remote generations. Retry
+            // discovery after a short lease so reconnection becomes visible.
+            && (!self.offline || self.created.elapsed() < std::time::Duration::from_secs(30))
+            && self.ticket.validate(account).is_ok()
+            && self.inventory.iter().all(InventoryStamp::valid)
+    }
+
+    // Keep continuations on their original generation. A fresh search retries
+    // immediately if no folder was admitted, otherwise after a fixed interval
+    // measured from creation, independent of page touches and cache recency.
+    fn retry_admission(&self, query: &Query) -> bool {
+        self.capacity_limited
+            && query.index_id.is_none()
+            && query.offset == 0
+            && (self.created.elapsed() >= std::time::Duration::from_secs(30)
+                || !self.inventory.iter().any(|stamp| stamp.pin.is_some()))
+    }
+
+    // Relative dates advance when a rule is reopened. A continuation still
+    // uses the exact cutoff of its first page, even if other views also queried
+    // this index. Keep only opaque cursors and timestamps, never query text.
+    fn window(&mut self, query: &Query) -> Result<(String, i64), String> {
+        let now = crate::app_time::unix_seconds();
+        let relative = !matches!(query.date.as_str(), "" | "any");
+        if let Some(id) = query.index_id.as_ref() {
+            if !relative && id == &self.id {
+                return Ok((self.id.clone(), now));
+            }
+            if relative {
+                if let Some(window) = self.date_windows.iter().find(|(token, _)| token == id) {
+                    return Ok(window.clone());
+                }
+            }
+            return Err("SEARCH_CHANGED: Page belongs to an expired index".into());
+        }
+        if query.offset > 0 {
+            return Err("SEARCH_CHANGED: Page requires an index generation".into());
+        }
+        if !relative {
+            return Ok((self.id.clone(), now));
+        }
+        if let Some(window) = self.date_windows.back().filter(|(_, date)| *date == now) {
+            return Ok(window.clone());
+        }
+        if self.date_windows.len() >= 64 {
+            self.date_windows.pop_front();
+        }
+        let window = (uuid::Uuid::new_v4().to_string(), now);
+        self.date_windows.push_back(window.clone());
+        Ok(window)
+    }
+}
 type ReadyIndex = std::sync::Arc<std::sync::Mutex<Ready>>;
-type ReadyIndexes = std::collections::HashMap<Scope, ReadyIndex>;
+// Keep immutable weights outside the query lock. Cache admission never
+// waits for a reader or obtains a revision lock under the cache lock.
+struct CachedIndex {
+    ready: ReadyIndex,
+    rows: usize,
+    text_bytes: usize,
+    used: std::time::Instant,
+}
+type ReadyIndexes = std::collections::HashMap<Scope, CachedIndex>;
 static INDEXES: std::sync::OnceLock<std::sync::Mutex<ReadyIndexes>> = std::sync::OnceLock::new();
 type BuildLocks = std::collections::HashMap<Scope, std::sync::Weak<tokio::sync::Mutex<()>>>;
 static BUILD_LOCKS: std::sync::OnceLock<std::sync::Mutex<BuildLocks>> = std::sync::OnceLock::new();
@@ -527,6 +640,48 @@ fn indexes() -> std::sync::MutexGuard<'static, ReadyIndexes> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
+fn cached_index(scope: &Scope) -> Option<ReadyIndex> {
+    let mut cache = indexes();
+    let entry = cache.get_mut(scope)?;
+    entry.used = std::time::Instant::now();
+    Some(entry.ready.clone())
+}
+
+fn prune_stale(account: &AccountGuard, revision: u64, credential: Option<UnlockSessionId>) {
+    // Validating a ticket may consult the account store. Release the map lock
+    // first and leave any active readers to validate their own generation.
+    let entries: Vec<_> = indexes()
+        .values()
+        .map(|entry| entry.ready.clone())
+        .collect();
+    for index in entries {
+        if index
+            .try_lock()
+            .is_ok_and(|ready| !ready.valid(account, revision, credential))
+        {
+            indexes().retain(|_, entry| !std::sync::Arc::ptr_eq(&entry.ready, &index));
+        }
+    }
+}
+
+/// Called under inventory pressure only. A query or summary holding its own
+/// reference keeps the pin until it finishes. Never wait on such a reader.
+pub(crate) fn release_idle_index(account: &AccountGuard) -> bool {
+    let mut cache = indexes();
+    let oldest = cache
+        .iter()
+        .filter(|(_, entry)| {
+            std::sync::Arc::strong_count(&entry.ready) == 1
+                && entry.ready.try_lock().is_ok_and(|ready| {
+                    ready.index.account.same_session(account)
+                        && ready.inventory.iter().any(|stamp| stamp.pin.is_some())
+                })
+        })
+        .min_by_key(|(_, entry)| entry.used)
+        .map(|(key, _)| key.clone());
+    oldest.is_some_and(|key| cache.remove(&key).is_some())
+}
+
 type InventoryGenerations = std::collections::HashMap<
     (std::path::PathBuf, i64, Option<i64>),
     std::sync::Weak<std::sync::atomic::AtomicU64>,
@@ -629,7 +784,8 @@ pub(crate) fn inventory_changed(
     indexes().retain(|scope, _| {
         scope.root != root
             || scope.owner != account.owner
-            || scope.folder.as_ref().is_some_and(|value| value != &key)
+            // Discovery changes affect every folder, including cached offline views.
+            || (folder != Some(i64::MIN) && scope.folder.as_ref().is_some_and(|value| value != &key))
     });
 }
 pub(crate) fn invalidate() {
@@ -666,25 +822,23 @@ pub(crate) async fn search(
     // Remove old owners before any network wait; account and vault changes also clear on lifecycle hooks.
     indexes().retain(|key, _| key.root == scope.root && key.owner == scope.owner);
     let build = std::sync::Arc::new(build_lock.lock_owned().await);
+    account.validate()?;
     let store_root = scope.root.join("workspace").join(account.owner.to_string());
     let revision = metadata_revision(&store_root)?;
     let credential = crypto.current_credential().ok().map(|(id, _)| id);
     let vault_epoch = VAULT_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
-    let existing = indexes().get(&scope).cloned();
-    let ready = if let Some(ready) = existing.filter(|ready| {
+    let ready = if let Some(ready) = cached_index(&scope).filter(|ready| {
         let ready = ready.lock().unwrap_or_else(|e| e.into_inner());
-        ready.index.account.same_session(&account)
-            && ready.revision == revision
-            && ready.credential == credential
-            // Offline snapshots have no monitored remote generations. Retry
-            // discovery after a short lease so reconnection becomes visible.
-            && (!ready.offline || ready.created.elapsed() < std::time::Duration::from_secs(30))
-            && ready.ticket.validate(&account).is_ok()
-            && ready.inventory.iter().all(InventoryStamp::valid)
+        ready.valid(&account, revision, credential) && !ready.retry_admission(&query)
     }) {
         ready
     } else {
-        indexes().clear();
+        indexes().remove(&scope);
+        prune_stale(&account, revision, credential);
+        // A rebuilt index has a new identity and could never serve this page.
+        if query.index_id.is_some() || query.offset > 0 {
+            return Err("SEARCH_CHANGED: Page belongs to an expired index".into());
+        }
         let capacity = BUILD_CAPACITY
             .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(3)))
             .clone()
@@ -692,12 +846,18 @@ pub(crate) async fn search(
             .await
             .map_err(|_| "Search service stopped")?;
         let ticket = crate::file_inventory::RevisionTicket::capture(&account);
-        let snapshot = tokio::time::timeout(
+        // The offline source reads the last verified folder set. Fence that
+        // read as well as cached pages against concurrent rediscovery.
+        let catalog = InventoryStamp::capture(&inventory_generation(&account, Some(i64::MIN)));
+        let mut snapshot = tokio::time::timeout(
             std::time::Duration::from_secs(12 * 60),
             source.snapshot(&account, query.folder_key.as_deref()),
         )
         .await
         .map_err(|_| "SEARCH_INDEX_BUILDING: Search reconciliation timed out")??;
+        if snapshot.offline {
+            snapshot.inventory.push(catalog);
+        }
         account.validate()?;
         ticket.validate(&account)?;
         if query.folder_key.as_ref().is_some_and(|key| {
@@ -753,6 +913,8 @@ pub(crate) async fn search(
         })
         .await
         .map_err(|e| e.to_string())??;
+        let rows = index.rows.len();
+        let text_bytes = index.text_bytes;
         let ready = std::sync::Arc::new(std::sync::Mutex::new(Ready {
             index,
             revision,
@@ -760,7 +922,9 @@ pub(crate) async fn search(
             created: std::time::Instant::now(),
             complete: snapshot.complete,
             offline: snapshot.offline,
+            capacity_limited: snapshot.capacity_limited,
             id: uuid::Uuid::new_v4().to_string(),
+            date_windows: std::collections::VecDeque::new(),
             ticket,
             inventory: snapshot.inventory.clone(),
         }));
@@ -772,19 +936,39 @@ pub(crate) async fn search(
         if VAULT_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != vault_epoch {
             return Err("VAULT_LOCKED: Search credential changed".into());
         }
-        if cache.len() >= 4 {
-            cache.clear();
-        }
         cache.retain(|key, _| key.root == scope.root && key.owner == scope.owner);
         if !snapshot.inventory.iter().all(InventoryStamp::valid) {
             return Err("SEARCH_CHANGED: Inventory changed".into());
         }
-        cache.insert(scope, ready.clone());
+        // The row and metadata budgets are shared across all cached scopes,
+        // including repeated copies of a folder also present in a global index.
+        while cache.len() >= 4
+            || rows + cache.values().map(|entry| entry.rows).sum::<usize>() > ROW_LIMIT
+            || text_bytes + cache.values().map(|entry| entry.text_bytes).sum::<usize>() > TEXT_LIMIT
+        {
+            let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            cache.remove(&oldest);
+        }
+        cache.insert(
+            scope,
+            CachedIndex {
+                ready: ready.clone(),
+                rows,
+                text_bytes,
+                used: std::time::Instant::now(),
+            },
+        );
         ready
     };
     let owner = account.clone();
     tokio::task::spawn_blocking(move || {
-        let ready = ready.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ready = ready.lock().unwrap_or_else(|e| e.into_inner());
         owner.validate()?;
         ready.ticket.validate(&owner)?;
         if !ready.inventory.iter().all(InventoryStamp::valid) {
@@ -796,16 +980,12 @@ pub(crate) async fn search(
         if metadata_revision(&store_root)? != ready.revision {
             return Err("SEARCH_CHANGED: Local metadata changed".into());
         }
-        if query.offset > 0 && query.index_id.is_none() {
-            return Err("SEARCH_CHANGED: Page requires an index generation".into());
-        }
-        if query.index_id.as_ref().is_some_and(|id| id != &ready.id) {
-            return Err("SEARCH_CHANGED: Page belongs to an expired index".into());
-        }
-        let mut reply = ready
-            .index
-            .search(&query, &crypto, ready.complete, ready.offline)?;
-        reply.index_id = ready.id.clone();
+        let (index_id, date_anchor) = ready.window(&query)?;
+        let mut reply =
+            ready
+                .index
+                .search_at(&query, &crypto, ready.complete, ready.offline, date_anchor)?;
+        reply.index_id = index_id;
         ready.ticket.validate(&owner)?;
         if metadata_revision(&store_root)? != ready.revision
             || VAULT_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != vault_epoch
@@ -840,10 +1020,7 @@ pub(crate) async fn inventory_summary<T: Send + 'static>(
         owner: account.owner,
         folder: None,
     };
-    let ready = indexes()
-        .get(&scope)
-        .cloned()
-        .ok_or("SEARCH_CHANGED: Index expired")?;
+    let ready = cached_index(&scope).ok_or("SEARCH_CHANGED: Index expired")?;
     let epoch = VAULT_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
     let credential = crypto.current_credential().ok().map(|(id, _)| id);
     tokio::task::spawn_blocking(move || {

@@ -116,3 +116,47 @@ test('a free account can browse, accept the terms, resume the same checkout, and
   await expect(receipt).toHaveCount(0);
   expect(await nativeCalls(page, 'cmd_begin_supporter_checkout')).toHaveLength(0);
 });
+
+test('C1 an expired purchaser sees recovery without a new purchase prompt on the sponsor banner', async ({ page }) => {
+  await desktopFixture(page, { supporterState: 'expired' });
+  await page.goto('/');
+  await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible();
+  const banner = page.getByRole('complementary', { name: /Sponsored advertisement/ });
+  await expect(banner.locator('iframe')).toBeVisible();
+  const license = banner.getByRole('button', { name: /lifetime|license|restore|refresh|recover/i });
+  await expect(license).toBeVisible();
+  const bannerAction = await license.innerText();
+  await license.click();
+  const section = page.locator('#desktop-supporter-section');
+  await expect(section).toContainText('do not pay again');
+  await expect(section.getByText('Already supported? Restore with a recovery code', { exact: true })).toBeVisible();
+  await expect(section.getByRole('button', { name: 'Get lifetime ad-free · $5', exact: true })).toHaveCount(0);
+  expect(await nativeCalls(page, 'cmd_begin_supporter_checkout')).toHaveLength(0);
+  expect(bannerAction).not.toContain('Get lifetime ad-free');
+  expect(bannerAction).not.toContain('$5');
+});
+
+for (const condition of ['saved receipt','pending checkout'] as const) {
+  test('the sponsor opens license settings without offering another purchase for a '+condition,async({page})=>{
+    await desktopFixture(page,{supporterState:'inactive',settings:{supporterPromptLastShownAt:Date.now()}});
+    await page.addInitScript(state=>{
+      const bridge=(window as any).__TAURI_INTERNALS__, invoke=bridge.invoke;
+      bridge.invoke=async(name:string,args:unknown)=>{
+        const answer=await invoke(name,args);
+        if(name==='cmd_get_supporter_status'||name==='cmd_refresh_supporter') {
+          return {...answer,recovery_code_saved:state==='saved receipt',checkout_pending:state==='pending checkout'};
+        }
+        return answer;
+      };
+    },condition);
+    await page.goto('/');
+    const ad = page.getByRole('complementary',{name:/Sponsored advertisement/});
+    await expect(ad.locator('iframe')).toBeVisible();
+    await expect(ad.getByRole('button',{name:/\$5/})).toHaveCount(0);
+    await ad.getByRole('button',{name:'Lifetime Ad-Free Supporter License'}).click();
+    const section=page.locator('#desktop-supporter-section');
+    await expect(section).toBeVisible();
+    await expect(section.getByRole('button',{name:/Get lifetime ad-free/})).toHaveCount(0);
+    expect(await nativeCalls(page,'cmd_begin_supporter_checkout')).toHaveLength(0);
+  });
+}

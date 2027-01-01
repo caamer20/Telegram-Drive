@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { desktopFixture, nativeCalls, openSettings } from './desktop-fixture';
 import { SPONSOR_AD_INTERVAL_MS } from '../../src/services/supporterVisibility';
 
@@ -7,6 +7,18 @@ import { SPONSOR_AD_INTERVAL_MS } from '../../src/services/supporterVisibility';
 // not what Adsterra renders inside it.
 const LOAD_TIMEOUT_MS = 12_000;
 const COUNTDOWN_MS = 10_000;
+
+// Each displayed tick schedules the next one after React commits. A single
+// virtual jump can skip those commits in WebKit. Keep the same time budget.
+async function finishCountdown(page: Page, banner: Locator) {
+  const label = () => banner.evaluateAll(nodes => nodes[0]?.getAttribute('aria-label') ?? null);
+  for (let elapsed = 0; elapsed < COUNTDOWN_MS; elapsed += 1_000) {
+    const before = await label();
+    await page.clock.runFor(1_000);
+    if (before !== null) await expect.poll(label).not.toBe(before);
+  }
+  await page.clock.runFor(2_000);
+}
 
 test('a finished transfer leaves the sponsor and its lifetime license action usable', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 700 });
@@ -67,7 +79,7 @@ test('the sponsor card is sandboxed on loopback, closes by itself and returns on
   // ten-second countdown then closes the placement without interaction.
   await page.clock.runFor(LOAD_TIMEOUT_MS + 500);
   await expect(banner).toContainText('Closes in');
-  await page.clock.runFor(COUNTDOWN_MS + 2_000);
+  await finishCountdown(page, banner);
   await expect(banner).toHaveCount(0);
 
   await page.clock.fastForward(SPONSOR_AD_INTERVAL_MS - 60_000);
@@ -127,7 +139,7 @@ test('the selected separate sponsor origin remains sandboxed and its fallback op
   await banner.getByRole('button',{name:/browser/i}).click();
   const calls=await page.evaluate(()=>(window as any).__desktopTest.calls);
   expect(calls.some((call:any)=>call.command==='plugin:shell|open' && call.args.path?.includes('psid=desktop_banner_fallback'))).toBeTruthy();
-  await page.clock.runFor(COUNTDOWN_MS+2000);
+  await finishCountdown(page, banner);
   await expect(banner).toHaveCount(0);
 });
 
@@ -152,7 +164,9 @@ test('a returning sponsor cycle waits for fresh health before requesting any old
   await page.goto('/');
   const banner=page.getByRole('complementary',{name:/Sponsored advertisement/});
   await expect(banner.locator('iframe')).toHaveAttribute('src',/15997/);
-  await page.clock.runFor(LOAD_TIMEOUT_MS+COUNTDOWN_MS+3000);
+  await page.clock.runFor(LOAD_TIMEOUT_MS + 1_000);
+  await expect(banner).toContainText('Closes in');
+  await finishCountdown(page, banner);
   await expect(banner).toHaveCount(0);
   requests.length=0;
   await page.evaluate(()=>{(window as any).__desktopTest.holdStartupHealth=true;});
@@ -171,7 +185,9 @@ test('a pending sponsor-origin lookup cannot postpone the visible fallback deadl
   await page.goto('/');
   const banner = page.getByRole('complementary', {name: /Sponsored advertisement/});
   await expect(banner.locator('iframe')).toBeVisible();
-  await page.clock.runFor(LOAD_TIMEOUT_MS + COUNTDOWN_MS + 3_000);
+  await page.clock.runFor(LOAD_TIMEOUT_MS + 1_000);
+  await expect(banner).toContainText('Closes in');
+  await finishCountdown(page, banner);
   await expect(banner).toHaveCount(0);
   await page.evaluate(() => { (window as any).__desktopTest.holdStartupHealth = true; });
   await page.clock.fastForward(SPONSOR_AD_INTERVAL_MS + 1_000);
@@ -180,7 +196,7 @@ test('a pending sponsor-origin lookup cannot postpone the visible fallback deadl
   await page.clock.runFor(LOAD_TIMEOUT_MS + 500);
   await expect(banner).toContainText('Closes in');
   await expect(banner.getByRole('button', {name: /browser/i})).toBeVisible();
-  await page.clock.runFor(COUNTDOWN_MS + 2_000);
+  await finishCountdown(page, banner);
   await expect(banner).toHaveCount(0);
 });
 

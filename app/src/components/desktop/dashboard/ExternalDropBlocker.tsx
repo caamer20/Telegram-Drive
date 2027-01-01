@@ -3,15 +3,16 @@ import { flushSync } from 'react-dom';
 import { useModalFocus } from '../../../hooks/useModalFocus';
 import { Upload } from 'lucide-react';
 import { isTauri } from '@tauri-apps/api/core';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { useTranslation } from 'react-i18next';
 
 import type { DropUploadResult } from '../../../types';
 import { DragDropOverlay } from './DragDropOverlay';
 
 interface ExternalDropBlockerProps {
-    currentFolderName: string;
+    currentFolderName: string | null;
     enabled?: boolean;
+    blocked?: boolean;
+    allowReplacement?: boolean;
     onFilesDropped: (paths: string[]) => Promise<DropUploadResult> | DropUploadResult;
     onUploadClick?: () => void;
 }
@@ -24,6 +25,8 @@ interface ExternalDropBlockerProps {
 export function ExternalDropBlocker({
     currentFolderName,
     enabled = true,
+    blocked = false,
+    allowReplacement = false,
     onFilesDropped,
     onUploadClick,
 }: ExternalDropBlockerProps) {
@@ -37,6 +40,16 @@ export function ExternalDropBlocker({
     const lastDropRef = useRef<{ signature: string; timestamp: number } | null>(null);
 
     onFilesDroppedRef.current = onFilesDropped;
+    // Native WebView drops bypass normal pointer hit testing on modal overlays.
+    // Keep the subscription alive while a dialog closes. Only a native drop
+    // on a file view can replace a pending upload in the protection chooser.
+    const dropState = useRef({ blocked, allowReplacement });
+    dropState.current = { blocked, allowReplacement };
+    const covered = (native = false) => dropState.current.blocked || Boolean(document.querySelector(
+        native && dropState.current.allowReplacement
+            ? '[aria-modal="true"]:not([data-upload-choice]), [data-file-menu-open]'
+            : '[aria-modal="true"], [data-file-menu-open]',
+    ));
 
     useEffect(() => {
         if (!enabled) {
@@ -53,13 +66,14 @@ export function ExternalDropBlocker({
             const handleDragEnter = (event: DragEvent) => {
                 if (!event.dataTransfer?.types.includes('Files')) return;
                 event.preventDefault();
+                if (covered()) return;
                 setDetectedCount(event.dataTransfer.items.length || event.dataTransfer.files.length);
                 setIsDragging(true);
             };
             const handleDragOver = (event: DragEvent) => {
                 if (!event.dataTransfer?.types.includes('Files')) return;
                 event.preventDefault();
-                event.dataTransfer.dropEffect = 'copy';
+                event.dataTransfer.dropEffect = covered() ? 'none' : 'copy';
             };
             const handleDragLeave = (event: DragEvent) => {
                 if (event.relatedTarget !== null) return;
@@ -71,7 +85,7 @@ export function ExternalDropBlocker({
                 event.preventDefault();
                 setIsDragging(false);
                 setDetectedCount(0);
-                setShowFallback(true);
+                if (!covered()) setShowFallback(true);
             };
 
             document.addEventListener('dragenter', handleDragEnter, true);
@@ -96,44 +110,53 @@ export function ExternalDropBlocker({
         let disposed = false;
         let unlisten: (() => void) | undefined;
 
-        getCurrentWebview().onDragDropEvent(async (event) => {
+        // Browser previews use DOM drops. Load the native bridge only while
+        // an enabled desktop surface actually needs webview event delivery.
+        const register = async () => {
+            const { getCurrentWebview } = await import('@tauri-apps/api/webview');
             if (disposed) return;
+            return getCurrentWebview().onDragDropEvent(async (event) => {
+                if (disposed) return;
 
-            switch (event.payload.type) {
-                case 'enter':
-                    setDetectedCount(event.payload.paths.length);
-                    setIsDragging(event.payload.paths.length > 0);
-                    break;
-                case 'over':
-                    break;
-                case 'leave':
-                    clearNativeDrop();
-                    break;
-                case 'drop': {
-                    clearNativeDrop();
-                    const paths = event.payload.paths.filter(path => path.trim().length > 0);
-                    if (paths.length === 0) return;
+                switch (event.payload.type) {
+                    case 'enter':
+                        if (covered(true)) return;
+                        setDetectedCount(event.payload.paths.length);
+                        setIsDragging(event.payload.paths.length > 0);
+                        break;
+                    case 'over':
+                        break;
+                    case 'leave':
+                        clearNativeDrop();
+                        break;
+                    case 'drop': {
+                        clearNativeDrop();
+                        if (covered(true)) return;
+                        const paths = event.payload.paths.filter(path => path.trim().length > 0);
+                        if (paths.length === 0) return;
 
-                    // Guard against duplicate native delivery during webview/window
-                    // transitions without suppressing a later intentional re-drop.
-                    const signature = [...paths].sort().join('\u0000');
-                    const now = Date.now();
-                    const lastDrop = lastDropRef.current;
-                    if (lastDrop && lastDrop.signature === signature && now - lastDrop.timestamp < 750) {
-                        return;
+                        // Guard against duplicate native delivery during webview/window
+                        // transitions without suppressing a later intentional re-drop.
+                        const signature = [...paths].sort().join('\u0000');
+                        const now = Date.now();
+                        const lastDrop = lastDropRef.current;
+                        if (lastDrop && lastDrop.signature === signature && now - lastDrop.timestamp < 750) {
+                            return;
+                        }
+                        lastDropRef.current = { signature, timestamp: now };
+
+                        try {
+                            await onFilesDroppedRef.current(paths);
+                        } catch (error) {
+                            console.error('[ExternalDropBlocker] Failed to queue dropped files:', error);
+                        }
+                        break;
                     }
-                    lastDropRef.current = { signature, timestamp: now };
-
-                    try {
-                        await onFilesDroppedRef.current(paths);
-                    } catch (error) {
-                        console.error('[ExternalDropBlocker] Failed to queue dropped files:', error);
-                    }
-                    break;
                 }
-            }
-        }).then(listener => {
-            if (disposed) listener();
+            });
+        };
+        void register().then(listener => {
+            if (disposed) listener?.();
             else unlisten = listener;
         }).catch(error => {
             console.error('[ExternalDropBlocker] Failed to register native drop listener:', error);

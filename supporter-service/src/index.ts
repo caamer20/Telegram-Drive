@@ -562,7 +562,8 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (request.method === 'GET' && url.pathname === '/checkout/cancel') {
     const claimId = url.searchParams.get('claim');
     if (claimId) await markCheckoutCancelled(env, claimId);
-    return html(checkoutResultHtml('Checkout cancelled', 'No supporter activation was completed.', false));
+    // This link can be reopened after payment. Keep the response independent of claim state.
+    return html(checkoutResultHtml('Return to Telegram Drive', 'Check your payment status in Telegram Drive. If you already paid, do not pay again.', false));
   }
   if (request.method === 'POST' && url.pathname === '/v1/activate') return activateWithRecovery(request, env);
   if (request.method === 'POST' && url.pathname === '/v1/challenge') return createRefreshChallenge(request, env);

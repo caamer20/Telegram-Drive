@@ -1,3 +1,4 @@
+import { HelpTip } from './HelpTip';
 import { FolderOpen, Plus, UploadCloud } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../ui';
@@ -33,6 +34,7 @@ export function EmptyState({ onUpload }: EmptyStateProps) {
             >
                 {t('common.upload_file')}
             </Button>
+            <HelpTip topic="empty" />
 
             <p className="mt-5 text-badge text-app-text-tertiary">
                 Tip: Use <kbd className="rounded-control border border-app-border bg-app-surface-sunken/45 px-1.5 py-0.5 font-mono text-app-text-secondary">Ctrl/Cmd + F</kbd> to search

@@ -21,15 +21,16 @@ import { userFacingError } from '../services/userFacingError';
 import { evaluateAndroidTransferPolicy, type AndroidTransferEnvironment, type AndroidTransferGate } from '../services/androidTransferPolicy';
 import {
     clearTerminalTransfers,
+    type ReviewedTerminalRecord,
     downloadItemToTransferRequest,
     enqueueDesktopTransfers,
-    listenToDesktopTransfers,
-    listDesktopTransfers,
     supplyTransferPromptToken,
     transferBulkAction,
     transferItemAction,
     transferJobToDownloadItem,
 } from '../services/desktopTransferEngine';
+import { observeDesktopQueue } from '../services/desktopTransferQueue';
+import { isProtectedTransfer } from '../services/transferAttention';
 
 interface ProgressPayload {
     id: string;
@@ -124,34 +125,30 @@ export function useFileDownload(
 
     // Desktop queue state is a revisioned projection of the durable Rust engine.
     useEffect(() => {
-        if (isAndroidPlatform) return;
-        let disposed = false;
-        let unlisten: UnlistenFn | undefined;
-        const accept = (
-            job: Awaited<ReturnType<typeof listDesktopTransfers>>[number],
-            notifyTransition = false,
-        ) => {
-            if (disposed || !ownerId || ownerRef.current !== ownerId || job.ownerId !== ownerId || job.direction !== 'download') return;
-            const knownRevision = desktopRevisionsRef.current.get(job.id) || 0;
-            if (job.revision < knownRevision) return;
-            const previousStatus = desktopStatusesRef.current.get(job.id);
-            desktopRevisionsRef.current.set(job.id, job.revision);
-            desktopStatusesRef.current.set(job.id, job.status);
-            const item = transferJobToDownloadItem(job);
-            setDownloadQueue(queue => queue.some(candidate => candidate.id === item.id)
-                ? queue.map(candidate => candidate.id === item.id ? item : candidate)
-                : [...queue, item]);
-            // Folder Sync downloads into its mapped folder and reports there.
-            if (notifyTransition && previousStatus !== job.status && !job.origin) {
+        if (isAndroidPlatform || !ownerId) return;
+        return observeDesktopQueue({
+            ownerId,
+            direction: 'download',
+            current: capture(),
+            revisions: desktopRevisionsRef.current,
+            statuses: desktopStatusesRef.current,
+            project: transferJobToDownloadItem,
+            update: setDownloadQueue,
+            transition(job) {
+                // Folder Sync downloads into its mapped folder and reports there.
+                if (job.origin) return;
                 if (job.status === 'completed' && job.downloadOutcome === 'skipped') {
                     toast.info(t('downloadCollision.skipped'));
                 } else if (job.status === 'completed') {
                     triggerHaptic('success');
                     announceSupporterValueMoment('download_completed');
-                    toast.success(i18n.t('transfer_copy.downloaded',{name:job.filename}), job.savePath ? {
+                    const protectedName = isProtectedTransfer(job);
+                    const name = protectedName ? t('settings.protected') : job.filename;
+                    const savePath = protectedName ? undefined : job.savePath;
+                    toast.success(t('transfer_copy.downloaded', { name }), savePath ? {
                         action: {
-                            label: i18n.t('common.show_in_folder'),
-                            onClick: () => { void revealItemInDir(job.savePath as string); },
+                            label: t('common.show_in_folder'),
+                            onClick: () => { if (isCurrent()) void revealItemInDir(savePath); },
                         },
                     } : undefined);
                     if (!webDavTipShownRef.current) {
@@ -165,35 +162,18 @@ export function useFileDownload(
                         }), 900);
                     }
                 } else if (job.status === 'failed') {
-                    toast.error(i18n.t('transfer_copy.download_failed',{name:job.filename}));
+                    const name = isProtectedTransfer(job) ? t('settings.protected') : job.filename;
+                    toast.error(t('transfer_copy.download_failed', { name }));
                 } else if (job.status === 'waiting_for_unlock') {
                     toast.warning(t('settings.encryption_mode_passphrase'));
                 }
-            }
-        };
-        void listenToDesktopTransfers(job => accept(job, true), id => {
-            if (disposed || !isCurrent()) return;
-            desktopRevisionsRef.current.delete(id);
-            desktopStatusesRef.current.delete(id);
-            setDownloadQueue(queue => queue.filter(item => item.id !== id));
-        }).then(async listener => {
-            if (disposed) {
-                listener();
-                return;
-            }
-            unlisten = listener;
-            const jobs = await listDesktopTransfers();
-            jobs.forEach(job => accept(job));
-        }).catch(error => {
-            if (disposed || !isCurrent()) return;
-            console.error('[Download] Could not attach to the desktop transfer engine:', error);
-            toast.error(i18n.t('transfer_copy.queue_load_error'));
+            },
+            error(error) {
+                console.error('[Download] Could not attach to the desktop transfer engine:', error);
+                toast.error(i18n.t('transfer_copy.queue_load_error'));
+            },
         });
-        return () => {
-            disposed = true;
-            unlisten?.();
-        };
-    }, [t, updateSetting, ownerId]);
+    }, [t, updateSetting, ownerId, capture]);
 
     // Load saved queue on mount
     useEffect(() => {
@@ -653,7 +633,8 @@ export function useFileDownload(
         await enqueueDownloadItems([newItem]);
     };
 
-    const queueBulkDownload = async (files: TelegramFile[], folderId: number | null) => {
+    const queueBulkDownload = async (files: TelegramFile[], folderId: number | null, current: () => boolean = () => true) => {
+        if (!current()) return;
         requireCurrent();
         const actionOwnerId = ownerId;
         // On Android, skip the directory picker — the Rust backend handles saving
@@ -674,9 +655,10 @@ export function useFileDownload(
         }
 
         const enqueueFiles = async (dir: string) => {
+            if (!current()) return;
             if (!isCurrent() || ownerRef.current !== actionOwnerId) throw new Error("ACCOUNT_CHANGED");
             const collisionPolicy = await chooseDownloadCollision();
-            if (!collisionPolicy) return;
+            if (!collisionPolicy || !current()) return;
             if (!isCurrent() || ownerRef.current !== actionOwnerId) throw new Error("ACCOUNT_CHANGED");
             const separator = dir.includes('\\') ? '\\' : '/';
             const newItems: DownloadItem[] = files.map(file => {
@@ -693,7 +675,8 @@ export function useFileDownload(
                 };
             });
             const prepared: DownloadItem[] = [];
-            const valid = credentialScope();
+            const credentialsCurrent = credentialScope();
+            const valid = () => current() && credentialsCurrent();
             const batch: { passphrase?: string; declined?: boolean } = {};
             for (const [index, item] of newItems.entries()) {
                 if (!isCurrent() || ownerRef.current !== actionOwnerId) throw new Error("ACCOUNT_CHANGED");
@@ -711,7 +694,7 @@ export function useFileDownload(
                 });
             }
             batch.passphrase = undefined;
-            if (!prepared.length) return;
+            if (!prepared.length || !valid()) return;
             await enqueueDownloadItems(prepared);
             toast.info(i18n.t('transfer_copy.queued_downloads',{count:prepared.length}));
         };
@@ -733,8 +716,10 @@ export function useFileDownload(
         }
 
         const dirPath = await pickWithFallback(
-            () => open({ directory: true, multiple: false, title: i18n.t('common.download_destination') }),
-            () => queueBulkDownload(files, folderId),
+            () => current() && isCurrent()
+                ? open({ directory: true, multiple: false, title: i18n.t('common.download_destination') })
+                : Promise.resolve(null),
+            'retry-dialog',
             {
                 errorTitle: 'Folder picker failed',
                 onBrowserPicker: async () => {
@@ -745,23 +730,23 @@ export function useFileDownload(
                 },
             },
         );
-        if (!dirPath) return;
+        if (!dirPath || !current() || !isCurrent()) return;
         const accepted = await confirm({
             title: i18n.t('transfer_copy.confirm_download'),
             message: i18n.t('transfer_copy.selection_summary',{count:files.length,size:formatBytes(totalSize),destination:dirPath}),
             confirmText: i18n.t('files.download'),
             variant: 'info',
         });
-        if (!accepted) return;
+        if (!accepted || !current()) return;
         lastDownloadDirectoryRef.current = dirPath;
         await enqueueFiles(dirPath);
     };
 
-    const clearFinished = () => {
+    const clearFinished = (approvedRecords?: readonly ReviewedTerminalRecord[]) => {
         if (!isCurrent()) return;
         if (!isAndroidPlatform) {
-            void clearTerminalTransfers('download', true, ownerId).catch(error => { if (isCurrent()) toast.error(userFacingError(error, t)); });
-            return;
+            if (!ownerId || !approvedRecords?.length) return;
+            return clearTerminalTransfers('download', ownerId, approvedRecords);
         }
         setDownloadQueue(q => q.filter(i => !ownsItem(i) || i.status !== 'success'));
     };

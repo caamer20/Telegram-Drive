@@ -10,6 +10,7 @@ import type { SyncDirection, SyncPair, SyncPairStatus, SyncPreview, SyncPreviewR
 import { previewSyncPair } from '../../../services/syncService';
 import { userFacingError } from '../../../services/userFacingError';
 import { SyncPlanPreview } from './SyncPlanPreview';
+import { reviewSyncConflicts } from './SyncDashboard';
 
 const DEFAULT_IGNORES = '.git/\nnode_modules/\n.DS_Store';
 
@@ -135,6 +136,12 @@ export function SyncSettingsPanel() {
         <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${enabled ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0.5 rtl:-translate-x-0.5'}`} />
       </button>
     </div>
+    {ownerId && Boolean(status.data?.conflicts) && (
+      <button type="button" className="quiet-control min-h-9 border border-app-border px-3 text-sm text-app-accent"
+        onClick={() => reviewSyncConflicts(ownerId)}>
+        {t('v5Activity.reviewConflicts', {count: status.data?.conflicts})}
+      </button>
+    )}
     {!enabled && <p className="rounded-lg border border-app-accent/25 bg-app-accent/5 p-3 text-xs leading-5 text-app-text-secondary">{t('syncPreview.global_paused')}</p>}
     <div className="quiet-surface p-4">
       <label className="flex items-start gap-2 text-xs leading-5 text-app-text"><input type="checkbox" disabled={busy || settings.isLoading} checked={fastScan} onChange={event => void runAction(() => setScanner(event.target.checked ? 'incremental' : 'full'))} aria-describedby="sync-fast-scan-help" className="mt-1 accent-app-accent" />{t('syncPreview.fast_scan')}</label>

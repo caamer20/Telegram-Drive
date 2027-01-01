@@ -1,3 +1,4 @@
+import { openFromButton } from '../../../../shared/dialogTrigger';
 import { Globe, Key, Copy, Check, RefreshCw, Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useApiSettingsTab } from './useApiSettingsTab';
@@ -109,7 +110,7 @@ export default function ApiSettingsTab({ openAccessInfo }: { openAccessInfo: () 
                     </div>
                 )}
             </div>
-            <button type="button" onClick={openAccessInfo} className="quiet-control flex w-full items-center justify-center gap-2 border border-app-border-subtle px-3 py-2 text-xs font-medium text-app-accent"><Info className="h-3.5 w-3.5" aria-hidden="true" />{t('access_copy.rest_open')}</button>
+            <button type="button" onClick={openFromButton(openAccessInfo)} className="quiet-control flex w-full items-center justify-center gap-2 border border-app-border-subtle px-3 py-2 text-xs font-medium text-app-accent"><Info className="h-3.5 w-3.5" aria-hidden="true" />{t('access_copy.rest_open')}</button>
         </section>
     );
 }

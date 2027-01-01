@@ -1,3 +1,6 @@
+import { openFromButton } from '../../shared/dialogTrigger';
+import { useSettings } from '../../../context/SettingsContext';
+import { LayoutSettings } from './LayoutSettings';
 import { useState } from 'react';
 import { Check, Monitor, Moon, Palette, Plus, RotateCcw, Sparkles, Sun, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -32,6 +35,7 @@ const PALETTE_KEYS: { key: keyof ThemeColorPalette; labelKey: string }[] = [
 ];
 
 export function ThemesTab() {
+    const {hasStoredSettings} = useSettings();
     const { t } = useTranslation();
     const themeName = (theme: CustomTheme) => theme.isBuiltin && builtinThemeLabelKeys[theme.id] ? t(builtinThemeLabelKeys[theme.id]) : theme.name;
     const {
@@ -116,6 +120,7 @@ export function ThemesTab() {
         <section
             className="w-full space-y-6"
         >
+            {hasStoredSettings && <LayoutSettings />}
             <div className="space-y-2">
                 <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-app-text-secondary">
                     <Monitor className="h-3.5 w-3.5" />
@@ -308,7 +313,7 @@ export function ThemesTab() {
                     </div>
 
                     <button
-                        onClick={() => handleDeleteTheme(editingTheme.id)}
+                        onClick={openFromButton(() => void handleDeleteTheme(editingTheme.id))}
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-red-400 hover:bg-red-500/10 transition"
                     >
                         <Trash2 className="w-3.5 h-3.5" />

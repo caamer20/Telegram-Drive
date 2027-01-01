@@ -57,5 +57,7 @@ export async function manage(
     const args = { ownerId: source.ownerId, messageId: source.messageId, sourceFolderId: source.folderId, targetFolderId, ...secret };
     if (action === 'copy') await invoke('cmd_copy_multipart', args);
     else await invoke('cmd_manage_multipart', { ...args, action });
-    return isCurrent();
+    // The native mutation committed. Callers separately check whether this view
+    // may still issue more work or update its selection.
+    return true;
 }

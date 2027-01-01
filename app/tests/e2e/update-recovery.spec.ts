@@ -61,3 +61,84 @@ test('automatic update checks stay off when the user disabled them', async ({ pa
   expect(await nativeCalls(page, 'plugin:updater|check')).toHaveLength(0);
   await expect(page.getByText('A new version (3.9.6) is available!', { exact: true })).toHaveCount(0);
 });
+
+for (const pending of [false, true]) {
+  test('the first launch after ' + (pending ? 'an updater install' : 'a version change') + ' keeps the release notice usable and accurate', async ({ page }) => {
+    const { readFileSync } = await import('node:fs');
+    const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+    const notes = readFileSync(new URL('../../../CHANGELOG.md', import.meta.url), 'utf8').split(/^## \[.*$/m)[1].trim();
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await desktopFixture(page, { supporterState: 'active', nativeDrag: true });
+    await page.addInitScript(({ version, notes, pending }) => {
+      if (localStorage.getItem('telegram-drive.last-seen-version')) return;
+      localStorage.setItem('telegram-drive.last-seen-version', '4.7.2');
+      if (pending) localStorage.setItem('telegram-drive.pending-update', JSON.stringify({ toVersion: version, body: notes }));
+    }, { version, notes, pending });
+    await page.goto('/');
+    const dialog = page.getByRole('dialog', { name: "What's new in " + version, exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('heading')).toBeInViewport({ ratio: 1 });
+    const done = dialog.getByRole('button', { name: 'Continue', exact: true });
+    await expect(done).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByText('The signed update was verified before installation.')).toHaveCount(pending ? 1 : 0);
+    if (pending) {
+      const body = dialog.getByText(notes, { exact: true });
+      await expect(body).toHaveText(notes);
+      await body.focus();
+      await page.keyboard.press('End');
+      await expect.poll(() => body.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2);
+    }
+    await page.evaluate(() => (window as any).__desktopTest.emit('tauri://drag-drop', { paths: ['/fixtures/Unexpected.txt'], position: { x: 300, y: 300 } }));
+    expect(await nativeCalls(page, 'cmd_validate_dropped_paths')).toHaveLength(0);
+    await done.click();
+    await expect(dialog).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem('telegram-drive.pending-update'))).toBeNull();
+    expect(await nativeCalls(page, 'cmd_begin_supporter_checkout')).toHaveLength(0);
+  });
+}
+
+test('returning to the original app after an interrupted update discards the abandoned notice', async ({ page }) => {
+  await desktopFixture(page, { update: true, supporterState: 'active' });
+  await page.goto('/');
+  const ready = page.getByText('Holiday folder photo.jpg', { exact: true });
+  await expect(ready).toBeVisible();
+  await openSettings(page);
+  await page.evaluate(() => { (window as any).__desktopTest.installFails = false; });
+  await page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Settings', exact: true }) }).getByRole('button', { name: 'Update & Restart', exact: true }).click({ timeout: 15_000 });
+  await expect.poll(async () => (await nativeCalls(page, 'plugin:process|restart')).length).toBe(1);
+  const receipt = () => page.evaluate(() => localStorage.getItem('telegram-drive.pending-update'));
+  expect(JSON.parse((await receipt())!)).toMatchObject({ toVersion: '3.9.6', body: 'Reliability update' });
+
+  // The fixture leaves the original bundle in place despite the requested restart.
+  await page.reload();
+  await expect(ready).toBeVisible();
+  await expect(page.getByRole('dialog', { name: /What's new/ })).toHaveCount(0);
+  expect(await receipt()).toBeNull();
+  expect(await nativeCalls(page, 'plugin:updater|install')).toHaveLength(0);
+  expect(await nativeCalls(page, 'cmd_begin_supporter_checkout')).toHaveLength(0);
+});
+
+test('dismissing an update during setup keeps the theme and keyboard help usable without installing', async ({ page }) => {
+  await desktopFixture(page, {
+    signedOut: true, update: true, settings: { crashReportingConsentSeen: false, autoUpdate: true },
+  });
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('No thanks').click();
+  await expect(button('Update & Restart')).toBeVisible({ timeout: 15_000 });
+  await button('Close').focus();
+  await page.keyboard.press('Enter');
+  await expect(button('Update & Restart')).toHaveCount(0);
+  await button('Switch to Light Mode').click();
+  await expect(button('Switch to Dark Mode')).toBeVisible();
+  await button('How do I get my API credentials?').focus();
+  await page.keyboard.press('Enter');
+  await button('Close help').click();
+  await expect(button('Switch to Dark Mode')).toBeVisible();
+  for (const command of ['plugin:updater|download', 'plugin:updater|install', 'plugin:process|restart']) {
+    expect(await nativeCalls(page, command)).toHaveLength(0);
+  }
+});

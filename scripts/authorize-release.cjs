@@ -23,7 +23,7 @@ try {
   requireTrue(sha === env.GITHUB_SHA && sha === env.RELEASE_APPROVED_SHA && tree === env.RELEASE_APPROVED_TREE && tag === env.RELEASE_APPROVED_TAG, 'Owner approval does not match the exact release source.');
   requireTrue(git('rev-parse', '--verify', 'refs/tags/' + tag + '^{commit}') === sha, 'Tag does not resolve to the approved commit.');
   git('merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main');
-  verify({ tag, appRoot: 'app', changelog: 'CHANGELOG.md' });
+  verify({ tag, appRoot: 'app', changelog: 'CHANGELOG.md', requireFinalStableNotes: true });
   const environment = JSON.parse(environmentFile ? fs.readFileSync(environmentFile, 'utf8') : execFileSync('gh', ['api', '--hostname', 'github.com', 'repos/caamer20/Telegram-Drive/environments/desktop-release-approval'], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }));
   requireTrue(environment.name === 'desktop-release-approval' && environment.protection_rules?.some(rule => rule.type === 'required_reviewers' && rule.reviewers?.length > 0) && environment.deployment_branch_policy?.custom_branch_policies === true, 'The release approval environment needs actual reviewers and selected tag restrictions.');
   console.log('[release-authorization] Exact tag, source, lifted hold and protected approval environment verified.');

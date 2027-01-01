@@ -163,12 +163,21 @@ test('local access explanations localize credential and encryption boundaries wi
  const explanation=page.getByRole('dialog',{name:'Cómo funciona el acceso REST',exact:true});await expect(explanation).toBeVisible();
  await expect(explanation).toContainText('Cada solicitud debe incluir la clave de API generada.');
  await expect(explanation).toContainText('el acceso local no evita el cifrado.');
- await page.keyboard.press('Escape');await expect(explanation).toHaveCount(0);await expect(opener).toBeFocused();await page.keyboard.press('Tab');expect(await settings.evaluate(element=>element.contains(document.activeElement))).toBe(true);
+ await page.keyboard.press('Escape');await expect(explanation).toHaveCount(0);await expect(opener).toBeFocused();
+ await page.keyboard.press('Tab');
+ expect(await settings.evaluate(element=>element.contains(document.activeElement))).toBe(true);
+ const cacheLimit=settings.getByRole('slider');
+ await expect(cacheLimit).toBeFocused();
+ await page.keyboard.press('Shift+Tab');
+ await expect(opener).toBeFocused();
  await settings.getByRole('button',{name:es.settings.tab_advanced,exact:true}).click();await settings.getByRole('button',{name:/^WebDAV/}).click();
- await settings.getByRole('button',{name:es.access_copy?.webdav_open ?? 'Understand WebDAV permissions',exact:true}).click();
+ const webDavOpener=settings.getByRole('button',{name:es.access_copy?.webdav_open ?? 'Understand WebDAV permissions',exact:true});
+ await webDavOpener.click();
  const dav=page.getByRole('dialog',{name:'Cómo funciona el acceso WebDAV',exact:true});await expect(dav).toBeVisible();
  await expect(dav).toContainText('/dav/<token>/');await expect(dav).toContainText('El acceso como invitado o anónimo sin ese token no está permitido.');
- await dav.getByRole('button',{name:es.ui_copy.understood,exact:true}).click();await expect(dav).toHaveCount(0);await page.keyboard.press('Escape');await expect(settings).toHaveCount(0);await expect(outside).toBeFocused();
+ await dav.getByRole('button',{name:es.ui_copy.understood,exact:true}).click();await expect(dav).toHaveCount(0);
+ await expect(webDavOpener).toBeFocused();
+ await page.keyboard.press('Escape');await expect(settings).toHaveCount(0);await expect(outside).toBeFocused();
  expect(await nativeCalls(page,'cmd_set_api_settings')).toHaveLength(0);expect(await nativeCalls(page,'cmd_set_webdav_settings')).toHaveLength(0);
 });
 

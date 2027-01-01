@@ -4,6 +4,17 @@
 use crate::vpn_optimizer::{NetworkConfig, ProxyConfig, ProxyCredentialUpdate, VpnConfig};
 use tauri::State;
 
+/// Use the same private replacement on manual save, autosave and application
+/// exit. All other stores keep their existing writers and serialized formats.
+pub(crate) fn store_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri_plugin_store::Builder::default()
+        .writer_for_file(
+            crate::app_paths::SETTINGS_FILE,
+            crate::atomic_fs::write_settings_atomic,
+        )
+        .build()
+}
+
 // Serialize fallback reads and disposal of failed resources. Healthy settings
 // continue using the SDK's shared store and its regular write path.
 static SETTINGS_RELOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());

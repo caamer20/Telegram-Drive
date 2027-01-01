@@ -1,6 +1,7 @@
 import type { TelegramFile, TelegramFolder } from '../../../types';
 import { renameKind } from '../../../services/fileIdentity';
-import { isMediaFile, isPdfFile } from '../../../utils';
+import { isPdfFile } from '../../../utils';
+import { isPlaybackFile } from '../../../services/searchPolicy';
 
 type FilePreviewAction = 'open' | 'play' | 'view_pdf' | 'preview';
 
@@ -21,10 +22,10 @@ export function describeFileActions(file: TelegramFile): FileActionDescriptor {
     canRename: renameKind(file) !== null,
     previewAction: isFolder
       ? 'open'
-      : isMediaFile(file.name)
-        ? 'play'
-        : isPdfFile(file.name)
-          ? 'view_pdf'
+      : isPdfFile(file.name)
+        ? 'view_pdf'
+        : isPlaybackFile(file)
+          ? 'play'
           : 'preview',
   };
 }
@@ -39,8 +40,9 @@ export function resolvePublicFolderUsername(
   folders: TelegramFolder[] | undefined,
   activeFolderId: number | null | undefined,
 ): string | null {
-  const folder = folders?.find(candidate => candidate.id === file.folder_id)
-    ?? folders?.find(candidate => candidate.id === activeFolderId);
+  const origin = file.folder_id === undefined ? activeFolderId : file.folder_id;
+  if (origin == null) return null;
+  const folder = folders?.find(candidate => candidate.id === origin);
   const legacyFolder = folder as FolderWithLegacyPeer | undefined;
   return folder?.username ?? legacyFolder?.chat?.username ?? legacyFolder?.channel?.username ?? null;
 }

@@ -705,24 +705,25 @@ impl Store {
         }
         Ok((rows, hidden))
     }
+    pub(super) fn snapshot_count(&self) -> Result<usize> {
+        let mut statement = self
+            .db
+            .prepare(format!(
+                "SELECT COUNT(*) FROM workspace_files f WHERE {VISIBLE}"
+            ))
+            .map_err(|error| error.to_string())?;
+        statement.next().map_err(|error| error.to_string())?;
+        usize::try_from(
+            statement
+                .read::<i64, _>(0)
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())
+    }
+
     /// A bounded page inside the caller's read transaction. Hidden removals are
     /// excluded before LIMIT; tag and membership reads cover only this page.
-    pub fn snapshot_page(&self, offset: usize, limit: usize) -> Result<(Snapshot, usize)> {
-        let total = {
-            let mut statement = self
-                .db
-                .prepare(format!(
-                    "SELECT COUNT(*) FROM workspace_files f WHERE {VISIBLE}"
-                ))
-                .map_err(|error| error.to_string())?;
-            statement.next().map_err(|error| error.to_string())?;
-            usize::try_from(
-                statement
-                    .read::<i64, _>(0)
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?
-        };
+    pub(super) fn snapshot_page(&self, offset: usize, limit: usize) -> Result<Snapshot> {
         let mut statement = self.db.prepare(format!("SELECT f.key,f.metadata,f.folder_name,r.value,p.value FROM workspace_files f LEFT JOIN workspace_records r ON r.kind='favorite' AND r.id=f.key LEFT JOIN workspace_records p ON p.kind='pin' AND p.id=f.key WHERE {VISIBLE} ORDER BY json_extract(f.metadata,'$.created_at') DESC,f.key LIMIT ? OFFSET ?")).map_err(|error| error.to_string())?;
         statement
             .bind(&[Value::Integer(limit as i64), Value::Integer(offset as i64)][..])
@@ -784,28 +785,25 @@ impl Store {
                 }
             }
         }
-        Ok((
-            Snapshot {
-                owner_id: self.owner.to_string(),
-                files,
-                collections: if offset == 0 {
-                    self.records("collection")?
-                } else {
-                    Vec::new()
-                },
-                searches: if offset == 0 {
-                    self.records("search")?
-                } else {
-                    Vec::new()
-                },
-                scans: if offset == 0 {
-                    self.records("scan")?
-                } else {
-                    Vec::new()
-                },
+        Ok(Snapshot {
+            owner_id: self.owner.to_string(),
+            files,
+            collections: if offset == 0 {
+                self.records("collection")?
+            } else {
+                Vec::new()
             },
-            total,
-        ))
+            searches: if offset == 0 {
+                self.records("search")?
+            } else {
+                Vec::new()
+            },
+            scans: if offset == 0 {
+                self.records("scan")?
+            } else {
+                Vec::new()
+            },
+        })
     }
     pub fn snapshot(&self) -> Result<Snapshot> {
         let removals = self.records::<serde_json::Value>("removal")?;

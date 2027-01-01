@@ -27,9 +27,9 @@ try {
     options[key] = process.argv[i + 1];
   }
   for (const key of ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'R2_BUCKET']) {
-    if (!process.env[key] || /[\x00-\x1f\x7f]/.test(process.env[key])) throw new Error('missing configuration');
+    if (!process.env[key] || /[\s\x00-\x1f\x7f]/.test(process.env[key])) throw new Error('missing configuration');
   }
-  if (!/^[a-f\d]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID) || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(process.env.R2_BUCKET)) throw new Error('invalid configuration');
+  if (!/^[a-f\d]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID) || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(process.env.R2_BUCKET)) throw new Error('invalid configuration');
   privateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'td-private-backup-'));
   const home = path.join(privateRoot, 'home');
   fs.mkdirSync(home, { mode: 0o700 });

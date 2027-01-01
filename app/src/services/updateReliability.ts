@@ -8,7 +8,8 @@ export type UpdateInstallPhase = 'downloading' | 'verifying' | 'installing';
 export interface WhatsNewDetails {
     version: string;
     body?: string;
-    updated: boolean;
+    /** Only the matching updater receipt supports a verified-install caption. */
+    viaUpdater: boolean;
 }
 
 interface PendingUpdate {
@@ -42,20 +43,22 @@ export function consumeWhatsNew(currentVersion: string): WhatsNewDetails | null 
         localStorage.setItem(LAST_SEEN_VERSION_KEY, currentVersion);
 
         const rawPending = localStorage.getItem(PENDING_UPDATE_KEY);
-        if (rawPending) {
+        if (rawPending !== null) {
+            // A receipt describes only the next launch. If the previous version
+            // reopens, a later manual upgrade must not inherit this attempt.
+            clearPendingUpdate();
             try {
                 const pending = JSON.parse(rawPending) as PendingUpdate | null;
                 if (pending?.toVersion === currentVersion) {
-                    clearPendingUpdate();
-                    return { version: currentVersion, body: typeof pending.body === 'string' ? pending.body : undefined, updated: true };
+                    return { version: currentVersion, body: typeof pending.body === 'string' ? pending.body : undefined, viaUpdater: true };
                 }
             } catch {
-                clearPendingUpdate();
+                // Ignore malformed notes and keep the ordinary version notice.
             }
         }
 
         if (lastSeenVersion && lastSeenVersion !== currentVersion) {
-            return { version: currentVersion, updated: true };
+            return { version: currentVersion, viaUpdater: false };
         }
     } catch {
         // Startup does not depend on being able to show release-note history.

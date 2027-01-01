@@ -157,7 +157,11 @@ for (const reason of ['auto_lock', 'recovery_import'] as const) {
     await page.goto('/');
     await openSettings(page);
     await page.getByRole('button', { name: 'Encryption', exact: true }).click();
-    await page.getByRole('button', { name: 'Import Recovery Bundle', exact: true }).click();
+    // The outgoing pane can change the scroll offset during a click.
+    const encryption = page.locator('.settings-modal [data-settings-pane="encryption"]');
+    await expect(encryption).toHaveCSS('opacity', '1');
+    await expect(page.locator('.settings-modal [data-ui-motion][aria-hidden="true"]')).toHaveCount(0);
+    await encryption.getByRole('button', { name: 'Import Recovery Bundle', exact: true }).click();
     await page.getByLabel('Paste recovery bundle...', { exact: true }).fill('fixture');
     await page.getByLabel('Recovery passphrase', { exact: true }).fill('synthetic bundle pass');
     await page.getByRole('button', { name: 'Import', exact: true }).click();
@@ -259,6 +263,10 @@ test('keyboard group selection and editing remain separate controls with a clear
   await expect(group).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Tab');
   const edit = page.getByRole('button', { name: 'Edit Group Name', exact: true });
+  await expect(edit).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(group).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(edit).toBeFocused();
   await edit.press('Enter');
   await expect(page.getByRole('textbox', { name: 'Edit Group Name' })).toBeFocused();

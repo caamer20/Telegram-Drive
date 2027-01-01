@@ -8,6 +8,7 @@ export interface PlaybackFile {
     name: string;
     size: number;
     mimeType?: string | null;
+    fileExt?: string | null;
     encryptionState: string;
 }
 export interface PlaybackBookmark { positionMs: number; label: string }
@@ -62,6 +63,9 @@ export function toPlaybackFile(file: TelegramFile, fallback: number | null = nul
     return {
         folderId: file.folder_id === undefined ? fallback : file.folder_id,
         messageId: file.id, name: file.name, size: file.size,
+        // A Telegram caption can replace the displayed name while the original
+        // document extension is the only information identifying a playable file.
+        fileExt: file.file_ext && /^[a-z0-9]{1,16}$/i.test(file.file_ext) ? file.file_ext : undefined,
         mimeType: file.mime_type, encryptionState: file.encryption_state ?? 'plain',
     };
 }
@@ -69,7 +73,7 @@ export function fromPlaybackFile(file: PlaybackFile): TelegramFile {
     return {
         id: file.messageId, folder_id: file.folderId, name: file.name,
         size: file.size || 0, sizeStr: formatBytes(file.size || 0),
-        mime_type: file.mimeType ?? undefined, type: 'file',
+        mime_type: file.mimeType ?? undefined, file_ext: file.fileExt ?? undefined, type: 'file',
         encryption_state: file.encryptionState as TelegramFile['encryption_state'],
     };
 }

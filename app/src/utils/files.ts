@@ -1,10 +1,10 @@
-const VIDEO_EXTENSIONS = ['mp4', 'webm', 'ogg', 'mov', 'mkv', 'avi'] as const;
+const VIDEO_EXTENSIONS = ['mp4', 'webm', 'ogg', 'mov', 'mkv', 'avi', 'm4v'] as const;
 const AUDIO_EXTENSIONS = ['mp3', 'wav', 'aac', 'flac', 'm4a', 'opus'] as const;
-const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'heic', 'heif'] as const;
+const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'heic', 'heif', 'avif'] as const;
 
 const endsWithAny = (name: string, extensions: readonly string[]): boolean => {
   const lower = name.toLowerCase();
-  return extensions.some(extension => lower.endsWith(extension));
+  return extensions.some(extension => lower.endsWith('.' + extension));
 };
 
 export function formatBytes(bytes: number, decimals = 2): string {

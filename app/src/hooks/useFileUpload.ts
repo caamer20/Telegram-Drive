@@ -1,4 +1,5 @@
 import { transferError } from '../services/transferError';
+import { isProtectedTransfer } from '../services/transferAttention';
 import i18n from '../i18n';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useActionScope } from './useActionScope';
@@ -22,10 +23,9 @@ import { invalidateFolderFileQueries } from '../services/fileListRefresh';
 import { effectiveVideoUploadMode } from '../services/videoUploadMode';
 import {
     clearTerminalTransfers,
+    type ReviewedTerminalRecord,
     configureDesktopTransferLimits,
     enqueueDesktopTransfers,
-    listenToDesktopTransfers,
-    listDesktopTransfers,
     retryFailedUpload,
     supplyTransferPromptToken,
     transferBulkAction,
@@ -33,6 +33,7 @@ import {
     transferJobToUploadItem,
     uploadItemToTransferRequest,
 } from '../services/desktopTransferEngine';
+import { observeDesktopQueue } from '../services/desktopTransferQueue';
 
 interface RetryFailedSummary {
     queued: number;
@@ -173,64 +174,39 @@ export function useFileUpload(
 
     // Desktop queue state is a revisioned projection of the durable Rust engine.
     useEffect(() => {
-        if (isAndroidPlatform) return;
-        let disposed = false;
-        let unlisten: UnlistenFn | undefined;
-        const accept = (
-            job: Awaited<ReturnType<typeof listDesktopTransfers>>[number],
-            notifyTransition = false,
-        ) => {
-            if (disposed || !ownerId || ownerRef.current !== ownerId || job.ownerId !== ownerId || job.direction !== 'upload') return;
-            const knownRevision = desktopRevisionsRef.current.get(job.id) || 0;
-            if (job.revision < knownRevision) return;
-            const previousStatus = desktopStatusesRef.current.get(job.id);
-            desktopRevisionsRef.current.set(job.id, job.revision);
-            desktopStatusesRef.current.set(job.id, job.status);
-            const item = transferJobToUploadItem(job);
-            setUploadQueue(queue => queue.some(candidate => candidate.id === item.id)
-                ? queue.map(candidate => candidate.id === item.id ? item : candidate)
-                : [...queue, item]);
-            if (notifyTransition && previousStatus !== job.status) {
+        if (isAndroidPlatform || !ownerId) return;
+        return observeDesktopQueue({
+            ownerId,
+            direction: 'upload',
+            current: capture(),
+            revisions: desktopRevisionsRef.current,
+            statuses: desktopStatusesRef.current,
+            project: transferJobToUploadItem,
+            update: setUploadQueue,
+            transition(job) {
                 // Folder Sync reports its own outcomes in the Sync panel; its
                 // transfers only refresh the folder they changed.
                 if (job.origin) {
                     if (job.status === 'completed') {
-                        void invalidateFolderFileQueries(queryClient, job.folderId, job.ownerId);
+                        void invalidateFolderFileQueries(queryClient, job.folderId, ownerId);
                     }
                 } else if (job.status === 'completed') {
                     triggerHaptic('success');
                     announceSupporterValueMoment('upload_completed');
-                    void invalidateFolderFileQueries(queryClient, job.folderId, job.ownerId);
+                    void invalidateFolderFileQueries(queryClient, job.folderId, ownerId);
                 } else if (job.status === 'failed') {
-                    toast.error(t('transfer_copy.upload_failed', { name: job.filename, error: transferError(job, t) }));
+                    const name = isProtectedTransfer(job) ? t('settings.protected') : job.filename;
+                    toast.error(t('transfer_copy.upload_failed', { name, error: transferError(job, t) }));
                 } else if (job.status === 'waiting_for_unlock') {
                     toast.warning(t('settings.encryption_mode_passphrase'));
                 }
-            }
-        };
-        void listenToDesktopTransfers(job => accept(job, true), id => {
-            if (disposed || !isCurrent()) return;
-            desktopRevisionsRef.current.delete(id);
-            desktopStatusesRef.current.delete(id);
-            setUploadQueue(queue => queue.filter(item => item.id !== id));
-        }).then(async listener => {
-            if (disposed) {
-                listener();
-                return;
-            }
-            unlisten = listener;
-            const jobs = await listDesktopTransfers();
-            jobs.forEach(job => accept(job));
-        }).catch(error => {
-            if (disposed || !isCurrent()) return;
-            console.error('[Upload] Could not attach to the desktop transfer engine:', error);
-            toast.error(i18n.t('transfer_copy.queue_load_error'));
+            },
+            error(error) {
+                console.error('[Upload] Could not attach to the desktop transfer engine:', error);
+                toast.error(i18n.t('transfer_copy.queue_load_error'));
+            },
         });
-        return () => {
-            disposed = true;
-            unlisten?.();
-        };
-    }, [queryClient, t, ownerId]);
+    }, [queryClient, t, ownerId, capture]);
 
     useEffect(() => {
         if (!store || initialized || initializingRef.current || (!isAndroidPlatform && !ownerId)) return;
@@ -629,17 +605,16 @@ export function useFileUpload(
         return paths.length;
     };
 
-    const handleManualUpload = async () => {
+    const uploadTo = async (destinationFolderId: number | null) => {
         requireCurrent();
         const actionOwnerId = ownerId;
-        const destinationFolderId = activeFolderId;
         const paths = await pickWithFallback(
             async () => {
                 const selected = await open({ multiple: true, directory: false });
                 if (!selected) return null;
                 return Array.isArray(selected) ? selected : [selected];
             },
-            () => handleManualUpload(),
+            () => uploadTo(destinationFolderId),
             {
                 errorTitle: 'File picker failed',
                 onBrowserPicker: async () => {
@@ -655,13 +630,12 @@ export function useFileUpload(
     };
 
     /** Queue files dropped from the OS file manager (drag-and-drop upload) */
-    const handleDropUpload = async (paths: string[]): Promise<DropUploadResult> => {
+    const handleDropUpload = async (paths: string[], destinationFolderId: number | null = activeFolderId): Promise<DropUploadResult> => {
         requireCurrent();
         const actionOwnerId = ownerId;
         if (!paths || paths.length === 0) return { queued: 0, rejected: [] };
 
-        // Snapshot the destination before validation or an encryption prompt can yield.
-        const destinationFolderId = activeFolderId;
+        // The destination argument is captured before validation or an encryption prompt can yield.
         let validation: DroppedPathValidation;
         try {
             validation = await invoke<DroppedPathValidation>('cmd_validate_dropped_paths', { paths });
@@ -684,10 +658,9 @@ export function useFileUpload(
         };
     };
 
-    const handleFolderUpload = async () => {
+    const handleFolderUpload = async (destinationFolderId: number | null = activeFolderId) => {
         requireCurrent();
         const actionOwnerId = ownerId;
-        const destinationFolderId = activeFolderId;
         const folderPath = await pickWithFallback(
             async () => {
                 const selected = await open({ multiple: false, directory: true, title: i18n.t('common.upload_folder_picker') });
@@ -695,7 +668,7 @@ export function useFileUpload(
                 const fp = Array.isArray(selected) ? selected[0] : selected;
                 return fp || null;
             },
-            () => handleFolderUpload(),
+            () => handleFolderUpload(destinationFolderId),
             {
                 errorTitle: 'Folder picker failed',
                 onBrowserPicker: async () => {
@@ -713,10 +686,9 @@ export function useFileUpload(
         requireCurrent();
         if (!folderPath) return;
 
-        const folderName = folderPath.split('/').pop() || folderPath.split('\\').pop() || 'folder';
-
         if (settings.zipFolders) {
-            toast.info(`Zipping "${folderName}"...`);
+            // The protection choice may still be pending. Never put a local path in the notice.
+            toast.info(t('ui_copy.creating'));
             try {
                 const zipPath = await invoke<string>('cmd_zip_folder', { folderPath });
                 if (!isCurrent()) {
@@ -755,7 +727,7 @@ export function useFileUpload(
                     return;
                 }
                 await enqueueUploadItems([item]);
-                toast.success(`Queued "${folderName}.zip" for upload`);
+                toast.success(t('notifications.uploads_queued', { count: 1 }));
             } catch (e) {
                 if (!isCurrent()) return;
                 console.error('[Upload] Zip error:', e);
@@ -830,11 +802,11 @@ export function useFileUpload(
         toast.info(i18n.t('transfer_copy.uploads_resumed'));
     };
 
-    const clearFinished = () => {
+    const clearFinished = (approvedRecords?: readonly ReviewedTerminalRecord[]) => {
         if (!isCurrent()) return;
         if (!isAndroidPlatform) {
-            void clearTerminalTransfers('upload', true, ownerId).catch(error => { if (isCurrent()) toast.error(userFacingError(error, t)); });
-            return;
+            if (!ownerId || !approvedRecords?.length) return;
+            return clearTerminalTransfers('upload', ownerId, approvedRecords);
         }
         setUploadQueue(queue => {
             const removed = queue.filter(item => ownsItem(item) && ['success', 'error', 'cancelled'].includes(item.status)
@@ -1009,7 +981,8 @@ export function useFileUpload(
     return {
         uploadQueue: uploadQueue.filter(item => Boolean(ownerId) && item.ownerId === ownerId),
         enqueueUploadItems,
-        handleManualUpload,
+        handleManualUpload: () => uploadTo(activeFolderId),
+        uploadTo,
         handleFolderUpload,
         handleDropUpload,
         handleUrlUpload,

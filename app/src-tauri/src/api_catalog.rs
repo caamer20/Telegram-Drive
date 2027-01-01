@@ -355,7 +355,9 @@ pub async fn client(
     Ok(client)
 }
 
-pub fn folder_display_name(title: &str) -> String {
+// These historical spellings determine existing WebDAV mount paths, including
+// disambiguation when names collide. Display labels must not rename those paths.
+fn folder_alias_name(title: &str) -> String {
     title
         .replace(" [TD]", "")
         .replace(" [td]", "")
@@ -365,9 +367,35 @@ pub fn folder_display_name(title: &str) -> String {
         .to_string()
 }
 
+pub fn folder_display_name(title: &str) -> String {
+    let name = folder_alias_name(title);
+    display_from_alias(&name)
+}
+
+pub fn display_from_alias(name: &str) -> String {
+    name.replace(" [Td]", "")
+        .replace(" [tD]", "")
+        .replace("[Td]", "")
+        .replace("[tD]", "")
+        .trim()
+        .to_string()
+}
+
 /// Walk the account's dialogs for Telegram Drive folders. A failed walk is an
 /// error rather than a shorter list.
 pub async fn discover_folders(
+    account: &AccountGuard,
+    client: &grammers_client::Client,
+    state: &TelegramState,
+) -> Result<Vec<FolderMetadata>, CatalogError> {
+    let mut folders = discover_folder_aliases(account, client, state).await?;
+    for folder in &mut folders {
+        folder.name = display_from_alias(&folder.name);
+    }
+    Ok(folders)
+}
+
+async fn discover_folder_aliases(
     account: &AccountGuard,
     client: &grammers_client::Client,
     state: &TelegramState,
@@ -388,7 +416,7 @@ pub async fn discover_folders(
                 let username = channel.raw.username.clone();
                 folders.push(FolderMetadata {
                     id,
-                    name: folder_display_name(&channel.raw.title),
+                    name: folder_alias_name(&channel.raw.title),
                     parent_id: None,
                     is_public: username.is_some(),
                     username,
@@ -438,7 +466,7 @@ pub async fn discover_folders(
         if let Some(Peer::Channel(channel)) = discovered.get(&id) {
             folders.push(FolderMetadata {
                 id,
-                name: folder_display_name(channel.title()),
+                name: folder_alias_name(channel.title()),
                 parent_id: None,
                 is_public: channel.raw.username.is_some(),
                 username: channel.raw.username.clone(),
@@ -472,7 +500,7 @@ pub async fn folders(
         name: "Saved Messages".to_string(),
     }];
     folders.extend(
-        discover_folders(account, &client, state)
+        discover_folder_aliases(account, &client, state)
             .await?
             .into_iter()
             .map(|folder| Folder {
@@ -538,29 +566,42 @@ pub async fn listing(
     Ok(listing)
 }
 
+/// Keep the immutable folder listings alive for the duration of one request.
+/// Consumers can filter, sort and page references without copying file strings.
+pub struct FileSnapshots(Vec<Listing>);
+
+impl FileSnapshots {
+    pub fn iter(&self) -> impl Iterator<Item = &ApiFile> {
+        self.0.iter().flat_map(|listing| listing.files.iter())
+    }
+}
+
+impl Serialize for FileSnapshots {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter())
+    }
+}
+
 /// Files of one folder, or of every folder when `scope` is `None`, with
 /// whether every walk was complete.
 pub async fn files(
     account: &AccountGuard,
     state: &TelegramState,
     scope: Option<Option<i64>>,
-) -> Result<(Vec<ApiFile>, bool), CatalogError> {
-    match scope {
-        Some(folder) => {
-            let listing = listing(account, state, folder).await?;
-            Ok((listing.files.as_ref().clone(), listing.complete))
-        }
+) -> Result<(FileSnapshots, bool), CatalogError> {
+    let listings = match scope {
+        Some(folder) => vec![listing(account, state, folder).await?],
         None => {
-            let mut all = Vec::new();
-            let mut complete = true;
-            for folder in folders(account, state).await?.iter() {
-                let listing = listing(account, state, folder.id).await?;
-                all.extend(listing.files.iter().cloned());
-                complete &= listing.complete;
+            let folders = folders(account, state).await?;
+            let mut listings = Vec::with_capacity(folders.len());
+            for folder in folders.iter() {
+                listings.push(listing(account, state, folder.id).await?);
             }
-            Ok((all, complete))
+            listings
         }
-    }
+    };
+    let complete = listings.iter().all(|listing| listing.complete);
+    Ok((FileSnapshots(listings), complete))
 }
 
 #[cfg(feature = "native-e2e")]

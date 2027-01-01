@@ -418,3 +418,237 @@ test('Always Standard skips the chooser for repeated multi-file uploads', async 
     ]));
   }
 });
+
+async function startWithPreviousChannel(page: Page, folder: { id: number; is_public?: boolean; username?: string }) {
+  await desktopFixture(page, {
+    nativeDrag: true, pickedUploadPaths: [pickerPaths[0]], pickedUploadFolder: '/fixtures/Archive',
+    settings: { uploadProtectionPreference: 'standard', zipFolders: true },
+  });
+  await page.addInitScript(channel => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (command: string, args: unknown) => {
+      const response = await invoke(command, args);
+      return command === 'cmd_get_enriched_folders' || command === 'cmd_scan_folders'
+        ? [{ ...response[0], ...channel }] : response;
+    };
+  }, folder);
+  await ready(page);
+}
+
+async function expectDestinationBeforeUpload(page: Page) {
+  const target = page.getByRole('dialog', { name: 'Upload destination' });
+  await expect.poll(async () => {
+    const queued = await nativeCalls(page, 'cmd_transfer_enqueue_many');
+    if (queued.length) return { unexpectedFolder: queued[0].args.requests[0].folderId };
+    return await target.isVisible() ? 'destination' : 'pending';
+  }).toBe('destination');
+  return target;
+}
+
+for (const source of ['files', 'url']) {
+  test(source + ' uploads distinguish public channels, duplicate names and the real Saved Messages', async ({ page }) => {
+    await desktopFixture(page, {
+      pickedUploadPaths: [pickerPaths[0]], settings: { uploadProtectionPreference: 'standard' },
+    });
+    await page.addInitScript(() => {
+      const bridge = (window as any).__TAURI_INTERNALS__;
+      const invoke = bridge.invoke;
+      bridge.invoke = async (command: string, args: unknown) => {
+        const response = await invoke(command, args);
+        if (command !== 'cmd_get_enriched_folders' && command !== 'cmd_scan_folders') return response;
+        return [
+          { ...response[0], id: 9, name: 'Photos', is_public: true },
+          { ...response[0], id: 10, name: 'Pho\u202etos', is_public: false },
+          { ...response[0], id: 11, name: 'Saved Messages', username: 'photo_channel' },
+          { ...response[0], id: 12, name: 'Photos', is_public: false },
+        ];
+      };
+    });
+    await ready(page);
+    if (source === 'files') {
+      await page.getByRole('button', { name: 'Upload', exact: true }).click();
+    } else {
+      await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+      await page.getByRole('menu').getByRole('button', { name: 'Remote Upload', exact: true }).click();
+    }
+    const dialog = page.getByRole('dialog', { name: source === 'files' ? 'Upload destination' : 'Remote Upload (URL)', exact: true });
+    const picker = dialog.getByRole('combobox');
+    await expect(picker).toBeVisible();
+    const options = await picker.locator('option').allTextContents();
+    expect(new Set(options).size).toBe(options.length);
+    expect(options.filter(label => label === 'Saved Messages')).toHaveLength(1);
+    expect(options.join('')).not.toContain('\u202e');
+    await expect(picker.locator('option[value="9"]')).toHaveText(/Public.*Photos/);
+    await expect(picker.locator('option[value="11"]')).toHaveText(/Public.*Saved Messages/);
+    const destination = await picker.locator('option[value="10"]').innerText();
+    expect(destination).toContain('Photos');
+    expect(destination).not.toContain('Public');
+    await picker.selectOption({ label: destination });
+    if (source === 'url') await dialog.getByPlaceholder('https://example.com/file.zip').fill('https://example.invalid/Remote.zip');
+    await dialog.getByRole('button', { name: source === 'files' ? 'Continue' : 'Start Upload', exact: true }).click();
+    expect(await expectQueued(page)).toMatchObject([{ folderId: 10, filename: source === 'files' ? 'First.txt' : 'Remote.zip' }]);
+  });
+}
+
+test('smart views never send files to a hidden public channel without a destination choice', async ({ page }) => {
+  await startWithPreviousChannel(page, { id: 9, is_public: true });
+  await page.getByRole('button', { name: 'Upload', exact: true }).click();
+  const target = await expectDestinationBeforeUpload(page);
+  expect(await nativeCalls(page, 'plugin:dialog|open')).toHaveLength(0);
+  await target.getByRole('button', { name: 'Cancel' }).click();
+
+  await page.getByRole('group', { name: 'Photos', exact: true }).getByText('Photos', { exact: true }).click();
+  await page.getByRole('button', { name: 'Commands', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Commands' }).getByRole('searchbox').fill('Favorites');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Favorites', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Upload File...', exact: true }).click();
+  await expect(target.getByRole('button', { name: 'Continue' })).toBeDisabled();
+  await target.getByRole('combobox').selectOption('saved');
+  await target.getByRole('button', { name: 'Continue' }).click();
+  expect(await expectQueued(page)).toMatchObject([{ folderId: null, filename: 'First.txt' }]);
+
+  await page.getByRole('button', { name: 'Upload Folder...', exact: true }).click();
+  await target.getByRole('combobox').selectOption('saved');
+  await target.getByRole('button', { name: 'Continue' }).click();
+  expect(await expectQueued(page, 2)).toMatchObject([{ folderId: null, filename: 'Archive.zip' }]);
+});
+
+for (const channel of [{ id: 9, username: 'public_photos' }, { id: 10, is_public: false }]) {
+  test('a drop requires a destination when the last channel is ' + (channel.username ? 'public by username' : 'missing'), async ({ page }) => {
+    await startWithPreviousChannel(page, channel);
+    const drag = (type: string) => page.evaluate(event => (window as any).__desktopTest.emit(event, {
+      paths: ['/fixtures/Personal.txt'], position: { x: 300, y: 300 },
+    }), type);
+    await drag('tauri://drag-enter');
+    const overlay = page.getByRole('heading', { name: 'Upload destination' });
+    await expect.soft(overlay).toBeVisible();
+    await drag('tauri://drag-drop');
+    const target = await expectDestinationBeforeUpload(page);
+    expect(await nativeCalls(page, 'cmd_validate_dropped_paths')).toHaveLength(0);
+    expect(await nativeCalls(page, 'cmd_transfer_enqueue_many')).toHaveLength(0);
+    await target.getByRole('combobox').selectOption('saved');
+    await target.getByRole('button', { name: 'Continue' }).click();
+    expect(await expectQueued(page)).toMatchObject([{ folderId: null, filename: 'Personal.txt' }]);
+  });
+}
+
+test('a guided upload for a hidden public channel cancels the destination when the account changes', async ({ page }) => {
+  await startWithPreviousChannel(page, { id: 9, is_public: true });
+  await page.getByRole('button', { name: 'Help & guide', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume first-file guide', exact: true }).click();
+  const guide = page.getByRole('dialog', { name: 'Start with your first file' });
+  await guide.getByRole('button', { name: 'Upload File' }).click();
+  const target = await expectDestinationBeforeUpload(page);
+  await expect(guide).toHaveCount(0);
+  await target.getByRole('combobox').selectOption('9');
+  await page.evaluate(() => {
+    (window as any).__desktopTest.owner = '202';
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByText('Work folder photo.jpg', { exact: true })).toBeVisible();
+  await expect(target).toHaveCount(0);
+  expect(await nativeCalls(page, 'plugin:dialog|open')).toHaveLength(0);
+  expect(await nativeCalls(page, 'cmd_transfer_enqueue_many')).toHaveLength(0);
+});
+
+test('a retried folder picker keeps the chosen destination instead of the hidden public channel', async ({ page }) => {
+  await startWithPreviousChannel(page, { id: 9, is_public: true });
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    let interrupted = false;
+    bridge.invoke = async (command: string, args: any) => {
+      if (!interrupted && command === 'plugin:dialog|open' && args.options?.directory) {
+        interrupted = true;
+        throw new Error('Folder picker temporarily unavailable');
+      }
+      return invoke(command, args);
+    };
+  });
+  await page.getByRole('button', { name: 'Upload Folder...', exact: true }).click();
+  const target = await expectDestinationBeforeUpload(page);
+  await target.getByRole('combobox').selectOption('saved');
+  await target.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  expect(await expectQueued(page)).toMatchObject([{ ownerId: '101', folderId: null, filename: 'Archive.zip' }]);
+});
+
+test('Recents names the actual private folder before accepting a drop', async ({ page }) => {
+  await startWithPreviousChannel(page, { id: 9, is_public: false });
+  await expect(page.getByRole('heading', { name: 'Recents' })).toBeVisible();
+  await page.evaluate(() => (window as any).__desktopTest.emit('tauri://drag-enter', {
+    paths: ['/fixtures/Personal.txt'], position: { x: 300, y: 300 },
+  }));
+  await expect(page.getByRole('heading', { name: 'Drop to upload to Photos', exact: true })).toBeVisible();
+  await page.evaluate(() => (window as any).__desktopTest.emit('tauri://drag-drop', {
+    paths: ['/fixtures/Personal.txt'], position: { x: 300, y: 300 },
+  }));
+  expect(await expectQueued(page)).toMatchObject([{ folderId: 9, filename: 'Personal.txt' }]);
+});
+
+test('the library keeps a covered public channel upload out of the keyboard path', async ({ page, browserName }) => {
+  await startWithPreviousChannel(page, { id: 9, is_public: true });
+  await page.getByRole('group', { name: 'Photos', exact: true }).getByText('Photos', { exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Photos', exact: true })).toBeVisible();
+  const upload = page.getByRole('button', { name: 'Upload', exact: true });
+  const originalUpload = await upload.elementHandle();
+  await page.getByRole('button', { name: 'Your library', exact: true }).press('Enter');
+  const hub = page.getByTestId('workspace-hub');
+  await expect(hub).toBeVisible();
+  // macOS WebKit uses Option+Tab to include buttons in keyboard navigation.
+  const tab = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+  for (let step = 0; step < 20; ++step) {
+    await page.keyboard.press(tab);
+    if (await hub.locator(':focus').count()) break;
+    if (await upload.and(page.locator(':focus')).count()) {
+      await page.keyboard.press('Enter');
+      break;
+    }
+  }
+  await expect(hub.locator(':focus')).toHaveCount(1);
+  // Tab may start at different controls. The covered trigger itself must also reject focus.
+  expect(await originalUpload.evaluate(button => {
+    button.focus();
+    return button.isConnected && document.activeElement !== button;
+  })).toBe(true);
+  expect(await nativeCalls(page, 'plugin:dialog|open')).toHaveLength(0);
+  expect(await nativeCalls(page, 'cmd_transfer_enqueue_many')).toHaveLength(0);
+  await hub.getByRole('button', { name: 'Back', exact: true }).click();
+  await upload.click();
+  expect(await expectQueued(page)).toMatchObject([{ folderId: 9, filename: 'First.txt' }]);
+});
+
+test('encrypted folder upload keeps the selected path out of progress and queue notices', async ({ page }) => {
+  const folder = 'C:\\PrivateOwner\\SensitiveFolder';
+  await desktopFixture(page, {
+    nativeDrag: true, pickedUploadFolder: folder, vault: { exists: true, is_unlocked: true },
+    settings: { uploadProtectionPreference: 'encrypted', encryptionDefaultMode: 'vault', zipFolders: true },
+  });
+  await ready(page);
+  await page.evaluate(() => {
+    const state = (window as any).__desktopTest;
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (command: string, args: unknown) => {
+      const result = await invoke(command, args);
+      if (command === 'cmd_zip_folder') await new Promise(resolve => { state.finishZip = resolve; });
+      return result;
+    };
+  });
+  await page.getByRole('button', { name: 'Upload Folder...', exact: true }).click();
+  await expect.poll(async () => (await nativeCalls(page, 'cmd_zip_folder')).length).toBe(1);
+  const notices = page.locator('[data-sonner-toast]');
+  await expect(notices.first()).toBeVisible();
+  const during = await notices.allTextContents();
+  await page.evaluate(() => (window as any).__desktopTest.finishZip());
+  expect((await expectQueued(page))[0]).toMatchObject({ filename: 'Archive.zip', folderId: 9, protectionMode: 'vault' });
+  await expect(notices.filter({ hasText: /Queued/ })).toBeVisible();
+  const after = await notices.allTextContents();
+  expect({ during, after }).toEqual({
+    during: expect.arrayContaining([expect.stringContaining('Creating…')]),
+    after: expect.arrayContaining([expect.stringContaining('Queued 1 file for upload')]),
+  });
+  expect([...during, ...after].join(' ')).not.toMatch(/PrivateOwner|SensitiveFolder/);
+});

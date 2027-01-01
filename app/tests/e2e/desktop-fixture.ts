@@ -10,12 +10,14 @@ export async function desktopFixture(page: Page, options: {
   encryptedInventory?: number | 'unavailable';
   recoveryState?: 'encrypted_locked' | 'encrypted_unlocked' | 'encrypted_key_missing' | 'encrypted_metadata_invalid' | 'encrypted_verifying' | 'encrypted_unsupported_version';
   pickedUploadPaths?: string[];
+  nativeDrag?: boolean;
   syncPairs?: SyncPair[];
   syncStatus?: SyncStatus;
   accountFailures?: number;
   multipleProfiles?: boolean;
   searchJourney?: boolean;
   holdFiles?: boolean;
+  emptySavedMessages?: boolean;
   holdStartupHealth?: boolean;
   packagedProbe?: 'qr' | 'invalid-qr' | 'folder';
   holdSupporter?: boolean;
@@ -198,6 +200,7 @@ export async function desktopFixture(page: Page, options: {
     });
     Object.assign(window, {
       __desktopTest: state,
+      ...(options.nativeDrag ? {isTauri:true} : {}),
       __TAURI_OS_PLUGIN_INTERNALS__: { os_type: options.platform ?? 'windows', platform: options.platform ?? 'windows', arch: 'x86_64', version: '11', family: options.platform === 'android' ? 'unix' : 'windows' },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (id: number) => listeners.delete(id) },
       __TAURI_INTERNALS__: {
@@ -349,6 +352,8 @@ export async function desktopFixture(page: Page, options: {
           if (command === 'cmd_get_sync_status') return state.syncStatus ?? { enabled: state.sync.settings.enabled, running: false, activePairs: 0, pendingOps: 0, conflicts: 0, lastError: null, pairs: [] };
           if (options.recoveryState && command === 'cmd_export_selected_files') return '/synthetic/Library/telegram-drive-export.json';
           if (options.recoveryState && command === 'cmd_verify_file_export') return [{ file: '00001.tdenc', status: 'verified' }];
+          if (command === 'cmd_validate_dropped_paths') return {accepted: args.paths, rejected: []};
+          if (command === 'cmd_playback_read') return {ownerId:args.ownerId, items:[],queue:[],preferences:{volume:1,speed:1}};
           if (command === 'plugin:dialog|save') return '/synthetic/Downloads/photo.jpg';
           if (command === 'plugin:dialog|open') return options.pickedUploadPaths ?? '/synthetic/Library';
           if (command === 'cmd_preview_sync_pair') return {
@@ -394,7 +399,8 @@ export async function desktopFixture(page: Page, options: {
             if (options.extraPhoto) files.push({...file(43,args.folderId,owner),name:'Holiday second photo.jpg'});
             if (options.rejectPdfStream) files.push({ ...file(78, args.folderId, owner), name: 'Unavailable.pdf', file_ext: 'pdf', mime_type: 'application/pdf', size: 200 * 1024 * 1024, type: 'document' });
             if (options.pdfBase64) files.push({ ...file(77, args.folderId, owner), name: options.multipleProfiles ? (owner === '101' ? 'secret-a.pdf' : 'work-b.pdf') : (options.pdfName ?? 'Fixture report.pdf'), mime_type: 'application/pdf', file_ext: 'pdf', type: 'document' });
-            const result = { ownerId: owner, folderId: args.folderId, requestId: args.requestId, files };
+            const result = { ownerId: owner, folderId: args.folderId, requestId: args.requestId,
+              files: options.emptySavedMessages && args.folderId === null ? [] : files };
             state.emit('folder-load-chunk', result);
             state.completedFileRequests.push({ ownerId: owner, requestId: args.requestId });
             return { ...result, complete: true };
@@ -503,8 +509,12 @@ export async function desktopFixture(page: Page, options: {
             return args.id ? targets[0] : targets;
           }
           if (options.populatedTransfers && command === 'cmd_transfer_clear_terminal') {
-            const ids=state.jobs.filter(job=>!job.persistencePending && job.direction===args.direction && job.ownerId===args.ownerId && (job.status==='completed' || args.includeFailedAndCancelled && ['failed','cancelled'].includes(job.status))).map(job=>job.id);
-            state.jobs=state.jobs.filter(job=>!ids.includes(job.id));for(const id of ids)state.emit('transfer-removed',id);return ids;
+            if (state.owner !== args.ownerId) throw 'ACCOUNT_CHANGED';
+            const rows=state.jobs.filter(job=>!job.persistencePending && job.direction===args.direction && job.ownerId===args.ownerId && (job.status==='completed' || args.includeFailedAndCancelled && ['failed','cancelled'].includes(job.status)));
+            const approved = new Map(args.approvedRecords);
+            if (!rows.length || rows.length !== args.approvedRecords?.length || !rows.every(job => approved.get(job.id) === job.status)) throw 'TRANSFER_QUEUE_CHANGED';
+            const ids = rows.map(job => job.id);
+            state.jobs=state.jobs.filter(job=>!rows.includes(job));for(const id of ids)state.emit('transfer-removed',id);return ids;
           }
           if (command === 'cmd_get_api_settings') return { enabled: options.networkEnabled ?? false, running: options.networkEnabled ?? false, port: 14201,key_set:true,last_error:null };
           if (command === 'cmd_get_webdav_settings') return structuredClone(webdav);

@@ -116,14 +116,19 @@ export default function SavedLinks({ ownerId, connected, toolbar, view }: SavedL
     const capture = useActionScope(ownerId);
     const date = useMemo(() => new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium' }), [i18n.language]);
     const beforeId = cursors[cursors.length - 1] ?? null;
+    const navigate = (history: number[], keepFilter = false) => {
+        if (!keepFilter) setQuery('');
+        setPage(null);
+        setCursors(history);
+    };
 
     useEffect(() => {
         let active = true;
         setSelected(null);
         setError(null);
         setPage(null);
-        setQuery('');
         if (!connected) {
+            setQuery('');
             setError('saved_links.offline');
             return;
         }
@@ -141,6 +146,7 @@ export default function SavedLinks({ ownerId, connected, toolbar, view }: SavedL
                 setPage({ links, next });
             } catch (failure) {
                 if (!active) return;
+                setQuery('');
                 const reason = String(failure);
                 setError(reason.startsWith('TELEGRAM_COOLDOWN') ? 'activity.category_rate_limit'
                     : reason.startsWith('SAVED_LINKS_OFFLINE') ? 'saved_links.offline' : 'saved_links.failed');
@@ -165,13 +171,13 @@ export default function SavedLinks({ ownerId, connected, toolbar, view }: SavedL
     const paged = !!(cursors.length || next);
     return (
         <>
-            {/* The page filter lives with its cursor and resets on every fetch. */}
+            {/* Only an explicit search of the following page carries this filter. */}
             {createPortal(<>
                 <SearchField containerClassName="min-w-0 flex-1" aria-label={t('saved_links.filter')}
-                    placeholder={t('saved_links.filter')} value={query} disabled={!page?.links.length}
+                    placeholder={t('saved_links.filter')} value={query} disabled={!page || (!page.links.length && !term && !page.next)}
                     onChange={event => setQuery(event.target.value)} />
                 <IconButton label={t('saved_links.refresh')} disabled={busy || !connected}
-                    onClick={() => { setCursors([]); setReload(n => n + 1); }}>
+                    onClick={() => { navigate([]); setReload(n => n + 1); }}>
                     <RefreshCw className="h-4 w-4" />
                 </IconButton>
             </>, toolbar)}
@@ -209,11 +215,14 @@ export default function SavedLinks({ ownerId, connected, toolbar, view }: SavedL
                     ))}
                 </div>
             </div>
-            {paged && <nav aria-label={t('saved_links.tab')} className="flex items-center justify-between gap-2 border-t border-app-border-subtle px-4 py-2">
-                <Button size="sm" disabled={busy || !cursors.length} onClick={() => setCursors(prev => prev.slice(0, -1))}
+            {paged && <nav aria-label={t('saved_links.tab')} className="flex flex-wrap items-center justify-between gap-2 border-t border-app-border-subtle px-4 py-2">
+                <Button size="sm" disabled={busy || !cursors.length} onClick={() => navigate(cursors.slice(0, -1))}
                     leadingIcon={<ChevronLeft className="h-4 w-4 rtl:rotate-180" />}>{t('workspace.previous')}</Button>
                 <span className="text-metadata tabular-nums text-app-text-secondary">{cursors.length + 1}</span>
-                <Button size="sm" disabled={!next} onClick={() => { if (next) setCursors(prev => [...prev, next]); }}
+                {term && next && <Button size="sm" onClick={() => navigate([...cursors, next], true)}>
+                    {t('v5Storage.findNext')}
+                </Button>}
+                <Button size="sm" disabled={!next} onClick={() => { if (next) navigate([...cursors, next]); }}
                     trailingIcon={<ChevronRight className="h-4 w-4 rtl:rotate-180" />}>{t('workspace.next')}</Button>
             </nav>}
             {selected && <OpenLink link={selected} onClose={() => setSelected(null)} />}

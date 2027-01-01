@@ -4,6 +4,10 @@ use super::*;
 fn action(name: &str) -> Value {
     json!({"command":"flood_fixture","action":name})
 }
+fn clear_cancelled(id: &str) -> Value {
+    json!({"command":"flood_fixture","action":"clear","approvedRecords":[[id,"cancelled"]],
+        "includeFailedAndCancelled":true})
+}
 fn enqueue(app: &mut Backend, ids: &[&str], measure: bool) -> Value {
     app.ok(json!({"command":"flood_fixture","action":"enqueue","ids":ids,"measure":measure}))
 }
@@ -42,6 +46,89 @@ fn ready(fixture: &Fixture) -> Backend {
     app.ok(json!({"command":"integration_prepare"}));
     app.ok(action("boot"));
     app
+}
+
+#[test]
+fn transfer_clear_preserves_the_entire_batch_until_cancelled_workers_settle() {
+    let fixture = Fixture::new();
+    let mut app = ready(&fixture);
+    enqueue(&mut app, &["initial"], false);
+    assert_eq!(outcome(&mut app, "initial")["status"], "completed");
+    // Hold the second worker after its claim. Cancellation is already visible
+    // to the user, but the worker still needs its record to settle the result.
+    enqueue(&mut app, &["sibling"], true);
+    change(&mut app, "cancel_item", "sibling");
+    let before = snapshot(&mut app);
+    assert_eq!(before["siblingActive"], true);
+    assert_eq!(job(&before, "sibling")["status"], "cancelled");
+    let clear = json!({"command":"flood_fixture","action":"clear",
+        "approvedRecords":[["initial","completed"],["sibling","cancelled"]],
+        "includeFailedAndCancelled":true});
+    assert_eq!(app.failure(clear.clone()), "TRANSFER_QUEUE_BUSY");
+    assert_eq!(snapshot(&mut app)["jobs"], before["jobs"]);
+    app.ok(action("release"));
+    let settled = wait(&mut app, |s| s["siblingActive"] == false);
+    assert_eq!(job(&settled, "sibling")["status"], "cancelled");
+    assert_eq!(app.ok(clear), json!(["initial", "sibling"]));
+    assert_eq!(snapshot(&mut app)["jobs"], json!([]));
+}
+
+#[test]
+fn transfer_clear_requires_the_exact_terminal_records_reviewed_before_a_racing_update() {
+    let fixture = Fixture::new();
+    let mut app = ready(&fixture);
+    let request = |records: Value, include_failed: bool| {
+        json!({"command":"flood_fixture","action":"clear","approvedRecords":records,
+            "includeFailedAndCancelled":include_failed})
+    };
+    enqueue(&mut app, &["initial"], false);
+    assert_eq!(outcome(&mut app, "initial")["status"], "completed");
+    let only_completed = request(json!([["initial", "completed"]]), false);
+    // The worker publishes a failure after the last UI snapshot. Clearing
+    // completed work must leave that failure available for a retry.
+    enqueue(&mut app, &["bad"], false);
+    assert_eq!(outcome(&mut app, "bad")["status"], "failed");
+    assert_eq!(app.ok(only_completed), json!(["initial"]));
+    let confirmed = request(json!([["bad", "failed"]]), true);
+    enqueue(&mut app, &["later", "zero"], false);
+    assert_eq!(outcome(&mut app, "later")["status"], "completed");
+    assert_eq!(outcome(&mut app, "zero")["status"], "failed");
+    assert_eq!(app.failure(confirmed), "TRANSFER_QUEUE_CHANGED");
+    let wrong_status = request(
+        json!([
+            ["later", "completed"],
+            ["bad", "cancelled"],
+            ["zero", "failed"]
+        ]),
+        true,
+    );
+    assert_eq!(app.failure(wrong_status), "TRANSFER_QUEUE_CHANGED");
+    let duplicate = request(
+        json!([["bad", "failed"], ["bad", "failed"], ["zero", "failed"]]),
+        true,
+    );
+    assert_eq!(app.failure(duplicate), "TRANSFER_QUEUE_CHANGED");
+    let records = json!([
+        ["zero", "failed"],
+        ["bad", "failed"],
+        ["later", "completed"]
+    ]);
+    let mut foreign = request(records.clone(), true);
+    foreign["ownerId"] = json!("202");
+    assert!(app.failure(foreign).contains("ACCOUNT_CHANGED"));
+    app.stop();
+    let mut app = ready(&fixture);
+    let state = snapshot(&mut app);
+    assert_eq!(state["jobs"].as_array().unwrap().len(), 3);
+    for record in records.as_array().unwrap() {
+        assert_eq!(
+            job(&state, record[0].as_str().unwrap())["status"],
+            record[1]
+        );
+    }
+    let cleared = app.ok(request(records, true));
+    assert_eq!(cleared.as_array().unwrap().len(), 3);
+    assert_eq!(snapshot(&mut app)["jobs"], json!([]));
 }
 
 #[test]
@@ -280,6 +367,75 @@ fn malformed_non_wait_errors_and_filenames_cannot_suspend_the_queue() {
     }
     enqueue(&mut app, &["clean"], false);
     assert_eq!(outcome(&mut app, "clean")["status"], "completed");
+}
+
+#[test]
+fn upload_speed_survives_short_gaps_and_expires_during_a_real_stall() {
+    const MIB: usize = 1024 * 1024;
+    let (fixture, _) = super::profiles::install_legacy();
+    fixture.write("source.mp4", vec![42; 12 * MIB]);
+    fixture.write("paced-parts", b"");
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"profile_fixture","action":"boot","owner":"101"}));
+    app.ok(action("boot"));
+    change(&mut app, "cancel_item", "profile-paused");
+    app.ok(action("install_media"));
+    app.ok(json!({"command":"vault_unlock","passphrase":"public v3.9.8 vault fixture passphrase"}));
+    app.ok(action("protected"));
+    let done = outcome(&mut app, "video");
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["progress"], 100);
+    assert_eq!(done["speedBytesPerSec"], 0);
+
+    // Inspect every queue revision, including zeroes between byte advances
+    // that a periodic snapshot could miss. Exclude startup and finalization.
+    let visible = app.ok(action("visible"));
+    let readings: Vec<_> = visible["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|job| job["id"] == "video" && job["status"] == "uploading")
+        .map(|job| {
+            (
+                job["transferredBytes"].as_u64().unwrap(),
+                job["speedBytesPerSec"].as_u64().unwrap(),
+                job["updatedAt"].as_i64().unwrap(),
+            )
+        })
+        .take_while(|&(bytes, _, _)| bytes < (12 * MIB) as u64)
+        .skip_while(|&(_, speed, _)| speed == 0)
+        .collect();
+    let idle = readings
+        .iter()
+        .position(|&(_, speed, _)| speed == 0)
+        .unwrap_or_else(|| panic!("No idle report during the long wait: {readings:?}"));
+    let (stopped_at, _, expired) = readings[idle];
+    let last_move = readings
+        .iter()
+        .find(|&&(bytes, _, _)| bytes == stopped_at)
+        .unwrap()
+        .2;
+    assert!(
+        readings[0].0 < stopped_at && (1500..=3200).contains(&(expired - last_move)),
+        "Speed flashed off between bursts or stayed stale: {readings:?}"
+    );
+    let mut resumed = readings[idle + 1..]
+        .iter()
+        .skip_while(|&&(_, speed, _)| speed == 0);
+    assert!(
+        resumed
+            .next()
+            .is_some_and(|&(bytes, _, _)| bytes > stopped_at)
+            && resumed.all(|&(_, speed, _)| speed > 0),
+        "Speed missing or flashing after resumption: {readings:?}"
+    );
+    // Two adjacent 2 MiB bursts can land in one window.
+    assert!(
+        readings
+            .iter()
+            .all(|&(_, speed, _)| speed <= (4 * MIB) as u64),
+        "{readings:?}"
+    );
 }
 
 #[test]
@@ -592,7 +748,7 @@ fn overlapping_destination_and_media_waits_keep_the_latest_deadline_after_clear(
     let at = premium["retryAt"].as_i64().unwrap();
     assert!(short["retryAt"].as_i64().unwrap() < at);
     change(&mut app, "cancel_item", "premium");
-    assert_eq!(app.ok(action("clear")), json!(["premium"]));
+    assert_eq!(app.ok(clear_cancelled("premium")), json!(["premium"]));
     set_clock(&mut app, at - 1, false);
     let blocked = wait(&mut app, |s| job(s, "slow")["retryAt"] == at);
     assert_eq!(job(&blocked, "slow")["error"], "FLOOD_PREMIUM_WAIT");
@@ -736,7 +892,7 @@ fn pending_siblings_show_effective_wait_to_list_activity_and_tray_after_restart(
     enqueue(&mut app, &["premium"], false);
     let at = outcome(&mut app, "premium")["retryAt"].as_i64().unwrap();
     change(&mut app, "cancel_item", "premium");
-    app.ok(action("clear"));
+    app.ok(clear_cancelled("premium"));
     enqueue(&mut app, &["held"], false);
     let assert_visible = |views: &Value, source: &str| {
         for row in [
@@ -783,7 +939,7 @@ fn network_backoff_displays_only_a_longer_telegram_wait_and_keeps_its_retry_budg
     let short = outcome(&mut app, "short")["retryAt"].as_i64().unwrap();
     assert!(short < now + 5_000);
     change(&mut app, "cancel_item", "short");
-    app.ok(action("clear"));
+    app.ok(clear_cancelled("short"));
     let visible = app.ok(action("visible"));
     assert_eq!(visible["list"][0]["errorCategory"], "network");
     assert_eq!(visible["list"][0]["retryAt"], now + 5_000);
@@ -792,7 +948,7 @@ fn network_backoff_displays_only_a_longer_telegram_wait_and_keeps_its_retry_budg
     enqueue(&mut app, &["premium"], false);
     let at = outcome(&mut app, "premium")["retryAt"].as_i64().unwrap();
     change(&mut app, "cancel_item", "premium");
-    app.ok(action("clear"));
+    app.ok(clear_cancelled("premium"));
     set_clock(&mut app, now + 5_001, false);
     let assert_projection = |view: &Value, source: &str| {
         let find = |rows: &Value| {

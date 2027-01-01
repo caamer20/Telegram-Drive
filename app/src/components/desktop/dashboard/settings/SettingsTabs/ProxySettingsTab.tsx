@@ -1,5 +1,5 @@
 import i18n from '../../../../../i18n';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { RefreshCw, Shield, ChevronDown, Loader2, Play } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
@@ -7,40 +7,18 @@ import { useSettings } from '../../../../../context/SettingsContext';
 import { useTranslation } from 'react-i18next';
 import { userFacingError } from '../../../../../services/userFacingError';
 import { clearProxyPassword } from '../../../../../services/networkSettings';
-import { useSettingsSession } from './SettingsSession';
+import { useProxyStatus } from '../../ProxyStatus';
 
 export default function ProxySettingsTab({ legacyPassword, retryNetwork }: {
     legacyPassword: boolean;
     retryNetwork: () => void;
 }) {
-    const { active } = useSettingsSession();
+    const proxyStatus = useProxyStatus();
     const { t } = useTranslation();
     const { settings, updateSetting } = useSettings();
-    const [proxyStatus, setProxyStatus] = useState<{ reachable: boolean; latency_ms: number } | null>(null);
     const [isTestingProxy, setIsTestingProxy] = useState(false);
     const [clearingProxyPassword, setClearingProxyPassword] = useState(false);
     const [reconnecting, setReconnecting] = useState(false);
-
-    // Poll proxy status when Proxy tab is active
-    useEffect(() => {
-        if (!active) return;
-        let cancelled = false;
-        const checkProxy = async () => {
-            if (!settings.proxyEnabled || !settings.proxyLiveStateEnabled) {
-                setProxyStatus(null);
-                return;
-            }
-            try {
-                const status = await invoke<{ reachable: boolean; latency_ms: number }>('cmd_get_proxy_status');
-                if (!cancelled) setProxyStatus(status);
-            } catch {
-                if (!cancelled) setProxyStatus({ reachable: false, latency_ms: -1 });
-            }
-        };
-        checkProxy();
-        const interval = setInterval(checkProxy, 5000);
-        return () => { cancelled = true; clearInterval(interval); };
-    }, [active, settings.proxyEnabled, settings.proxyLiveStateEnabled]);
 
     return (
         <section className="w-full space-y-3">
@@ -68,6 +46,7 @@ export default function ProxySettingsTab({ legacyPassword, retryNetwork }: {
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-telegram-subtext font-mono">
                                     {!settings.proxyLiveStateEnabled
                                         ? t('settings.proxy_status_off') || i18n.t("settings.off")
+                                        : proxyStatus?.applyFailed ? t('activity.attention')
                                         : !proxyStatus
                                             ? t('settings.checking')
                                             : proxyStatus.reachable

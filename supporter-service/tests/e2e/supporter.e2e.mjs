@@ -172,6 +172,32 @@ test('a lost purchase response survives a Worker restart and scheduled cleanup u
   assert.equal(creations().length, 1);
 });
 
+test('a stale checkout cancellation gives neutral guidance and preserves a paid claim', async () => {
+  const paid = await purchase();
+  const pending = await checkout();
+  const before = await row(paid);
+  const pages = [];
+  for (const id of [paid.claim_id, pending.claim_id, randomUUID()]) {
+    const response = await service.request(`/checkout/cancel?claim=${id}`);
+    assert.equal(response.status, 200);
+    const page = await response.text();
+    assert.doesNotMatch(page, /checkout cancelled|no supporter activation|activation confirmed/i);
+    assert.match(page, /check your payment status in Telegram Drive/i);
+    assert.match(page, /do not pay again/i);
+    assert.ok(!page.includes(id));
+    pages.push(page);
+  }
+  assert.equal(new Set(pages).size, 1);
+  assert.deepEqual(await row(paid), before);
+  assert.equal((await row(pending)).status, 'cancelled');
+  const restored = await json(await poll(paid));
+  assert.equal(restored.status, 'completed');
+  assert.equal(restored.recovery_code, paid.recovery_code);
+  service.verifyToken(restored.entitlement_token, paid.owner);
+  assert.equal(captures().length, 0);
+  assert.equal(creations().length, 2);
+});
+
 test('unresolved checkouts reject acknowledgement and recover paid orders after cancellation or expiration', async () => {
   for (const state of ['cancelled', 'expired']) {
     const claim = await checkout();

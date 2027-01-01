@@ -31,6 +31,7 @@ interface FileCardProps {
     onToggleSelection?: () => void;
     selectedIds?: number[];
     disableDrag?: boolean;
+    source?: string;
 }
 
 // Check if file is an image type that can have a thumbnail
@@ -40,7 +41,7 @@ function hasThumbnail(filename: string): boolean {
 }
 
 
-export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSelected, onClick, onContextMenu, activeFolderId, grid, onToggleFavorite, onToggleSelection, selectedIds, disableDrag = false }: FileCardProps) {
+export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSelected, onClick, onContextMenu, activeFolderId, grid, onToggleFavorite, onToggleSelection, selectedIds, source, disableDrag = false }: FileCardProps) {
     const { t, i18n } = useTranslation();
     const name = sanitizeDisplayName(file.name);
     const sourceFolderId = sourceFolder(file, activeFolderId ?? null);
@@ -210,6 +211,7 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
         <div
             ref={setNodeRef}
             data-file-row={!grid || undefined}
+            data-drive-file={(file.folder_id ?? 'saved') + ':' + file.id}
             className={`group relative h-full min-w-0 cursor-pointer transition-colors ${grid
                 ? 'file-card-container flex flex-col overflow-hidden rounded-container border'
                 : fileListColumns + ' border-b'}
@@ -252,6 +254,7 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
                         <div className="min-w-0 flex-1">
                             <h2 className="truncate text-ui font-semibold text-app-text" title={name}><bdi dir="auto">{name}</bdi></h2>
                             <div className="file-card-metadata mt-0.5 flex h-4 items-center gap-1.5 overflow-hidden whitespace-nowrap text-metadata text-app-text-secondary">
+                                {source && <bdi className="truncate" title={source}>{source}</bdi>}
                                 <span className="shrink-0">{size}</span>
                                 {badges}
                                 {dateLabel && <span className="truncate" title={file.created_at}>· {dateLabel}</span>}
@@ -268,7 +271,7 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
                 </>
             ) : (
                 <FileListItem file={file} name={name} size={size} date={dateLabel} art={art}
-                    badges={<>{pin}{badges}{video}</>} actions={<>{favorite}{menu}</>} />
+                    badges={<>{source && <bdi className="truncate" title={source}>{source}</bdi>}{pin}{badges}{video}</>} actions={<>{favorite}{menu}</>} />
             )}
         </div>
     );

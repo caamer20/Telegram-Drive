@@ -430,15 +430,6 @@ pub(super) async fn cmd_upload_file_inner(
         None
     };
 
-    let bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let _progress = spawn_upload_progress(
-        &app_handle,
-        state.cancelled_transfers.clone(),
-        &tid,
-        size,
-        bytes_counter.clone(),
-    );
-
     if state.cancelled_transfers.read().await.contains(&tid) {
         state.cancelled_transfers.write().await.remove(&tid);
         return Err("Transfer cancelled".to_string());
@@ -454,7 +445,17 @@ pub(super) async fn cmd_upload_file_inner(
     let mut restarted = false;
 
     loop {
-        bytes_counter.store(0, std::sync::atomic::Ordering::Relaxed);
+        if restarted {
+            emit_upload_event(&app_handle, &tid, 0, 0, size);
+        }
+        let bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let progress = spawn_upload_progress(
+            &app_handle,
+            state.cancelled_transfers.clone(),
+            &tid,
+            size,
+            bytes_counter.clone(),
+        );
         let (reader, file_size) =
             ProgressReader::from_source(&path, bytes_counter.clone(), size, captured.take())
                 .await?;
@@ -551,6 +552,7 @@ pub(super) async fn cmd_upload_file_inner(
                             log::warn!("Could not clear finished upload progress: {error}");
                         }
                     }
+                    drop(progress);
                     emit_upload_event(&app_handle, &tid, 100, size, size);
                     #[cfg(desktop)]
                     if !restarted && video_metadata.is_none() {
@@ -736,15 +738,6 @@ async fn cmd_upload_file_encrypted(
     // Emit start progress (based on plaintext size for user familiarity)
     emit_upload_event(&app_handle, &tid, 0, 0, plaintext_size);
 
-    let bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let _progress = spawn_upload_progress(
-        &app_handle,
-        state.cancelled_transfers.clone(),
-        &tid,
-        plaintext_size,
-        bytes_counter.clone(),
-    );
-
     if state.cancelled_transfers.read().await.contains(&tid) {
         state.cancelled_transfers.write().await.remove(&tid);
         return Err("Transfer cancelled".to_string());
@@ -759,6 +752,9 @@ async fn cmd_upload_file_encrypted(
     let mut restarted = false;
 
     loop {
+        if restarted {
+            emit_upload_event(&app_handle, &tid, 0, 0, plaintext_size);
+        }
         let proof = match &resumable {
             Some(job) => Some(tokio::select! {
                 proof=job.source_proof(source_path)=>proof?,
@@ -769,7 +765,14 @@ async fn cmd_upload_file_encrypted(
             }),
             None => None,
         };
-        bytes_counter.store(0, std::sync::atomic::Ordering::Relaxed);
+        let bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let progress = spawn_upload_progress(
+            &app_handle,
+            state.cancelled_transfers.clone(),
+            &tid,
+            plaintext_size,
+            bytes_counter.clone(),
+        );
         let (reader, observed_plaintext_size) =
             ProgressReader::with_counter(&path, bytes_counter.clone()).await?;
         if observed_plaintext_size != plaintext_size {
@@ -868,6 +871,7 @@ async fn cmd_upload_file_encrypted(
                             log::warn!("Could not clear finished upload progress: {error}");
                         }
                     }
+                    drop(progress);
                     emit_upload_event(&app_handle, &tid, 100, plaintext_size, plaintext_size);
                     let record = if upload_publication::replaying()
                         || (restarted && upload_publication::queued())
