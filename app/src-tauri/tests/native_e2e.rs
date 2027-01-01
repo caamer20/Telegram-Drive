@@ -13090,6 +13090,54 @@ fn settings_save_failure_during_a_write_preserves_the_last_good_file() {
     app.stop();
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn settings_save_respects_read_only_files_and_recovers_with_a_reader_open() {
+    let fixture = Fixture::new();
+    let original = json!({"settings":{"language":"es"},"extra":19});
+    fixture.write("settings.json", serde_json::to_vec(&original).unwrap());
+    let path = fixture.path("settings.json");
+    let reader = std::fs::File::open(&path).unwrap();
+    let mut app = Backend::start(&fixture.0);
+    let reload = json!({"command":"fixture_settings_store","operation":"reload"});
+    assert_eq!(app.ok(reload.clone()), original["settings"]);
+    let next = json!({"language":"fr","crashReportingConsentSeen":true});
+    app.ok(json!({
+        "command":"fixture_settings_store","operation":"set","key":"settings","value":next
+    }));
+    let save = json!({"command":"fixture_settings_store","operation":"save"});
+    let permissions = std::fs::metadata(&path).unwrap().permissions();
+    let mut read_only = permissions.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&path, read_only).unwrap();
+    app.failure(save.clone());
+    assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fixture.read("settings.json")).unwrap(),
+        original
+    );
+
+    assert!(!std::fs::read_dir(&fixture.0).unwrap().any(|entry| {
+        let name = entry.unwrap().file_name();
+        let name = name.to_string_lossy();
+        name.starts_with("settings.json.") && name.ends_with(".tmp")
+    }));
+    std::fs::set_permissions(&path, permissions).unwrap();
+    app.ok(save);
+    assert_eq!(
+        serde_json::from_reader::<_, Value>(reader).unwrap(),
+        original
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fixture.read("settings.json")).unwrap(),
+        json!({"settings":next,"extra":19})
+    );
+    app.stop();
+    let mut app = Backend::start(&fixture.0);
+    assert_eq!(app.ok(reload), next);
+    app.stop();
+}
+
 #[test]
 fn settings_save_on_close_flushes_a_pending_autosave_before_restart() {
     let fixture = Fixture::new();

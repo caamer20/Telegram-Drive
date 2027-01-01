@@ -57,6 +57,46 @@ pub(crate) fn write_private_atomic_with_stage(
     path: &Path,
     bytes: &[u8],
 ) -> Result<(), (WriteStage, io::Error)> {
+    write_private_using(path, bytes, replace_file_atomic)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) use self::write_private_atomic as write_settings_atomic;
+
+#[cfg(target_os = "windows")]
+pub(crate) fn write_settings_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::{
+        Foundation::ERROR_ACCESS_DENIED, Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+
+    write_private_using(path, bytes, |source, destination| {
+        // Prefer write-through. Windows can deny this rename while an ordinary
+        // reader still holds the previous snapshot open.
+        replace_file_atomic(source, destination).or_else(|error| {
+            if error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32)
+                || !fs::symlink_metadata(destination).is_ok_and(|m| {
+                    m.is_file()
+                        && !m.permissions().readonly()
+                        && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                })
+            {
+                return Err(error);
+            }
+            // Rust's Windows rename can use FileRenameInfoEx with POSIX
+            // semantics. Existing readers retain the old file. Never unlink
+            // or truncate the destination if the filesystem refuses the swap.
+            fs::rename(source, destination)
+        })
+    })
+    .map_err(|(_, error)| error)
+}
+
+fn write_private_using(
+    path: &Path,
+    bytes: &[u8],
+    replace: fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), (WriteStage, io::Error)> {
     let save = |error| (WriteStage::Save, error);
     let mut name = path
         .file_name()
@@ -85,7 +125,7 @@ pub(crate) fn write_private_atomic_with_stage(
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     written.map_err(save)?;
-    replace_file_atomic(&temporary, path).map_err(|error| (WriteStage::Commit, error))?;
+    replace(&temporary, path).map_err(|error| (WriteStage::Commit, error))?;
     cleanup.0 = None;
     #[cfg(unix)]
     {

@@ -10,7 +10,7 @@ pub(crate) fn store_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R>
     tauri_plugin_store::Builder::default()
         .writer_for_file(
             crate::app_paths::SETTINGS_FILE,
-            crate::atomic_fs::write_private_atomic,
+            crate::atomic_fs::write_settings_atomic,
         )
         .build()
 }
