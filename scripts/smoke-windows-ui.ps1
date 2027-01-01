@@ -78,14 +78,11 @@ if ($handle -eq [IntPtr]::Zero) { throw 'No visible application window.' }
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
 $buttons = [Windows.Automation.PropertyCondition]::new(
   [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-function Find-InstalledButton([string]$Pattern, [switch]$All) {
+function Find-InstalledButton([string]$Pattern) {
   $elements = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)
   foreach ($item in $elements) {
     try {
-      if ($item.Current.Name -match $Pattern -and $item.Current.IsEnabled) {
-        if (!$All) { return $item }
-        $item
-      }
+      if ($item.Current.Name -match $Pattern -and $item.Current.IsEnabled) { return $item }
     } catch [Windows.Automation.ElementNotAvailableException] { continue }
   }
 }
@@ -107,18 +104,50 @@ function Invoke-InstalledClick($Button) {
 # Dismiss only the verified banner. Never invoke the update action.
 function Close-HistoricalBanner([DateTime]$Until) {
   $updateAction = '^Update & Restart$'
-  if (!$Historical -or !(Find-InstalledButton $updateAction)) { return $false }
-  $dismiss = @(Find-InstalledButton '^Close$' -All)
-  if ($dismiss.Count -ne 1) { throw 'Cannot identify a unique updater close button.' }
+  if (!$Historical) { return $false }
+  $action = Find-InstalledButton $updateAction
+  if ($null -eq $action) { return $false }
+
+  # The historic WebView has an icon-only button immediately after the action.
+  # Its title may surface as Name or HelpText. Never match the window's Close.
+  $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+  $dismiss = $null
+  do {
+    $adjacent = @()
+    try {
+      $bounds = $action.Current.BoundingRectangle
+      $next = $walker.GetNextSibling($action)
+      foreach ($item in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)) {
+        $info = $item.Current
+        if (!$info.IsEnabled -or $info.IsOffscreen -or $info.ProcessId -ne $action.Current.ProcessId) { continue }
+        $rect = $info.BoundingRectangle
+        $gap = $rect.Left - $bounds.Right
+        if ($bounds.Height -le 0 -or $rect.Width -le 0 -or $rect.Width -gt $bounds.Height * 1.25) { continue }
+        if ($gap -lt 0 -or $gap -gt $bounds.Height -or $rect.Top -ge $bounds.Bottom -or $rect.Bottom -le $bounds.Top) { continue }
+        $named = $info.Name -eq 'Close' -or $info.HelpText -eq 'Close'
+        $sibling = $null -ne $next -and [Windows.Automation.Automation]::Compare($next, $item)
+        if ($named -or ($sibling -and !$info.Name -and !$info.HelpText)) { $adjacent += $item }
+      }
+      if ($adjacent.Count -eq 1) { $dismiss = $adjacent[0]; break }
+    } catch [Windows.Automation.ElementNotAvailableException] {
+      $action = Wait-InstalledButton $updateAction -Until $Until
+    }
+    Start-Sleep -Milliseconds 150
+  } while ([DateTime]::UtcNow -lt $Until)
+  if ($null -eq $dismiss) { throw "Updater dismissal was ambiguous (adjacent=$($adjacent.Count))." }
   Write-Host '[windows-interaction] dismiss historical updater banner'
-  $dismiss[0].SetFocus()
+  $dismiss.SetFocus()
   Start-Sleep -Milliseconds 200
-  if (![Windows.Automation.Automation]::Compare($dismiss[0], [Windows.Automation.AutomationElement]::FocusedElement)) {
+  if (![Windows.Automation.Automation]::Compare($dismiss, [Windows.Automation.AutomationElement]::FocusedElement)) {
     throw 'Updater close did not receive keyboard focus.'
   }
   [InstalledWindow]::Enter($handle)
   Wait-InstalledButton $updateAction -Gone -Until $Until
-  Wait-InstalledButton '^Close$' -Gone -Until $Until
+  foreach ($item in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)) {
+    try {
+      if ([Windows.Automation.Automation]::Compare($item, $dismiss)) { throw 'Updater close is still present.' }
+    } catch [Windows.Automation.ElementNotAvailableException] { continue }
+  }
   return $true
 }
 $theme = '^Switch to (Light|Dark) Mode$'
